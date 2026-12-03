@@ -141,6 +141,14 @@ class Handler(
                 return self.api_lan_settings_get()
             if parsed.path == "/api/list":
                 return self.api_list(parsed.query)
+            if parsed.path == "/api/watch":
+                return self.api_watch(parsed.query)
+            if parsed.path == "/api/operations":
+                return self.api_operations()
+            if parsed.path == "/api/recycle":
+                return self.api_recycle()
+            if parsed.path == "/api/properties":
+                return self.api_properties(parsed.query)
             if parsed.path == "/api/upload/check":
                 return self.api_upload_check(parsed.query)
             if parsed.path == "/api/image/version":
@@ -195,7 +203,7 @@ class Handler(
             self.send_json(400, {"error": str(e)})
         except PermissionError as e:
             self.send_error(403, str(e))
-        except BrokenPipeError:
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         except Exception as e:
             self.send_error(500, f"Server error: {e}")
@@ -227,6 +235,10 @@ class Handler(
             if route == "/api/rename": return self.api_rename()
             if route == "/api/copy": return self.api_copy()
             if route == "/api/move": return self.api_move()
+            if route == "/api/operations/start": return self.api_operation_start()
+            if route == "/api/operations/control": return self.api_operation_control()
+            if route == "/api/recycle/restore": return self.api_recycle_restore()
+            if route == "/api/recycle/purge": return self.api_recycle_purge()
             if route == "/api/duplicate": return self.api_duplicate()
             if route == "/api/batch_rename": return self.api_batch_rename()
             if route == "/api/extract": return self.api_extract()
@@ -244,5 +256,7 @@ class Handler(
             self.send_json(400, {"error": str(e)})
         except PermissionError as e:
             self.send_json(403, {"error": str(e)})
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except Exception as e:
             self.send_json(500, {"error": str(e)})

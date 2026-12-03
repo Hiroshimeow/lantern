@@ -20,10 +20,8 @@ class PluginRoutes:
             return
         qs = urllib.parse.parse_qs(query)
         rel = qs.get("p", qs.get("path", [""]))[0]
-        # parse_qs has already URL-decoded the query. safe_join expects a
-        # URL path and splits literal ?/# before decoding; re-encode to keep
-        # file names containing those characters intact (or percent signs).
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(rel))
+        # parse_qs already decoded the logical path; do not URL-decode it again.
+        target = self.app.files.safe_join_rel(rel)
         if not target.is_file():
             self.send_error(404, "preview target not found")
             return

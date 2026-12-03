@@ -9,6 +9,7 @@ import socket
 import tempfile
 import tarfile
 import time
+import threading
 import urllib.parse
 import zipfile
 from pathlib import Path
@@ -23,7 +24,70 @@ class FileService:
     def __init__(self, config: AppConfig, plugin):
         self.cfg = config
         self.plugin = plugin
+        self._listing_cache_lock = threading.RLock()
+        self._listing_cache: Dict[Any, Tuple[float, List[Any], int, Optional[Tuple[int, int]]]] = {}
+        self._listing_cache_ttl = 2.0
+        self._search_index_lock = threading.RLock()
+        self._search_index: Optional[Tuple[float, List[Any], int]] = None
+        self._search_index_ttl = 15.0
 
+    @staticmethod
+    def _listing_directory_signature(path: Path) -> Optional[Tuple[int, int]]:
+        try:
+            st = path.stat()
+            return (int(st.st_mtime_ns), int(st.st_ctime_ns))
+        except OSError:
+            return None
+
+    def invalidate_listing_snapshot_cache(self) -> None:
+        with self._listing_cache_lock:
+            self._listing_cache.clear()
+
+    def invalidate_search_index(self) -> None:
+        with self._search_index_lock:
+            self._search_index = None
+
+    def invalidate_listing_cache(self) -> None:
+        self.invalidate_listing_snapshot_cache()
+        self.invalidate_search_index()
+
+    def _root_search_index_entries(self) -> Tuple[List[Any], int]:
+        now = time.monotonic()
+        with self._search_index_lock:
+            hit = self._search_index
+            if hit is not None and now - hit[0] <= self._search_index_ttl:
+                return list(hit[1]), int(hit[2])
+
+        root = self.cfg.root.resolve()
+        indexed: List[Any] = []
+        errors = 0
+        stack: List[Path] = [root]
+        while stack:
+            folder = stack.pop()
+            try:
+                with os.scandir(folder) as it:
+                    entries = list(it)
+            except OSError:
+                errors += 1
+                continue
+            for de in entries:
+                name = de.name
+                if self.should_hide_entry(folder, name):
+                    continue
+                p = folder / name
+                try:
+                    is_dir = de.is_dir(follow_symlinks=False)
+                    st = de.stat(follow_symlinks=False)
+                    rel = p.relative_to(root).as_posix()
+                    indexed.append((p, name, is_dir, st, f"{name}\n{rel}"))
+                    if is_dir:
+                        stack.append(p)
+                except OSError:
+                    errors += 1
+
+        with self._search_index_lock:
+            self._search_index = (time.monotonic(), list(indexed), errors)
+        return indexed, errors
 
     def plugin_config_path(self) -> Path:
         try:
@@ -56,15 +120,16 @@ class FileService:
         if self.is_protected_config(candidate) or (candidate != self.cfg.root.resolve() and candidate in cfg.parents):
             raise PermissionError("Lantern authentication configuration is local-only")
 
-    def safe_join(self, rel_url_path: str) -> Path:
-        """Map URL path to filesystem path inside CONFIG.root."""
-        raw = urllib.parse.unquote(rel_url_path.split("?", 1)[0].split("#", 1)[0])
-        raw = raw.replace("\\", "/")
+    def safe_join_rel(self, rel_path: str) -> Path:
+        """Map an already-decoded logical path to a path inside CONFIG.root."""
+        raw = str(rel_path or "").replace("\\", "/")
         parts = []
         for part in raw.split("/"):
-            if not part or part in (".", ".."):
+            if not part or part == ".":
                 continue
-            if part.startswith((".lantern-uploading-", ".lantern-password-")):
+            if part == "..":
+                raise PermissionError("Parent traversal is not allowed")
+            if part.startswith((".lantern-uploading-", ".lantern-password-", ".lantern-op-")):
                 raise PermissionError("Internal staging files are not published")
             parts.append(part)
         candidate = self.cfg.root.joinpath(*parts).resolve()
@@ -77,12 +142,20 @@ class FileService:
             raise PermissionError("Lantern configuration is local-only")
         return candidate
 
-    def rel_url_for_path(self, path: Path) -> str:
+    def safe_join(self, rel_url_path: str) -> Path:
+        """Map an encoded URL path to a filesystem path inside CONFIG.root."""
+        return self.safe_join_rel(urllib.parse.unquote(rel_url_path))
+
+    def rel_path_for_path(self, path: Path) -> str:
         try:
             rel = path.resolve().relative_to(self.cfg.root.resolve()).as_posix()
         except Exception:
             rel = path.name
-        if not rel or rel == ".":
+        return "" if rel == "." else rel
+
+    def rel_url_for_path(self, path: Path) -> str:
+        rel = self.rel_path_for_path(path)
+        if not rel:
             return "/"
         return "/" + self.quote_path(rel)
 
@@ -139,14 +212,14 @@ class FileService:
         return out
 
     def resolve_existing(self, rel: str) -> Path:
-        p = self.safe_join("/" + str(rel))
+        p = self.safe_join_rel(str(rel))
         if not p.exists():
             raise BadRequest(f"not found: {rel}")
         return p
 
     def resolve_destination_dir(self, data: Dict[str, Any], default: str = "") -> Path:
         rel = str(data.get("dest") if data.get("dest") is not None else data.get("dest_dir", default))
-        dest = self.safe_join("/" + rel)
+        dest = self.safe_join_rel(rel)
         if dest.exists() and not dest.is_dir():
             raise BadRequest("destination is not a folder")
         dest.mkdir(parents=True, exist_ok=True)
@@ -198,15 +271,70 @@ class FileService:
         elif path.exists() or path.is_symlink():
             path.unlink()
 
+    def _operation_sibling(self, dest: Path, label: str) -> Path:
+        parent = self.ensure_under_root(dest.parent)
+        for index in range(10000):
+            candidate = parent / f".lantern-op-{label}-{os.getpid()}-{time.time_ns()}-{index}"
+            if not candidate.exists() and not candidate.is_symlink():
+                return candidate
+        raise BadRequest("cannot allocate operation staging path")
+
+    def _copy_to_stage(self, src: Path, dest: Path) -> Path:
+        stage = self._operation_sibling(dest, "stage")
+        try:
+            if src.is_dir() and not src.is_symlink():
+                stage.mkdir()
+                shutil.copytree(
+                    src, stage, symlinks=True, copy_function=shutil.copy2,
+                    dirs_exist_ok=True,
+                )
+            else:
+                stage.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, stage, follow_symlinks=False)
+            return stage
+        except Exception:
+            if stage.exists() or stage.is_symlink():
+                self.remove_existing_target(stage)
+            raise
+
+    def _publish_overwrite(self, stage: Path, dest: Path, *, keep_backup: bool = False) -> Optional[Path]:
+        backup: Optional[Path] = None
+        if dest.exists() or dest.is_symlink():
+            self.protect_config_mutation(dest)
+            backup = self._operation_sibling(dest, "backup")
+            os.replace(dest, backup)
+        try:
+            os.replace(stage, dest)
+        except Exception:
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                os.replace(backup, dest)
+            raise
+        if backup is not None and not keep_backup:
+            try:
+                self.remove_existing_target(backup)
+                backup = None
+            except OSError:
+                # The new destination is already published. A hidden backup is
+                # safer than risking either the new value or the old one.
+                pass
+        return backup
+
     def copy_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
         self.protect_config_mutation(src)
         final_name = self.clean_component(name if name is not None else src.name)
-        dest = self.conflict_target(dest_dir / final_name, conflict)
+        mode = normalize_conflict(conflict)
+        dest = self.conflict_target(dest_dir / final_name, mode)
         if dest is None:
             return None
         self.reject_self_nesting(src, dest)
-        if dest.exists() and normalize_conflict(conflict) == "overwrite":
-            self.remove_existing_target(dest)
+        if mode == "overwrite" and (dest.exists() or dest.is_symlink()):
+            stage = self._copy_to_stage(src, dest)
+            try:
+                self._publish_overwrite(stage, dest)
+            finally:
+                if stage.exists() or stage.is_symlink():
+                    self.remove_existing_target(stage)
+            return dest
         if src.is_dir() and not src.is_symlink():
             shutil.copytree(src, dest, symlinks=True, copy_function=shutil.copy2)
         else:
@@ -214,15 +342,50 @@ class FileService:
             shutil.copy2(src, dest, follow_symlinks=False)
         return dest
 
+    def rename_item(self, src: Path, name: str) -> Path:
+        self.protect_config_mutation(src)
+        final_name = self.clean_component(name)
+        parent = self.ensure_under_root(src.parent)
+        # Keep the requested basename spelling. Path.resolve() canonicalizes the
+        # existing filename casing on Windows, which breaks case-only renames.
+        dest = parent / final_name
+        same_path = os.path.normcase(os.path.abspath(str(src))) == os.path.normcase(os.path.abspath(str(dest)))
+        if same_path:
+            if src.name == final_name:
+                return src
+            stage = self._operation_sibling(dest, "rename")
+            os.replace(src, stage)
+            try:
+                os.replace(stage, dest)
+            except Exception:
+                os.replace(stage, src)
+                raise
+            return dest
+        if dest.exists() or dest.is_symlink():
+            raise BadRequest(f"target exists: {final_name}")
+        os.replace(src, dest)
+        return dest
+
     def move_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
+        self.protect_config_mutation(src)
         final_name = self.clean_component(name if name is not None else src.name)
-        dest = self.conflict_target(dest_dir / final_name, conflict)
+        mode = normalize_conflict(conflict)
+        dest = self.conflict_target(dest_dir / final_name, mode)
         if dest is None:
             return None
         self.reject_self_nesting(src, dest)
-        if dest.exists() and normalize_conflict(conflict) == "overwrite":
-            self.remove_existing_target(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "overwrite" and (dest.exists() or dest.is_symlink()):
+            # Build the replacement first. The existing destination stays intact
+            # until the complete source is available beside it.
+            stage = self._copy_to_stage(src, dest)
+            try:
+                self._publish_overwrite(stage, dest)
+            finally:
+                if stage.exists() or stage.is_symlink():
+                    self.remove_existing_target(stage)
+            self.remove_existing_target(src)
+            return dest
         shutil.move(str(src), str(dest))
         return dest
 
@@ -473,7 +636,7 @@ class FileService:
         if (name.casefold() == cfg_name or (parent / name).is_symlink()) and self.is_protected_config(parent / name):
             return True
         # Upload staging is never a published file, even when "show hidden" is on.
-        if name.startswith((".lantern-uploading-", ".lantern-password-")):
+        if name.startswith((".lantern-uploading-", ".lantern-password-", ".lantern-op-")):
             return True
         if not self.cfg.show_hidden and name.startswith("."):
             return True
@@ -563,6 +726,23 @@ class FileService:
         needs_stat = sort_mode.startswith("mtime") or sort_mode.startswith("size")
         rows: List[Any] = []
         errors = 0
+        cache_key: Optional[Tuple[Any, ...]] = None
+        cached_rows: Optional[Tuple[List[Any], int]] = None
+        directory_signature: Optional[Tuple[int, int]] = None
+        if not recursive_enabled:
+            cache_key = (str(path.resolve()), sort_mode, query_l, folders_first)
+            directory_signature = self._listing_directory_signature(path)
+            with self._listing_cache_lock:
+                hit = self._listing_cache.get(cache_key)
+                if hit is not None:
+                    created, stored_rows, stored_errors, stored_signature = hit
+                    if (
+                        time.monotonic() - created <= self._listing_cache_ttl
+                        and stored_signature == directory_signature
+                    ):
+                        cached_rows = (list(stored_rows), stored_errors)
+                    else:
+                        self._listing_cache.pop(cache_key, None)
 
         def maybe_add_row(p: Path, name: str, is_dir: bool, st: Optional[os.stat_result], match_text: str) -> None:
             if query_l and query_l not in match_text.lower():
@@ -570,7 +750,14 @@ class FileService:
             key = self.sort_key_for(name, is_dir, st, sort_mode, p)
             rows.append((is_dir, key, name.lower(), name, st, p))
 
-        if recursive_enabled:
+        if cached_rows is not None:
+            rows, errors = cached_rows
+        elif recursive_enabled and path.resolve() == self.cfg.root.resolve() and recursive_depth is None:
+            indexed, index_errors = self._root_search_index_entries()
+            errors += index_errors
+            for p, name, is_dir, st, match_text in indexed:
+                maybe_add_row(p, name, is_dir, st, match_text)
+        elif recursive_enabled:
             stack: List[Tuple[Path, int]] = [(path, 0)]
             while stack:
                 folder, depth = stack.pop()
@@ -632,6 +819,18 @@ class FileService:
             files.sort(key=lambda r: row_sort(r)[1:], reverse=True)
             rows = dirs + files
 
+        if cache_key is not None and cached_rows is None:
+            with self._listing_cache_lock:
+                self._listing_cache[cache_key] = (
+                    time.monotonic(),
+                    list(rows),
+                    errors,
+                    self._listing_directory_signature(path),
+                )
+                if len(self._listing_cache) > 48:
+                    oldest = min(self._listing_cache.items(), key=lambda item: item[1][0])[0]
+                    self._listing_cache.pop(oldest, None)
+
         total = len(rows)
         page = rows[offset:offset + limit + 1]
         has_more = len(page) > limit
@@ -645,4 +844,7 @@ class FileService:
                 out.append(self.entry_to_json(p, name, st, is_dir, path if recursive_enabled else None))
             except OSError:
                 errors += 1
-        return out, offset + len(out), has_more, errors, total
+        # Advance by rows consumed from the sorted snapshot, not only rows that
+        # survived final stat/serialization. A file can disappear between scan
+        # and entry_to_json(); reusing its cursor slot would duplicate later rows.
+        return out, offset + len(page), has_more, errors, total

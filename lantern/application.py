@@ -19,6 +19,8 @@ from .scm import ScmService
 from .terminal_auth import TerminalAccess, hash_password, update_password_yaml
 from .ws import WebSocketHub
 from .live_markdown import LiveMarkdownStore
+from .directory_watch import DirectoryWatchService
+from .file_operations import FileOperationManager
 
 try:
     import plugin as LAN_PLUGIN
@@ -40,7 +42,9 @@ class Application:
     bot: LanternBotManager
     scm: ScmService
     work: LiveMarkdownStore
+    directory_watch: DirectoryWatchService
     files: FileService
+    operations: FileOperationManager
     media: MediaService
     views: ViewService
     crop: CropService
@@ -54,12 +58,18 @@ class Application:
             return
         self._closed = True
         try:
-            self.scm.close()
+            self.operations.close()
         finally:
             try:
-                self.bot.close()
+                self.directory_watch.close()
             finally:
-                self.terminal.kill_all()
+                try:
+                    self.scm.close()
+                finally:
+                    try:
+                        self.bot.close()
+                    finally:
+                        self.terminal.kill_all()
 
 
 def make_application(config: AppConfig, *, no_password: bool = False,
@@ -79,11 +89,19 @@ def make_application(config: AppConfig, *, no_password: bool = False,
                             bot_config=config.lantern_bot)
     scm = ScmService(config.root, ws.broadcast)
     files = FileService(config, plugin)
+    directory_watch = DirectoryWatchService(config.root, on_change=files.invalidate_listing_cache)
+    operations = FileOperationManager(
+        config,
+        files,
+        ws.broadcast,
+        on_moved=work.notify_moved,
+        on_deleted=work.notify_deleted,
+    )
     media = MediaService(config, files)
     views = ViewService(config, files, media)
     crop = CropService(files)
     return Application(config, ws, access, terminal, bot, scm, work,
-                       files, media, views, crop, plugin,
+                       directory_watch, files, operations, media, views, crop, plugin,
                        threading.BoundedSemaphore(value=2),
                        (Path(__file__).resolve().parents[1] / "static").resolve())
 
