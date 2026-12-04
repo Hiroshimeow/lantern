@@ -302,20 +302,54 @@ class FilesRoutes:
         return record
 
     def _read_upload_outcome(self, clean_id: str) -> Optional[dict]:
+        """Read one atomic outcome receipt through transient Windows locks.
+
+        Windows antivirus/indexing and an immediately preceding ``os.replace``
+        can briefly deny a concurrent open. Treat that as retryable I/O, not as
+        proof that the upload has no terminal state.
+        """
         p = self._outcome_path(clean_id)
-        if not p.is_file():
-            return None
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            return None
+        for attempt in range(6):
+            try:
+                if not p.is_file():
+                    return None
+                value = json.loads(p.read_text(encoding="utf-8"))
+                return value if isinstance(value, dict) else None
+            except (OSError, json.JSONDecodeError):
+                if attempt >= 5:
+                    return None
+                time.sleep(0.004 * (attempt + 1))
+        return None
 
     def _write_upload_outcome(self, clean_id: str, record: dict) -> None:
+        """Atomically publish a parseable receipt before returning."""
         p = self._outcome_path(clean_id)
         tmp = p.with_name(f".{clean_id}.{os.getpid()}.{threading.get_ident()}.tmp")
+        payload = json.dumps(record, ensure_ascii=False)
         try:
-            tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, p)
+            with tmp.open("w", encoding="utf-8", newline="") as stream:
+                stream.write(payload)
+                stream.flush()
+                try:
+                    os.fsync(stream.fileno())
+                except OSError:
+                    pass
+            last_replace_error: Optional[OSError] = None
+            for attempt in range(8):
+                try:
+                    os.replace(tmp, p)
+                    last_replace_error = None
+                    break
+                except PermissionError as exc:
+                    last_replace_error = exc
+                    if attempt >= 7:
+                        raise
+                    time.sleep(0.004 * (attempt + 1))
+            if last_replace_error is not None:
+                raise last_replace_error
+            observed = self._read_upload_outcome(clean_id)
+            if observed != record:
+                raise OSError("upload outcome receipt was not readable after publication")
         finally:
             try:
                 tmp.unlink(missing_ok=True)

@@ -1407,7 +1407,15 @@ class SolReviewRepairRegressionTests(unittest.TestCase):
             outcome_path = self.cache / "upload_outcomes" / f"{uid}.json"
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
-                if outcome_path.exists() and json.loads(outcome_path.read_text(encoding="utf-8")).get("state") == "publishing":
+                try:
+                    state = (
+                        json.loads(outcome_path.read_text(encoding="utf-8")).get("state")
+                        if outcome_path.exists()
+                        else ""
+                    )
+                except (OSError, json.JSONDecodeError):
+                    state = ""
+                if state == "publishing":
                     break
                 time.sleep(0.01)
             self.assertTrue(outcome_path.exists())
