@@ -7,7 +7,12 @@ import threading
 import unittest
 from pathlib import Path
 
-from lantern.agent.session import SessionRepository, SessionService, TranscriptPipeline
+from lantern.agent.session import (
+    SessionRepository,
+    SessionService,
+    SessionSharingService,
+    TranscriptPipeline,
+)
 from lantern.pi_chat import LanternBotManager
 from lantern.bot_config import LanternBotConfig
 from lantern.working_copy import WorkingCopyStore
@@ -51,6 +56,7 @@ class LanternBotManagerTests(unittest.TestCase):
         repository = SessionRepository(cache_limit=3)
         session_base = Path(self.tmp.name) / "injected-sessions"
         service = SessionService(session_base, repository=repository)
+        sharing = SessionSharingService(service)
         transcript = TranscriptPipeline()
         fake = Path(__file__).with_name("fake_pi_rpc.py")
         root_manager = LanternBotManager(
@@ -63,6 +69,7 @@ class LanternBotManagerTests(unittest.TestCase):
             usage_path=Path(self.tmp.name) / "injected-usage.json",
             session_repository=repository,
             session_service=service,
+            session_sharing_service=sharing,
             transcript_pipeline=transcript,
         )
         child_manager = LanternBotManager(
@@ -80,6 +87,12 @@ class LanternBotManagerTests(unittest.TestCase):
                 session_base,
                 repository=SessionRepository(cache_limit=1),
             ),
+            session_sharing_service=SessionSharingService(
+                SessionService(
+                    session_base,
+                    repository=SessionRepository(cache_limit=1),
+                )
+            ),
             transcript_pipeline=TranscriptPipeline(),
         )
         try:
@@ -87,6 +100,10 @@ class LanternBotManagerTests(unittest.TestCase):
             self.assertIs(child_manager.session_repository, repository)
             self.assertIs(root_manager.session_service, service)
             self.assertIs(child_manager.session_service, service)
+            self.assertIs(root_manager.session_sharing_service, sharing)
+            self.assertIs(child_manager.session_sharing_service, sharing)
+            self.assertIs(root_manager._shared_bots, sharing.owners)
+            self.assertIs(root_manager._shared_bindings, sharing.bindings)
             self.assertIs(root_manager.transcript_pipeline, transcript)
             self.assertIs(child_manager.transcript_pipeline, transcript)
         finally:

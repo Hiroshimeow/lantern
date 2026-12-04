@@ -18,6 +18,7 @@ from .agent.runtime import PiRuntime
 from .agent.session import (
     SessionRepository,
     SessionService,
+    SessionSharingService,
     TranscriptPipeline,
     extract_message_structured,
     parse_task_notifications,
@@ -62,6 +63,7 @@ class LanternBotManager:
         access_scope: str = "local",
         session_repository: Optional[SessionRepository] = None,
         session_service: Optional[SessionService] = None,
+        session_sharing_service: Optional[SessionSharingService] = None,
         transcript_pipeline: Optional[TranscriptPipeline] = None,
     ) -> None:
         self.root = Path(root).resolve()
@@ -82,9 +84,7 @@ class LanternBotManager:
         self.client_session_id: str = safe_cid
         self._parent_bot: Optional["LanternBotManager"] = parent_bot
         self._child_bots: dict[str, "LanternBotManager"] = {}
-        self._shared_bots: dict[str, "LanternBotManager"] = {}
         self._running_session_bots: dict[str, "LanternBotManager"] = {}
-        self._shared_bindings: dict[str, str] = {}
         self._private_clients: set[str] = set()
         self._cached_models: dict[str, list[dict[str, Any]]] = {}
         self._session_file_cache: dict[tuple[str, float, int], dict[str, Any]] = {}
@@ -118,8 +118,24 @@ class LanternBotManager:
                 self.base_session_dir,
                 repository=self.session_repository,
             )
+        if parent_bot is not None:
+            self.session_sharing_service = parent_bot.session_sharing_service
+        elif session_sharing_service is not None:
+            if session_sharing_service.sessions is not self.session_service:
+                raise ValueError(
+                    "session sharing service must use the manager session service"
+                )
+            self.session_sharing_service = session_sharing_service
+        else:
+            self.session_sharing_service = SessionSharingService(self.session_service)
+        self._shared_bots: dict[str, "LanternBotManager"] = (
+            self.session_sharing_service.owners
+        )
+        self._shared_bindings: dict[str, str] = (
+            self.session_sharing_service.bindings
+        )
         self.session_dir = self.session_service.scope_dir(self.access_scope)
-        self.shared_registry_path: Path = self.base_session_dir / "lantern-shared.json"
+        self.shared_registry_path: Path = self.session_sharing_service.registry_path
         self.rebind_emit(emit)
         state_fname = f"lantern-active-{self.client_session_id}.json" if self.client_session_id else "lantern-active.json"
         self.state_path = self.session_dir / state_fname
@@ -624,39 +640,14 @@ class LanternBotManager:
         return f"{eff_scope}:{cid}"
 
     def shared_sessions(self) -> dict[str, str]:
-        """Read <base_session_dir>/lantern-shared.json mapping shared localhost sessionId -> file path."""
+        """Return the sanitized localhost sessions currently shared with LAN."""
         root_bot = self._parent_bot or self
-        reg_path = root_bot.shared_registry_path
-        if not reg_path.is_file():
-            return {}
-        try:
-            raw = json.loads(reg_path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                return {}
-            out: dict[str, str] = {}
-            local_sdir = root_bot._scope_session_dir("local")
-            for k, v in raw.items():
-                sid = str(k or "").strip()
-                spath = str(v or "").strip()
-                if not sid:
-                    continue
-                cand = Path(spath) if spath else (local_sdir / f"{sid}.jsonl")
-                if not cand.is_file():
-                    alt = local_sdir / f"{sid}.jsonl"
-                    if alt.is_file():
-                        cand = alt
-                if cand.is_file():
-                    out[sid] = str(cand.resolve())
-            return out
-        except Exception:
-            return {}
+        return root_bot.session_sharing_service.load_registry()
 
     def _save_shared_sessions(self, mapping: dict[str, str]) -> None:
+        """Compatibility wrapper for durable shared-session registry writes."""
         root_bot = self._parent_bot or self
-        self.session_repository.atomic_write_text(
-            root_bot.shared_registry_path,
-            json.dumps(mapping, ensure_ascii=False, indent=2) + "\n",
-        )
+        root_bot.session_sharing_service.save_registry(mapping)
 
     def _extract_session_id_from_file(self, fpath: Path) -> str:
         """Compatibility wrapper; session identity parsing belongs to SessionRepository."""
