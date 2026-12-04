@@ -246,3 +246,11 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
 - Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
 - Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
+
+### 2026-12-04 - stale Pi reader exception propagation fix
+
+- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
+- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
+- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
+- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
+- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
