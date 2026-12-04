@@ -49,6 +49,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     terminal_css = asset_url("terminal_scm.css")
     chat_css = asset_url("chatbot.css")
 
+    gallery_dragdrop_js = asset_url("gallery_dragdrop.js")
     gallery_tree_js = asset_url("gallery_tree.js")
     gallery_upload_js = asset_url("gallery_upload.js")
     gallery_media_js = asset_url("gallery_media.js")
@@ -109,6 +110,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <body>
 {body}
 <script>window.APP={files.json_dumps(app)};</script>
+<script src="{gallery_dragdrop_js}"></script>
 <script src="{gallery_tree_js}"></script>
 <script src="{gallery_upload_js}"></script>
 <script src="{gallery_media_js}"></script>

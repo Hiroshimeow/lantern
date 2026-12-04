@@ -559,6 +559,9 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         (self.root / "Photos" / "2026" / "Vacation").mkdir(parents=True)
         (self.root / "Docs").mkdir()
         (self.root / "Docs" / "readme.txt").write_text("Lantern v9.25 E2E", encoding="utf-8")
+        (self.root / "DragTarget").mkdir()
+        (self.root / "drag_copy.txt").write_text("copy by drag", encoding="utf-8")
+        (self.root / "drag_move.txt").write_text("move by drag", encoding="utf-8")
         (self.root / "delete_me.txt").write_text("to be deleted", encoding="utf-8")
         _make_png(self.root / "Photos" / "2026" / "Vacation" / "sunset.png", (320, 240), (240, 120, 60))
 
@@ -876,7 +879,77 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertGreaterEqual(quicklook_geom["closeHeight"], 44)
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
 
-        # 3c. Keyboard range selection, ContextMenu key, and touch long-press share one model.
+        # 3c. Internal drag/drop writes logical-path payloads, supports modifier-copy,
+        # and shares the same queued operation path for folder cards and tree rows.
+        self.cdp.eval_js("window.navigateToFolder('')")
+        self._wait_for("!!document.querySelector('.card[data-rel=\"drag_copy.txt\"]') && !!document.querySelector('.card[data-rel=\"DragTarget\"]')")
+        drag_copy = self.cdp.eval_js("""
+          (() => {
+            const source = document.querySelector('.card[data-rel="drag_copy.txt"]');
+            const target = document.querySelector('.card[data-rel="DragTarget"]');
+            const dataTransfer = new DataTransfer();
+            source.dispatchEvent(new DragEvent('dragstart', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            const raw = dataTransfer.getData(window.LanternDragDrop.MIME);
+            target.dispatchEvent(new DragEvent('dragover', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            source.dispatchEvent(new DragEvent('dragend', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            return {
+              payload: JSON.parse(raw),
+              effectAllowed: dataTransfer.effectAllowed,
+              dropEffect: dataTransfer.dropEffect,
+            };
+          })()
+        """)
+        self.assertEqual(drag_copy["payload"]["version"], 1)
+        self.assertEqual(drag_copy["payload"]["paths"][0]["path"], "drag_copy.txt")
+        copy_target = self.root / "DragTarget" / "drag_copy.txt"
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not copy_target.is_file():
+            time.sleep(0.05)
+        self.assertTrue(copy_target.is_file(), "modifier-copy drag did not publish target")
+        self.assertTrue((self.root / "drag_copy.txt").is_file(), "copy drag removed source")
+        self.assertEqual(copy_target.read_text(encoding="utf-8"), "copy by drag")
+
+        self._wait_for("!!document.querySelector('.card[data-rel=\"drag_move.txt\"]') && !!document.querySelector('#treeBody .tree-row[data-tree-rel=\"DragTarget\"]')")
+        drag_move = self.cdp.eval_js("""
+          (() => {
+            const source = document.querySelector('.card[data-rel="drag_move.txt"]');
+            const target = document.querySelector('#treeBody .tree-row[data-tree-rel="DragTarget"]');
+            const dataTransfer = new DataTransfer();
+            source.dispatchEvent(new DragEvent('dragstart', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            const raw = dataTransfer.getData(window.LanternDragDrop.MIME);
+            target.dispatchEvent(new DragEvent('dragover', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            source.dispatchEvent(new DragEvent('dragend', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            return JSON.parse(raw);
+          })()
+        """)
+        self.assertEqual(drag_move["paths"][0]["path"], "drag_move.txt")
+        move_target = self.root / "DragTarget" / "drag_move.txt"
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not move_target.is_file():
+            time.sleep(0.05)
+        self.assertTrue(move_target.is_file(), "tree-target move drag did not publish target")
+        self.assertFalse((self.root / "drag_move.txt").exists(), "move drag retained source")
+        self.assertEqual(move_target.read_text(encoding="utf-8"), "move by drag")
+
+        # 3d. Keyboard range selection, ContextMenu key, and touch long-press share one model.
         self.cdp.eval_js("window.navigateToFolder('')")
         self._wait_for("window.currentPath() === '' && document.querySelectorAll('#grid .card[data-rel]').length >= 3")
         selection_flow = self.cdp.eval_js("""
@@ -932,7 +1005,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self.assertTrue(selection_flow["longPressMenu"])
         self.assertEqual(len(selection_flow["longPressSelection"]["selected"]), 1)
 
-        # 3d. Selection action opens text Quick Look without navigation or reload.
+        # 3e. Selection action opens text Quick Look without navigation or reload.
         self.cdp.eval_js("window.navigateToFolder('Docs')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"Docs/readme.txt\"]')")
         self.cdp.eval_js("window.clearSel(); window.toggleSelect('Docs/readme.txt'); window.previewSelected();")
@@ -1174,7 +1247,7 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 

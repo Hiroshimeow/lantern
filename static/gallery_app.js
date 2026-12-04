@@ -32,9 +32,6 @@
     lastSelectedRel: '',
     clipboard: null, // { mode: 'copy' | 'cut', paths: [...] }
     listPreview: null,
-    dragCandidate: null,
-    dragSelecting: false,
-    dragMode: null,
     suppressClick: false,
     searchTimer: 0,
     navHistory: [String(window.APP?.currentPath || '').replace(/^\/+|\/+$/g, '')],
@@ -1191,7 +1188,42 @@
   function refreshFolder() { clearFolderCache(); void softRefresh(); window.LanternTree?.refresh?.(currentPath()); }
   function sortCards(mode) { if (mode) state.sort = mode; syncControls(); savePrefs({ default_sort: state.sort }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); }
 
-  // ---------------- Drag & Drop onto Folder Cards + OS Upload Drop ----------------
+  // ---------------- Internal Drag/Drop + OS Upload Drop ----------------
+  function dragEntryForPath(path) {
+    const rel = String(path || '').replace(/^\/+|\/+$/g, '');
+    const card = rel
+      ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`)
+      : null;
+    const item = state.items.find(candidate => String(candidate?.rel || '') === rel);
+    let isDir = null;
+    if (card) isDir = card.dataset.isdir === '1';
+    else if (item && Object.prototype.hasOwnProperty.call(item, 'is_dir')) {
+      isDir = Boolean(item.is_dir);
+    }
+    return { path: rel, isDir };
+  }
+
+  function dragEntriesForPaths(paths) {
+    return (Array.isArray(paths) ? paths : []).map(dragEntryForPath);
+  }
+
+  function rejectedDropMessage(drop) {
+    const reason = drop?.rejected?.[0]?.reason || '';
+    if (reason === 'self-nesting') return 'Cannot place a folder inside itself';
+    if (reason === 'same-parent') return 'Items are already in this folder';
+    if (reason === 'same-target') return 'Source and destination are the same';
+    if (reason === 'missing-payload') return 'Drag payload is unavailable';
+    return 'No transferable items';
+  }
+
+  function clearDragVisuals() {
+    grid?.classList.remove('drag', 'internal-drag');
+    $$('.drag-source, .drop-target').forEach(element => {
+      element.classList.remove('drag-source', 'drop-target');
+    });
+    $$('.tree-row.drag-over').forEach(element => element.classList.remove('drag-over'));
+  }
+
   function wireGridCardDropTargets() {
     if (!grid) return;
     $$('.card[data-isdir="1"]').forEach(card => {
@@ -1199,32 +1231,33 @@
       card.dataset.dropWired = '1';
       const targetRel = card.dataset.rel || '';
       card.addEventListener('dragover', ev => {
-        const types = Array.from(ev.dataTransfer?.types || []);
-        if (!types.includes('application/x-lantern-paths') && !types.includes('Files')) return;
+        const preview = window.LanternDragDrop?.inspectDrag?.(ev, targetRel);
+        if (!preview?.accepted) return;
         ev.preventDefault();
         ev.stopPropagation();
-        ev.dataTransfer.dropEffect = ev.ctrlKey ? 'copy' : 'move';
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = preview.mode;
         card.classList.add('drop-target');
       });
-      card.addEventListener('dragleave', () => card.classList.remove('drop-target'));
+      card.addEventListener('dragleave', ev => {
+        if (!ev.relatedTarget || !card.contains(ev.relatedTarget)) {
+          card.classList.remove('drop-target');
+        }
+      });
       card.addEventListener('drop', async ev => {
         card.classList.remove('drop-target');
-        const rawLantern = ev.dataTransfer?.getData('application/x-lantern-paths');
-        if (rawLantern) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          try {
-            const parsed = JSON.parse(rawLantern);
-            const paths = (Array.isArray(parsed) ? parsed : []).map(x => typeof x === 'string' ? x : x.path).filter(p => p && p !== targetRel);
-            if (paths.length) await transferPathsToFolder(paths, targetRel, ev.ctrlKey ? 'copy' : 'move');
-          } catch (err) {
-            toast(t('dragError') + ': ' + err.message);
+        const drop = window.LanternDragDrop?.readDrop?.(ev, targetRel);
+        if (!drop?.kind) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (drop.kind === 'internal') {
+          if (drop.accepted && drop.paths.length) {
+            await transferPathsToFolder(drop.paths, targetRel, drop.mode);
+          } else {
+            toast(t('dragError') + ': ' + rejectedDropMessage(drop));
           }
           return;
         }
-        if (ev.dataTransfer?.files?.length || ev.dataTransfer?.items?.length) {
-          ev.preventDefault();
-          ev.stopPropagation();
+        if (drop.kind === 'files') {
           await window.LanternUpload?.handleDropToTarget?.(ev, targetRel);
         }
       });
@@ -1233,13 +1266,20 @@
 
   async function transferPathsToFolder(paths, destRel, mode = 'move') {
     const cleanDest = String(destRel || '').replace(/^\/+|\/+$/g, '');
-    const filtered = paths.filter(p => {
-      const norm = String(p || '').replace(/^\/+|\/+$/g, '');
-      if (!norm || norm === cleanDest) return false;
-      const parent = norm.includes('/') ? norm.split('/').slice(0, -1).join('/') : '';
-      return !(mode === 'move' && parent === cleanDest);
-    });
-    if (!filtered.length) return null;
+    const prepared = window.LanternDragDrop?.prepareTransfer?.(
+      dragEntriesForPaths(paths),
+      cleanDest,
+      mode,
+    );
+    const filtered = prepared
+      ? prepared.paths
+      : (Array.isArray(paths) ? paths.filter(Boolean) : []);
+    if (!filtered.length) {
+      if (prepared?.rejected?.length) {
+        toast(t('dragError') + ': ' + rejectedDropMessage(prepared));
+      }
+      return null;
+    }
     try {
       if (!window.LanternOperations || typeof window.LanternOperations.submit !== 'function') {
         throw new Error('File operation service unavailable');
@@ -1248,7 +1288,7 @@
         mode,
         filtered,
         cleanDest,
-        'rename',
+        'ask',
         { open: true },
       );
       if (mode === 'move' && state.clipboard?.mode === 'cut') state.clipboard = null;
@@ -1909,22 +1949,61 @@
 
   document.addEventListener('click', (e) => { if (!e.target.closest?.('#ctxMenu')) closeContextMenu(); });
 
-  // Grid OS file drop (never blocks when already uploading!)
+  // Internal drag source plus background folder/OS upload target.
   if (grid) {
+    grid.addEventListener('dragstart', (e) => {
+      const card = e.target instanceof Element ? e.target.closest('.card[data-rel]') : null;
+      const rel = card?.dataset?.rel || '';
+      if (!card || !rel || !window.LanternDragDrop) {
+        e.preventDefault();
+        return;
+      }
+      if (!state.selected.has(rel)) {
+        selectOnly(rel, 'dragstart');
+        updateSelectionUI();
+      }
+      const started = window.LanternDragDrop.beginDrag(
+        e,
+        dragEntriesForPaths(selectedArray()),
+      );
+      if (!started.accepted) {
+        e.preventDefault();
+        return;
+      }
+      card.classList.add('drag-source');
+      grid.classList.add('internal-drag');
+    });
+    grid.addEventListener('dragend', () => {
+      window.LanternDragDrop?.endDrag?.();
+      clearDragVisuals();
+    });
     grid.addEventListener('dragover', (e) => {
-      if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+      const preview = window.LanternDragDrop?.inspectDrag?.(e, currentPath());
+      if (!preview?.accepted) return;
       e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = preview.mode;
       grid.classList.add('drag');
     });
     grid.addEventListener('dragleave', (e) => {
-      if (e.target === grid) grid.classList.remove('drag');
+      if (e.target === grid && (!e.relatedTarget || !grid.contains(e.relatedTarget))) {
+        grid.classList.remove('drag');
+      }
     });
     grid.addEventListener('drop', async (e) => {
       grid.classList.remove('drag');
-      if (e.dataTransfer?.getData('application/x-lantern-paths')) return;
-      if (e.dataTransfer?.files?.length || e.dataTransfer?.items?.length) {
-        e.preventDefault();
-        e.stopPropagation();
+      const drop = window.LanternDragDrop?.readDrop?.(e, currentPath());
+      if (!drop?.kind) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (drop.kind === 'internal') {
+        if (drop.accepted && drop.paths.length) {
+          await transferPathsToFolder(drop.paths, currentPath(), drop.mode);
+        } else if (drop.rejected?.some(item => item.reason !== 'same-parent')) {
+          toast(t('dragError') + ': ' + rejectedDropMessage(drop));
+        }
+        return;
+      }
+      if (drop.kind === 'files') {
         await window.LanternUpload?.handleDropToTarget?.(e, currentPath());
       }
     });

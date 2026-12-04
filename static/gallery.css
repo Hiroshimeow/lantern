@@ -415,7 +415,9 @@ body.mode-gallery .tree-resizer { display: none; }
 .card.selection-cursor:not(.selected) { outline: 2px solid var(--accent2); outline-offset: -2px; }
 .card.long-press-pending { transform: scale(0.985); border-color: var(--accent2); }
 .card.is-cut { opacity: 0.48; }
+.card.drag-source { opacity: 0.55; filter: saturate(0.7); }
 .card.drop-target { outline: 2px dashed var(--accent2); background: rgba(125, 180, 255, 0.16); }
+.grid.internal-drag { cursor: grabbing; }
 .card-main { display: flex; flex-direction: column; cursor: pointer; min-width: 0; }
 
 .grid:not(.list):not(.view-details) .thumbwrap {
