@@ -18,6 +18,7 @@ from typing import List, Optional, Tuple
 from lantern.config import (CHUNK_SIZE, MAX_TEXT_PREVIEW, MAX_ZIP_PAYLOAD, normalize_conflict, normalize_recursive_depth, normalize_sort)
 from lantern.filesystem import BadRequest
 from lantern.md_editor import MarkdownEditorError, read_document as read_markdown_document
+from lantern.text_file import TextFileError
 
 
 MAX_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024  # 64 MiB per chunk cap
@@ -656,62 +657,113 @@ class FilesRoutes:
     def api_save(self) -> None:
         data = self.read_json()
         rel = str(data.get("path", ""))
-        content = str(data.get("content", ""))
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(str(rel)))
+        target = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(rel)
+        )
         if not target.is_file():
-            self.send_json(404, {"error": "file not found"}); return
+            self.send_json(404, {"error": "file not found"})
+            return
         if self.app.files.classify(target) != "text":
-            self.send_json(400, {"error": "not a text file"}); return
-        tmp = target.with_name(target.name + f".save-{os.getpid()}.tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(content)
-        os.replace(tmp, target)
-        self.app.files.notify_search_upsert(target)
-        self.send_json(200, {"ok": True})
+            self.send_json(400, {"error": "not a text file"})
+            return
+        expected_version = data.get("version")
+        # Preserve the pre-revision API for older clients, but still take a
+        # current snapshot and perform an atomic CAS so a concurrent writer can
+        # never be overwritten between compatibility read and publication.
+        if expected_version is None:
+            try:
+                expected_version = self.app.files.read_text_snapshot(target)["version"]
+            except TextFileError as exc:
+                self.send_json(
+                    exc.status,
+                    {"error": str(exc), **exc.details},
+                )
+                return
+        try:
+            result = self.app.files.save_text_revision(
+                target,
+                data.get("content"),
+                expected_version,
+            )
+        except TextFileError as exc:
+            self.send_json(
+                exc.status,
+                {"error": str(exc), **exc.details},
+            )
+            return
+        self.send_json(200, {"ok": True, **result})
 
     def api_mkdir(self) -> None:
         data = self.read_json()
-        base = self.app.files.safe_join("/" + self.app.files.quote_path(str(data.get("path", ""))))
-        name = self.app.files.clean_component(str(data.get("name", "")))
-        dest = (base / name).resolve()
-        dest.relative_to(self.app.config.root.resolve())
-        dest.mkdir(parents=True, exist_ok=False)
-        self.app.files.notify_search_upsert(dest)
-        self.send_json(200, {"ok": True, "path": self.app.files.rel_url_for_path(dest)})
+        base = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(str(data.get("path", "")))
+        )
+        try:
+            destination = self.app.files.create_directory(
+                base,
+                str(data.get("name", "")),
+            )
+        except FileExistsError:
+            self.send_json(409, {"error": "folder already exists"})
+            return
+        except FileNotFoundError:
+            self.send_json(404, {"error": "parent folder not found"})
+            return
+        self.send_json(
+            200,
+            {"ok": True, "path": self.app.files.rel_url_for_path(destination)},
+        )
 
     def api_newfile(self) -> None:
         data = self.read_json()
-        base = self.app.files.safe_join("/" + self.app.files.quote_path(str(data.get("path", ""))))
-        name = self.app.files.clean_component(str(data.get("name", "")))
-        dest = (base / name).resolve()
-        dest.relative_to(self.app.config.root.resolve())
-        if dest.exists():
-            self.send_json(409, {"error": "file already exists"}); return
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text("", encoding="utf-8")
-        self.app.files.notify_search_upsert(dest)
-        self.send_json(200, {"ok": True, "edit_url": self.app.files.rel_url_for_path(dest) + "?edit=1"})
+        base = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(str(data.get("path", "")))
+        )
+        try:
+            destination = self.app.files.create_file(
+                base,
+                str(data.get("name", "")),
+            )
+        except FileExistsError:
+            self.send_json(409, {"error": "file already exists"})
+            return
+        except FileNotFoundError:
+            self.send_json(404, {"error": "parent folder not found"})
+            return
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "edit_url": self.app.files.rel_url_for_path(destination) + "?edit=1",
+            },
+        )
 
     def api_rename(self) -> None:
         data = self.read_json()
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(str(data.get("path", ""))))
-        name = self.app.files.clean_component(str(data.get("name", "")))
-        if not target.exists():
-            self.send_json(404, {"error": "not found"}); return
-        dest = self.app.files.ensure_under_root(target.parent / name)
-        self.app.files.protect_config_mutation(target)
-        if dest.exists():
-            self.send_json(409, {"error": "target exists"}); return
-        old_rel = self.app.files.rel_url_for_path(target).lstrip("/")
-        target.rename(dest)
-        self.app.files.notify_search_move(old_rel, dest)
-        new_rel = self.app.files.rel_url_for_path(dest).lstrip("/")
+        target = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(str(data.get("path", "")))
+        )
+        if not target.exists() and not target.is_symlink():
+            self.send_json(404, {"error": "not found"})
+            return
+        try:
+            old_rel, destination = self.app.files.rename_item(
+                target,
+                str(data.get("name", "")),
+            )
+        except FileExistsError:
+            self.send_json(409, {"error": "target exists"})
+            return
+        new_rel = self.app.files.rel_url_for_path(destination).lstrip("/")
         if getattr(self.app, "work", None) is not None:
             try:
                 self.app.work.notify_moved(old_rel, new_rel)
             except Exception:
                 pass
-        self.send_json(200, {"ok": True, "path": self.app.files.rel_url_for_path(dest)})
+        self.send_json(
+            200,
+            {"ok": True, "path": self.app.files.rel_url_for_path(destination)},
+        )
 
     def api_copy(self) -> None:
         data = self.read_json()
@@ -774,31 +826,26 @@ class FilesRoutes:
         items = data.get("items")
         if not isinstance(items, list) or not items:
             raise BadRequest("items must be a non-empty list")
-        planned: List[Tuple[Path, Path]] = []
-        seen: set[Path] = set()
+
+        planned: List[Tuple[Path, str]] = []
         for item in items:
             if not isinstance(item, dict):
                 raise BadRequest("each batch rename item must be an object")
-            src = self.app.files.resolve_existing(str(item.get("path", "")))
-            if src.resolve() == self.app.config.root.resolve():
-                raise BadRequest("cannot rename root")
-            name = self.app.files.clean_component(str(item.get("name", "")))
-            dest = self.app.files.ensure_under_root(src.parent / name)
-            if src.resolve() == dest.resolve():
-                continue
-            if dest in seen:
-                raise BadRequest(f"duplicate target in batch: {name}")
-            if dest.exists():
-                raise BadRequest(f"target exists: {name}")
-            self.app.files.protect_config_mutation(src)
-            planned.append((src, dest))
-            seen.add(dest)
+            source = self.app.files.resolve_existing(str(item.get("path", "")))
+            planned.append((source, str(item.get("name", ""))))
+
+        try:
+            renamed_paths = self.app.files.batch_rename_items(planned)
+        except FileExistsError as exc:
+            self.send_json(
+                409,
+                {"error": f"target exists: {Path(exc.filename or str(exc)).name}"},
+            )
+            return
+
         renamed = []
-        for src, dest in planned:
-            old_rel = self.app.files.rel_url_for_path(src).lstrip("/")
-            src.rename(dest)
-            self.app.files.notify_search_move(old_rel, dest)
-            new_rel = self.app.files.rel_url_for_path(dest).lstrip("/")
+        for old_rel, destination in renamed_paths:
+            new_rel = self.app.files.rel_url_for_path(destination).lstrip("/")
             if getattr(self.app, "work", None) is not None:
                 try:
                     self.app.work.notify_moved(old_rel, new_rel)
@@ -1266,15 +1313,15 @@ class FilesRoutes:
             self.send_error(413, "text file too large to edit safely"); return
         rel = path.resolve().relative_to(self.app.config.root.resolve()).as_posix()
         is_markdown = path.suffix.lower() in {".md", ".markdown"}
-        version = None
         try:
-            if is_markdown:
-                document = read_markdown_document(path)
-                content = document["content"]
-                version = document["version"]
-            else:
-                content = path.read_text(encoding="utf-8", errors="replace")
-        except MarkdownEditorError as e:
+            document = (
+                read_markdown_document(path)
+                if is_markdown
+                else self.app.files.read_text_snapshot(path)
+            )
+            content = document["content"]
+            version = document["version"]
+        except (MarkdownEditorError, TextFileError) as e:
             self.send_error(e.status, str(e)); return
         except Exception as e:
             self.send_error(500, f"cannot read file: {e}"); return
@@ -1304,15 +1351,14 @@ if (window.APP) window.APP.currentPath = {self.app.files.json_dumps("" if parent
 async function saveEdit(){{
   const st=document.getElementById('saveStatus'); st.textContent='Saving...';
   try{{
-    const data={{path:{self.app.files.json_dumps(rel)},content:document.getElementById('editarea').value}};
-    if(markdownSource)data.version=sourceVersion;
+    const data={{path:{self.app.files.json_dumps(rel)},content:document.getElementById('editarea').value,version:sourceVersion}};
     const r=await fetch(markdownSource?'/api/md/save':'/api/save',{{
       method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(data)
     }});
     const j=await r.json();
     if(r.status===409)throw new Error('Conflict: file changed on disk or another client. Your draft is retained; reload to reconcile.');
     if(!r.ok||j.error) throw new Error(j.error||r.statusText);
-    if(markdownSource)sourceVersion=j.version;
+    sourceVersion=j.version;
     st.textContent='Saved'; setTimeout(()=>st.textContent='',2000);
   }}catch(e){{ st.textContent='Error: '+e.message; }}
 }}

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
-from .files.path_policy import InvalidPath, PathPolicy
+from .files import FileMutationService, InvalidPath, PathPolicy
 from .search import ReconcileResult, SearchIndexService, SQLiteMetadataIndex
 
 class BadRequest(ValueError):
@@ -26,6 +26,7 @@ class FileService:
         self.cfg = config
         self.plugin = plugin
         self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
+        self.mutations = FileMutationService()
         configured_cache = getattr(config, "cache_dir", None)
         configured_path = getattr(config, "config_path", None)
         self._search_service = SearchIndexService(
@@ -148,6 +149,97 @@ class FileService:
             return self.path_policy.validate_component(name, fallback=fallback)
         except InvalidPath as exc:
             raise BadRequest(str(exc)) from exc
+
+    def destination_path(
+        self,
+        parent: Path,
+        name: str,
+        *,
+        fallback: Optional[str] = None,
+    ) -> Path:
+        try:
+            return self.path_policy.destination(parent, name, fallback=fallback)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def read_text_snapshot(self, path: Path) -> Dict[str, Any]:
+        target = self.ensure_under_root(path)
+        return dict(self.mutations.read_text(target))
+
+    def save_text_revision(
+        self,
+        path: Path,
+        content: str,
+        expected_version: str,
+    ) -> Dict[str, Any]:
+        target = self.ensure_under_root(path)
+        self.protect_config_mutation(target)
+        result = dict(
+            self.mutations.save_text(target, content, expected_version)
+        )
+        self.notify_search_upsert(target)
+        return result
+
+    def create_directory(self, parent: Path, name: str) -> Path:
+        parent_path = self.ensure_under_root(parent)
+        if not parent_path.is_dir():
+            raise FileNotFoundError(parent_path)
+        destination = self.destination_path(parent_path, name)
+        self.mutations.create_directory(destination)
+        self.notify_search_upsert(destination)
+        return destination
+
+    def create_file(self, parent: Path, name: str) -> Path:
+        parent_path = self.ensure_under_root(parent)
+        if not parent_path.is_dir():
+            raise FileNotFoundError(parent_path)
+        destination = self.destination_path(parent_path, name)
+        self.mutations.create_file(destination)
+        self.notify_search_upsert(destination)
+        return destination
+
+    def rename_item(self, source: Path, name: str) -> Tuple[str, Path]:
+        source_path = self.ensure_under_root(source)
+        if source_path.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+            raise BadRequest("cannot rename root")
+        self.protect_config_mutation(source_path)
+        old_logical = self.rel_path_for_path(source_path)
+        destination = self.destination_path(source_path.parent, name)
+        renamed = self.mutations.rename(source_path, destination)
+        self.notify_search_move(old_logical, renamed)
+        return old_logical, renamed
+
+    def batch_rename_items(
+        self,
+        items: List[Tuple[Path, str]],
+    ) -> List[Tuple[str, Path]]:
+        planned: List[Tuple[Path, Path, str]] = []
+        for source, name in items:
+            source_path = self.ensure_under_root(source)
+            if source_path.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+                raise BadRequest("cannot rename root")
+            self.protect_config_mutation(source_path)
+            old_logical = self.rel_path_for_path(source_path)
+            destination = self.destination_path(source_path.parent, name)
+            planned.append((source_path, destination, old_logical))
+
+        try:
+            renamed = self.mutations.batch_rename(
+                [(source, destination) for source, destination, _old in planned]
+            )
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
+
+        old_by_source = {
+            os.path.abspath(os.fspath(source)): old
+            for source, _destination, old in planned
+        }
+        results: List[Tuple[str, Path]] = []
+        for source, destination in renamed:
+            old_logical = old_by_source[os.path.abspath(os.fspath(source))]
+            self.notify_search_move(old_logical, destination)
+            results.append((old_logical, destination))
+        return results
 
     def drain_stream(self, stream: Any, remaining: int) -> None:
         while remaining > 0:

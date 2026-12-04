@@ -176,4 +176,10 @@ class PathPolicy:
     def destination(self, parent: Path, name: str, *, fallback: Optional[str] = None) -> Path:
         parent_resolved = self.ensure_under_root(parent)
         component = self.validate_component(name, fallback=fallback)
-        return self.ensure_under_root(parent_resolved / component)
+        candidate = parent_resolved / component
+        # Validate containment and protected-path policy through the resolved
+        # target, but preserve the requested lexical spelling. Resolving the
+        # return value loses case-only rename destinations on Windows and on
+        # case-insensitive macOS volumes.
+        self.ensure_under_root(candidate)
+        return candidate

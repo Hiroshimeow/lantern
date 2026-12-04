@@ -138,6 +138,15 @@ class PathPolicyTests(unittest.TestCase):
                 self.assertEqual(policy.validate_component("bad:name?.txt"), "bad:name?.txt")
                 self.assertNotEqual(policy.comparison_key("Readme.MD"), policy.comparison_key("README.md"))
 
+    def test_destination_preserves_requested_case_spelling(self) -> None:
+        source = self.root / "Report.TXT"
+        source.write_text("content", encoding="utf-8")
+
+        destination = self.policy.destination(self.root, "report.txt")
+
+        self.assertEqual(destination.name, "report.txt")
+        self.assertEqual(destination.parent, self.root.resolve())
+
     def test_destination_rejects_separators_instead_of_silently_renaming(self) -> None:
         for value in ("nested/name.txt", "nested\\name.txt", "bad\x00name.txt"):
             with self.subTest(value=value):
