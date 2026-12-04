@@ -1309,7 +1309,7 @@ class FilesRoutes:
     </aside>
     <div id="treeResizer" class="tree-resizer" title="Drag to resize folder tree" role="separator" aria-orientation="vertical" aria-label="Resize folder tree"></div>
     <div id="browserArea" class="browser-area">
-      <section id="grid" class="dropzone grid" aria-label="File list" tabindex="-1"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
+      <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="File list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
       <aside id="sidePreview" class="side-preview" aria-label="File preview">
         <div class="side-title">
           <button id="sideCloseBtn" class="btn small ghost" onclick="closeSidePreview()" title="Close preview (Esc)" aria-label="Close preview">← <span data-i18n="close">Close</span></button>

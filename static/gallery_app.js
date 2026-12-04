@@ -45,8 +45,21 @@
     lang: pref('lang', 'en'),
     lastError: null,
   };
+  const selection = window.LanternSelection
+    ? window.LanternSelection.createModel()
+    : null;
+  if (selection) {
+    state.selected = selection.selected;
+    Object.defineProperty(state, 'lastSelectedRel', {
+      configurable: true,
+      enumerable: true,
+      get: () => selection.anchor || '',
+      set: value => { selection.anchor = String(value || ''); },
+    });
+  }
   window.LanternAppState = state;
   window.state = state;
+  window.LanternSelectionModel = selection;
 
   const grid = $('#grid');
   const q = $('#q');
@@ -150,7 +163,111 @@
     }) || Promise.resolve(null);
   }
 
-  function selectedArray() { return Array.from(state.selected); }
+  function selectedArray() {
+    return selection ? selection.values() : Array.from(state.selected);
+  }
+
+  function visibleCardPaths() {
+    return $$('.card[data-rel]').map(card => card.dataset.rel).filter(Boolean);
+  }
+
+  function clearSelection(reason = 'clear') {
+    if (selection) selection.clear({ notify: false, reason });
+    else {
+      state.selected.clear();
+      state.lastSelectedRel = '';
+    }
+  }
+
+  function replaceSelection(paths, options = {}) {
+    const clean = Array.from(paths || []).filter(Boolean);
+    if (selection) {
+      selection.replace(clean, {
+        anchor: options.anchor,
+        cursor: options.cursor,
+        active: options.active,
+        notify: false,
+        reason: options.reason || 'replace',
+      });
+    } else {
+      state.selected = new Set(clean);
+      state.lastSelectedRel = options.anchor || clean[0] || '';
+    }
+  }
+
+  function selectOnly(rel, reason = 'select-only') {
+    if (selection) selection.selectOnly(rel, { notify: false, reason });
+    else {
+      state.selected.clear();
+      if (rel) state.selected.add(rel);
+      state.lastSelectedRel = rel || '';
+    }
+  }
+
+  function reconcileSelectionModel(paths, options = {}) {
+    if (selection) {
+      return selection.reconcile(paths, {
+        notify: false,
+        reason: options.reason || 'reconcile',
+      });
+    }
+    const visible = new Set(paths || []);
+    let changed = false;
+    for (const rel of Array.from(state.selected)) {
+      if (!visible.has(rel)) {
+        state.selected.delete(rel);
+        changed = true;
+      }
+    }
+    if (state.lastSelectedRel && !visible.has(state.lastSelectedRel)) {
+      state.lastSelectedRel = '';
+    }
+    return changed;
+  }
+
+  function selectionColumnCount() {
+    const cards = $$('.card[data-rel]');
+    if (cards.length < 2 || grid?.classList.contains('list') || grid?.classList.contains('view-details')) {
+      return 1;
+    }
+    const firstTop = Math.round(cards[0].getBoundingClientRect().top);
+    let columns = 0;
+    for (const card of cards) {
+      if (Math.abs(Math.round(card.getBoundingClientRect().top) - firstTop) > 3) break;
+      columns += 1;
+    }
+    return Math.max(1, columns);
+  }
+
+  function focusSelectionCursor() {
+    const rel = selection?.cursor || selectedArray()[0] || '';
+    if (!rel) return false;
+    const card = document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`);
+    if (!card) return false;
+    try { card.focus({ preventScroll: true }); } catch (_) { card.focus?.(); }
+    card.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    return true;
+  }
+
+  function moveSelectionCursor(event) {
+    if (!selection) return false;
+    const key = event?.key;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) return false;
+    const ordered = visibleCardPaths();
+    if (!ordered.length) return false;
+    const target = selection.moveCursor(ordered, key, {
+      columns: selectionColumnCount(),
+      extendRange: Boolean(event.shiftKey),
+      moveOnly: Boolean(event.ctrlKey || event.metaKey),
+      notify: false,
+      reason: 'keyboard',
+    });
+    if (!target) return false;
+    updateSelectionUI();
+    focusSelectionCursor();
+    return true;
+  }
+
   function fileUrl(rel) { return '/' + enc(rel); }
   function previewUrl(rel) { return '/api/plugin/preview?p=' + encodeURIComponent(rel); }
   function isMediaKind(kind) { return Boolean(window.LanternMedia?.isMediaKind?.(kind)); }
@@ -319,8 +436,7 @@
 
     listRevision++;
     if (window.APP) window.APP.currentPath = clean;
-    state.selected.clear();
-    state.lastSelectedRel = '';
+    clearSelection('navigate');
     if (q && !opts.keepSearch) q.value = '';
 
     if (typeof opts.commitNavIndex === 'number') {
@@ -604,8 +720,12 @@
       const rel = c.dataset.rel;
       if (!rel) return;
       const isSel = state.selected.has(rel);
+      const isCursor = Boolean(selection && selection.cursor === rel);
       c.classList.toggle('selected', isSel);
+      c.classList.toggle('selection-cursor', isCursor);
       c.classList.toggle('is-cut', cutSet.has(rel));
+      c.setAttribute('aria-selected', isSel ? 'true' : 'false');
+      c.tabIndex = isCursor ? 0 : -1;
       const chk = c.querySelector('.check');
       if (chk) chk.setAttribute('aria-pressed', isSel ? 'true' : 'false');
     });
@@ -643,25 +763,39 @@
     if (ev) { ev.preventDefault(); ev.stopPropagation(); }
     closeContextMenu();
     if (!rel) return;
-    if (ev && ev.shiftKey && state.lastSelectedRel) {
-      const rels = $$('.card[data-rel]').map(c => c.dataset.rel);
-      const a = rels.indexOf(state.lastSelectedRel);
-      const b = rels.indexOf(rel);
-      if (a >= 0 && b >= 0) {
-        const [lo, hi] = a < b ? [a, b] : [b, a];
-        for (let i = lo; i <= hi; i++) state.selected.add(rels[i]);
-        updateSelectionUI();
-        return;
-      }
+    if (selection) {
+      selection.toggle(rel, {
+        orderedPaths: visibleCardPaths(),
+        extendRange: Boolean(ev?.shiftKey),
+        preserveExisting: Boolean(ev?.shiftKey && (ev?.ctrlKey || ev?.metaKey)),
+        notify: false,
+        reason: ev?.shiftKey ? 'range' : 'toggle',
+      });
+    } else if (state.selected.has(rel)) {
+      state.selected.delete(rel);
+      state.lastSelectedRel = rel;
+    } else {
+      state.selected.add(rel);
+      state.lastSelectedRel = rel;
     }
-    if (state.selected.has(rel)) state.selected.delete(rel);
-    else state.selected.add(rel);
-    state.lastSelectedRel = rel;
     updateSelectionUI();
   }
 
-  function clearSel() { state.selected.clear(); state.lastSelectedRel = ''; updateSelectionUI(); }
-  function selectVisible() { $$('.card[data-rel]').forEach(c => state.selected.add(c.dataset.rel)); updateSelectionUI(); }
+  function clearSel() {
+    clearSelection('clear');
+    updateSelectionUI();
+  }
+
+  function selectVisible() {
+    const paths = visibleCardPaths();
+    if (selection) selection.selectVisible(paths, { notify: false });
+    else {
+      state.selected.clear();
+      paths.forEach(rel => state.selected.add(rel));
+      state.lastSelectedRel = paths[0] || '';
+    }
+    updateSelectionUI();
+  }
 
   // ---------------- Rendering & Listing ----------------
   function sortDirFor(key) { const cur = state.sort || 'name-asc'; return cur.startsWith(key + '-') && cur.endsWith('asc') ? 'desc' : 'asc'; }
@@ -692,7 +826,7 @@
       thumbHtml = `<img class="thumb" loading="lazy" decoding="async" src="${escHtml(it.thumb)}" data-fallback="${fallbackUrl}" alt="${escHtml(it.name)}" onerror="if(this.dataset.fallback&&this.src.indexOf(this.dataset.fallback)<0){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'fileicon',textContent:'${it.kind === 'video' ? '🎬' : '🖼️'}'}));}">`;
     }
     const subText = it.is_dir ? (mtimeText || 'Folder') : [sizeText, mtimeText].filter(Boolean).join(' · ');
-    return `<article class="card" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${escHtml(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(it.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
+    return `<article class="card" role="option" aria-selected="false" tabindex="-1" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${escHtml(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(it.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
   }
 
   let loaderIO = null;
@@ -973,7 +1107,12 @@
       state.hasMore = more;
       state.total = total ?? offset;
       listDataKey = key;
-      state.selected = new Set(selected.filter(rel => paths.has(rel)));
+      replaceSelection(selected.filter(rel => paths.has(rel)), {
+        anchor: selection?.anchor,
+        cursor: selection?.cursor,
+        active: selection?.active,
+        reason: 'refresh',
+      });
       reconcileSelectionToVisible(false);
 
       if (state.listPreview && !paths.has(state.listPreview)) clearSidePreview();
@@ -1113,7 +1252,7 @@
         { open: true },
       );
       if (mode === 'move' && state.clipboard?.mode === 'cut') state.clipboard = null;
-      state.selected.clear();
+      clearSelection('transfer-submitted');
       updateSelectionUI();
       const label = mode === 'copy' ? t('copy') : t('move');
       toast(`${label}: ${filtered.length} item${filtered.length === 1 ? '' : 's'} queued`);
@@ -1172,7 +1311,7 @@
     try {
       await api('/api/rename', { path: rel, name });
       clearFolderCache();
-      state.selected.clear();
+      clearSelection('rename-completed');
       await softRefresh();
       if (window.LanternTree?.refresh) void window.LanternTree.refresh(currentPath());
     } catch (e) { toast(t('error') + ': ' + e.message); }
@@ -1213,7 +1352,7 @@
     try {
       const r = await api('/api/batch_rename', { items });
       toast(`✓ ${t('rename')}: ${r.renamed?.length || 0}`);
-      state.selected.clear();
+      clearSelection('batch-rename-completed');
       await softRefresh();
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
@@ -1267,19 +1406,12 @@
   }
 
   function reconcileSelectionToVisible(updateUi = true) {
-    const vis = new Set(getVisibleItems().filter(x => !x.special && x.rel).map(x => x.rel));
-    let removed = false;
-    for (const rel of Array.from(state.selected)) {
-      if (!vis.has(rel)) {
-        state.selected.delete(rel);
-        removed = true;
-      }
-    }
-    if (state.lastSelectedRel && !vis.has(state.lastSelectedRel)) {
-      state.lastSelectedRel = '';
-    }
-    if (removed && updateUi) updateSelectionUI();
-    return removed;
+    const visible = getVisibleItems()
+      .filter(item => !item.special && item.rel)
+      .map(item => item.rel);
+    const changed = reconcileSelectionModel(visible, { reason: 'visible-refresh' });
+    if (changed && updateUi) updateSelectionUI();
+    return changed;
   }
 
   async function deleteSel() {
@@ -1293,7 +1425,7 @@
     try {
       await api('/api/delete', { paths: arr });
       clearFolderCache();
-      state.selected.clear();
+      clearSelection('delete-completed');
       await softRefresh();
       if (window.LanternTree?.refresh) void window.LanternTree.refresh(currentPath());
     } catch (e) { toast(t('error') + ': ' + e.message); }
@@ -1426,8 +1558,7 @@
       return;
     }
     if (state.previewPane && listCanPreview(card)) {
-      state.selected.clear();
-      state.selected.add(rel);
+      selectOnly(rel, 'side-preview');
       updateSelectionUI();
       renderListPreview(card);
       return;
@@ -1482,8 +1613,7 @@
     ctxTriggerEl = opts.triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const rel = card?.dataset?.rel || '';
     if (rel && !state.selected.has(rel)) {
-      state.selected.clear();
-      state.selected.add(rel);
+      selectOnly(rel, 'context-menu');
       updateSelectionUI();
     }
     const m = $('#ctxMenu');
@@ -1723,6 +1853,41 @@
     if (e.key === 'F5') { e.preventDefault(); refreshFolder(); return; }
 
     if (isTypingTarget(document.activeElement)) return;
+    if (!$('#ctxMenu')?.classList.contains('hidden')
+        || !$('#optionsMenu')?.classList.contains('hidden')
+        || $('#propsModal')?.classList.contains('show')) return;
+    const selectionFocus = document.activeElement;
+    const selectionKeyboardActive = !selectionFocus
+      || selectionFocus === document.body
+      || selectionFocus === grid
+      || Boolean(selectionFocus.closest?.('.card[data-rel]'));
+    if (!selectionKeyboardActive) return;
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const rel = selection?.cursor || selectedArray()[0] || '';
+      const card = rel
+        ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`)
+        : null;
+      if (card) {
+        e.preventDefault();
+        if (!state.selected.has(rel)) {
+          selectOnly(rel, 'keyboard-context-menu');
+          updateSelectionUI();
+        }
+        const rect = card.getBoundingClientRect();
+        openContextMenu(
+          {
+            preventDefault() {},
+            stopPropagation() {},
+            clientX: Math.max(8, rect.left + Math.min(rect.width, 28)),
+            clientY: Math.max(8, rect.top + Math.min(rect.height, 28)),
+          },
+          card,
+          { triggerEl: card },
+        );
+      }
+      return;
+    }
+    if (moveSelectionCursor(e)) { e.preventDefault(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectVisible(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && state.selected.size) { e.preventDefault(); setClipboard('copy'); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && state.selected.size) { e.preventDefault(); setClipboard('cut'); return; }
@@ -2007,11 +2172,54 @@
     );
   }
 
+  const selectionLongPress = window.LanternSelection?.createLongPressController?.({
+    holdMs: 560,
+    moveTolerance: 12,
+    onStateChange: (rel, active) => {
+      const card = rel
+        ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`)
+        : null;
+      card?.classList.toggle('long-press-pending', Boolean(active));
+    },
+    onLongPress: (rel, point) => {
+      const card = document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`);
+      if (!card) return;
+      if (!state.selected.has(rel)) {
+        selectOnly(rel, 'long-press');
+        updateSelectionUI();
+      }
+      openContextMenu(
+        {
+          preventDefault() {},
+          stopPropagation() {},
+          clientX: point.clientX,
+          clientY: point.clientY,
+        },
+        card,
+        { includeSelectionControls: true, triggerEl: card },
+      );
+    },
+  });
+
   // Event delegation on #grid (FILE-01)
   if (grid) {
+    grid.addEventListener('pointerdown', (ev) => {
+      const card = ev.target instanceof Element ? ev.target.closest('.card[data-rel]') : null;
+      if (!card || !selectionLongPress) return;
+      selectionLongPress.pointerDown(ev, card.dataset.rel);
+    }, { passive: true });
+    grid.addEventListener('pointermove', ev => selectionLongPress?.pointerMove(ev), { passive: true });
+    grid.addEventListener('pointerup', ev => selectionLongPress?.pointerEnd(ev), { passive: true });
+    grid.addEventListener('pointercancel', () => selectionLongPress?.cancel(), { passive: true });
     grid.addEventListener('click', (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
+      const clickedCard = target.closest('.card[data-rel]');
+      if (selectionLongPress?.consumeSuppressedClick(clickedCard?.dataset?.rel || '')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       const checkBtn = target.closest('.check');
       if (checkBtn) {
         const card = checkBtn.closest('.card[data-rel]');
@@ -2063,7 +2271,7 @@
     const operation = event?.detail?.operation;
     if (!['copy', 'move'].includes(operation?.command?.kind)) return;
     clearFolderCache();
-    state.selected.clear();
+    clearSelection('operation-completed');
     updateSelectionUI();
     void softRefresh();
     if (window.LanternTree?.refresh) void window.LanternTree.refresh();

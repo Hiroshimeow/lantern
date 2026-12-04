@@ -759,14 +759,25 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
                 const sb = document.getElementById('selectionBar').getBoundingClientRect();
                 const dl = document.getElementById('downloadBtn').getBoundingClientRect();
                 const more = document.getElementById('mobileMoreActBtn').getBoundingClientRect();
+                const check = firstCard?.querySelector('.check')?.getBoundingClientRect();
                 window.clearSel();
-                return { optBtns, isList: document.getElementById('grid').classList.contains('list'), sbRight: sb.right, dlRight: dl.right, moreRight: more.right };
+                return {
+                  optBtns,
+                  isList: document.getElementById('grid').classList.contains('list'),
+                  sbRight: sb.right,
+                  dlRight: dl.right,
+                  moreRight: more.right,
+                  checkWidth: check?.width || 0,
+                  checkHeight: check?.height || 0,
+                };
               })()
             """)
             self.assertTrue(all(w >= 34 for w in msel["optBtns"]), f"Mobile options view buttons clipped at {mw}px: {msel['optBtns']}")
             self.assertTrue(msel["isList"], f"Mobile view switch to list failed at {mw}px")
             self.assertLessEqual(msel["sbRight"], mw, f"MOB-05: Selection bar overflowed at {mw}px: {msel['sbRight']}")
             self.assertLessEqual(msel["moreRight"], mw, f"MOB-05: More button overflowed at {mw}px: {msel['moreRight']}")
+            self.assertGreaterEqual(msel["checkWidth"], 44, f"Selection touch target too narrow at {mw}px")
+            self.assertGreaterEqual(msel["checkHeight"], 44, f"Selection touch target too short at {mw}px")
             tab_geom = self.cdp.eval_js("""
               (() => {
                 const bar = document.getElementById('explorerTabsBar').getBoundingClientRect();
@@ -865,7 +876,63 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertGreaterEqual(quicklook_geom["closeHeight"], 44)
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
 
-        # 3c. Selection action opens text Quick Look without navigation or reload.
+        # 3c. Keyboard range selection, ContextMenu key, and touch long-press share one model.
+        self.cdp.eval_js("window.navigateToFolder('')")
+        self._wait_for("window.currentPath() === '' && document.querySelectorAll('#grid .card[data-rel]').length >= 3")
+        selection_flow = self.cdp.eval_js("""
+          (async () => {
+            window.clearSel();
+            const grid = document.getElementById('grid');
+            grid.focus();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            const first = window.LanternSelectionModel.snapshot();
+            const firstCard = document.querySelector('#grid .card.selection-cursor');
+            const firstAriaSelected = firstCard?.getAttribute('aria-selected');
+            const firstTabIndex = firstCard?.tabIndex;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+            const ranged = window.LanternSelectionModel.snapshot();
+            const rangedDomCount = document.querySelectorAll('#grid .card[aria-selected="true"]').length;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }));
+            const keyboardMenu = !document.getElementById('ctxMenu').classList.contains('hidden');
+            window.closeContextMenu(false);
+            window.clearSel();
+            const touchCard = document.querySelector('#grid .card[data-rel]');
+            const rect = touchCard.getBoundingClientRect();
+            touchCard.dispatchEvent(new PointerEvent('pointerdown', {
+              bubbles: true, pointerType: 'touch', pointerId: 77, button: 0,
+              clientX: rect.left + 12, clientY: rect.top + 12,
+            }));
+            await new Promise(resolve => setTimeout(resolve, 620));
+            touchCard.dispatchEvent(new PointerEvent('pointerup', {
+              bubbles: true, pointerType: 'touch', pointerId: 77, button: 0,
+              clientX: rect.left + 12, clientY: rect.top + 12,
+            }));
+            const longPressMenu = !document.getElementById('ctxMenu').classList.contains('hidden');
+            const longPressSelection = window.LanternSelectionModel.snapshot();
+            window.closeContextMenu(false);
+            window.clearSel();
+            return {
+              first,
+              firstAriaSelected,
+              firstTabIndex,
+              ranged,
+              rangedDomCount,
+              keyboardMenu,
+              longPressMenu,
+              longPressSelection,
+            };
+          })()
+        """)
+        self.assertEqual(len(selection_flow["first"]["selected"]), 1)
+        self.assertEqual(selection_flow["firstAriaSelected"], "true")
+        self.assertEqual(selection_flow["firstTabIndex"], 0)
+        self.assertEqual(len(selection_flow["ranged"]["selected"]), 2)
+        self.assertEqual(selection_flow["rangedDomCount"], 2)
+        self.assertTrue(selection_flow["keyboardMenu"])
+        self.assertTrue(selection_flow["longPressMenu"])
+        self.assertEqual(len(selection_flow["longPressSelection"]["selected"]), 1)
+
+        # 3d. Selection action opens text Quick Look without navigation or reload.
         self.cdp.eval_js("window.navigateToFolder('Docs')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"Docs/readme.txt\"]')")
         self.cdp.eval_js("window.clearSel(); window.toggleSelect('Docs/readme.txt'); window.previewSelected();")
@@ -1107,7 +1174,7 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 
