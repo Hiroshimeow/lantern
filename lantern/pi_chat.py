@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from .agent.context import ContextBuilder
 from .agent.runtime import PiRuntime
+from .agent.turn import TurnController
 from .agent.session import (
     SessionRepository,
     SessionService,
@@ -48,6 +49,54 @@ class LanternBotManager:
     - Full-context HTML transcript export & Subagent transcript inspection
     """
 
+    @property
+    def streaming(self) -> bool:
+        return self.turn_controller.streaming
+
+    @streaming.setter
+    def streaming(self, value: bool) -> None:
+        self.turn_controller.streaming = value
+
+    @property
+    def _turn_in_progress(self) -> bool:
+        return self.turn_controller.in_progress
+
+    @_turn_in_progress.setter
+    def _turn_in_progress(self, value: bool) -> None:
+        self.turn_controller.in_progress = value
+
+    @property
+    def turn_started_at(self) -> float:
+        return self.turn_controller.started_at
+
+    @turn_started_at.setter
+    def turn_started_at(self, value: float) -> None:
+        self.turn_controller.started_at = value
+
+    @property
+    def _active_turn_scope(self) -> str:
+        return self.turn_controller.active_scope
+
+    @_active_turn_scope.setter
+    def _active_turn_scope(self, value: str) -> None:
+        self.turn_controller.active_scope = value
+
+    @property
+    def _active_turn_session_id(self) -> str:
+        return self.turn_controller.active_session_id
+
+    @_active_turn_session_id.setter
+    def _active_turn_session_id(self, value: str) -> None:
+        self.turn_controller.active_session_id = value
+
+    @property
+    def _active_turn_session_file(self) -> Optional[Path]:
+        return self.turn_controller.active_session_file
+
+    @_active_turn_session_file.setter
+    def _active_turn_session_file(self, value: Optional[Path]) -> None:
+        self.turn_controller.active_session_file = value
+
     def __init__(
         self,
         root: Path,
@@ -67,6 +116,7 @@ class LanternBotManager:
         session_sharing_service: Optional[SessionSharingService] = None,
         transcript_pipeline: Optional[TranscriptPipeline] = None,
         context_builder: Optional[ContextBuilder] = None,
+        turn_controller: Optional[TurnController] = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.access_scope = "lan" if str(access_scope or "").strip().lower() == "lan" else "local"
@@ -179,10 +229,22 @@ class LanternBotManager:
                 else TranscriptPipeline()
             )
         )
-        self.turn_lock = threading.RLock()
+        # Each manager owns one independent runtime/turn controller. Child tabs
+        # share durable session services but never share active-turn state.
+        if (
+            turn_controller is not None
+            and turn_controller.default_scope != self.access_scope
+        ):
+            raise ValueError(
+                "turn controller default scope does not match manager access scope"
+            )
+        self.turn_controller = turn_controller or TurnController(
+            default_scope=self.access_scope
+        )
+        self.turn_lock = self.turn_controller.lock
         self.turn_rel: Optional[str] = None
         self.turn_last_hash: Optional[str] = None
-        self.turn_started_at: float = 0.0
+        self.turn_started_at = 0.0
         self._turn_extra_locked_rels: dict[str, Optional[str]] = {}
         self.proc: Optional[subprocess.Popen[str]] = None
         self.reader: Optional[threading.Thread] = None
@@ -194,7 +256,7 @@ class LanternBotManager:
         self._turn_in_progress = False
         self.thinking_level: str = "medium"
         self.tool_preset: str = "full"
-        self.steer_queue: deque[dict[str, Any]] = deque()
+        self.steer_queue = self.turn_controller.steer_queue
         self.unsupported_cli_flags: set[str] = set()
         self._cli_probed: bool = False
         self._session_messages: list[dict[str, Any]] = []
@@ -1684,7 +1746,7 @@ class LanternBotManager:
 
     def _reset_tool_scope(self) -> None:
         with self.turn_lock:
-            self._turn_in_progress = False
+            self.turn_controller.finish(clear_identity=False)
             # Do not downgrade shared work_store scope to 'lan' if another tab's bot is actively in a local turn
             any_local_turn = any(
                 b is not self and b._turn_in_progress and b._active_turn_scope == "local"
@@ -3281,10 +3343,7 @@ class LanternBotManager:
                 self.send_fire_and_forget({"type": "abort"})
             except Exception:
                 pass
-        self.streaming = False
-        with self.turn_lock:
-            self._turn_in_progress = False
-            self.steer_queue.clear()
+        self.turn_controller.reset(clear_queue=True, clear_identity=True)
         self._emit_work_update(final=True)
         self._reset_tool_scope()
         if skip_if_empty and not self._session_messages:
@@ -3345,10 +3404,7 @@ class LanternBotManager:
                 self.send_fire_and_forget({"type": "abort"})
             except Exception:
                 pass
-        self.streaming = False
-        with self.turn_lock:
-            self._turn_in_progress = False
-            self.steer_queue.clear()
+        self.turn_controller.reset(clear_queue=True, clear_identity=True)
         self._emit_work_update(final=True)
         self._reset_tool_scope()
         sdir = self._scope_session_dir(scope)
@@ -3571,12 +3627,10 @@ class LanternBotManager:
                     b.send_fire_and_forget({"type": "abort"})
             except Exception:
                 pass
-            b.streaming = False
+            b.turn_controller.reset(clear_queue=True, clear_identity=True)
             with b.turn_lock:
-                b._turn_in_progress = False
                 b.turn_rel = None
                 b.turn_last_hash = None
-                b.steer_queue.clear()
             with b.lock:
                 b._turn_stream_text.clear()
                 b._turn_stream_thinking.clear()
@@ -4129,176 +4183,185 @@ class LanternBotManager:
             max_tokens=self.bot_config.max_tokens_per_day,
         )
 
-        # Issue 5 & 11: Auto-recover any stale turn lock if the bot is not currently streaming
+        # Atomically recover/claim exactly one active turn before any context or
+        # working-copy side effects. This closes the concurrent prompt race that
+        # existed when admission and claim were separated by prompt preparation.
         with self.turn_lock:
-            if not self.streaming and self._turn_in_progress:
-                self._turn_in_progress = False
-            if self.turn_rel and not self.streaming and not self._turn_in_progress:
+            admission = self.turn_controller.admit_prompt(max_age=25.0)
+            if self.turn_rel and not self.turn_controller.busy:
                 self._emit_work_update(final=True)
-            if self._turn_in_progress or self.streaming:
-                if self.turn_started_at and (time.monotonic() - self.turn_started_at) > 25.0:
-                    self.streaming = False
-                    self._turn_in_progress = False
-                    self._emit_work_update(final=True)
-                else:
-                    raise RuntimeError("LanternBot is already completing a turn")
-        normalized = {} if is_slash_cmd else self.normalize_context(context)
-        if not is_slash_cmd:
-            self._turn_attached_md_rels = self._ensure_markdown_attachment_baselines(normalized)
-            self._pre_ensure_prompt_markdown_baselines(raw_message)
-        else:
-            self._turn_attached_md_rels = []
+            if not admission.allowed:
+                raise RuntimeError("LanternBot is already completing a turn")
+            turn_session_id = self.current_session_id()
+            turn_session_file = self._resolve_session_jsonl_path(
+                session_id=turn_session_id
+            )
+            self.turn_controller.begin(
+                scope=scope,
+                session_id=turn_session_id,
+                session_file=turn_session_file,
+            )
+        try:
+            normalized = {} if is_slash_cmd else self.normalize_context(context)
+            if not is_slash_cmd:
+                self._turn_attached_md_rels = self._ensure_markdown_attachment_baselines(normalized)
+                self._pre_ensure_prompt_markdown_baselines(raw_message)
+            else:
+                self._turn_attached_md_rels = []
 
-        if not is_slash_cmd and normalized.get("kind") == "markdown":
-            real_path = normalized.get("path")
-            if not real_path:
-                raise ValueError("Markdown chat context is missing its path")
-            real = Path(str(real_path)).resolve()
-            try:
-                rel = real.relative_to(self.root).as_posix()
-            except ValueError as exc:
-                raise ValueError("Markdown chat path must stay inside the configured root") from exc
-            with self.turn_lock:
+            if not is_slash_cmd and normalized.get("kind") == "markdown":
+                real_path = normalized.get("path")
+                if not real_path:
+                    raise ValueError("Markdown chat context is missing its path")
+                real = Path(str(real_path)).resolve()
+                try:
+                    rel = real.relative_to(self.root).as_posix()
+                except ValueError as exc:
+                    raise ValueError("Markdown chat path must stay inside the configured root") from exc
+                with self.turn_lock:
+                    if self.turn_rel or self._turn_extra_locked_rels:
+                        self._emit_work_update(final=True)
+                    turn = None
+                    try:
+                        turn = self.work_store.begin_turn(rel, work_hash)
+                    except WorkingCopyError as exc:
+                        # Auto-recover if a prior turn left a stale pi_turn lock or stale work_hash
+                        if getattr(exc, "details", {}).get("reason") == "pi_turn":
+                            other_active = any(
+                                b is not self and (b.streaming or b._turn_in_progress) and b.turn_rel == rel
+                                for b in self._all_bot_instances()
+                            )
+                            if not other_active:
+                                try:
+                                    self.work_store.end_turn(rel)
+                                except Exception:
+                                    pass
+                        try:
+                            fresh_hash = self.work_store.peek_hash(rel)
+                            turn = self.work_store.begin_turn(rel, fresh_hash)
+                        except WorkingCopyError as exc2:
+                            if getattr(exc2, "details", {}).get("reason") == "pi_turn":
+                                # Another tab is actively editing this file; allow chat turn without locking turn_rel
+                                turn = {"workingPath": str(real), "hash": None}
+                            else:
+                                raise RuntimeError(str(exc2)) from exc2
+                    if turn and turn.get("hash") is not None or not any(
+                        b is not self and b.turn_rel == rel for b in self._all_bot_instances()
+                    ):
+                        self.turn_rel = rel
+                        self.turn_last_hash = str((turn or {}).get("hash") or "") or None
+                        self.emit({
+                            "type": "chat_work_locked",
+                            "path": rel,
+                            "locked": True,
+                        })
+                    self.turn_started_at = time.monotonic()
+                normalized["logicalPath"] = rel
+                normalized["workingPath"] = str((turn or {}).get("workingPath") or real)
+            elif not is_slash_cmd and normalized.get("path"):
+                # Support Context: ON for all non-.md files (.py, .txt, .json, .csv, .html, etc.)
                 if self.turn_rel or self._turn_extra_locked_rels:
                     self._emit_work_update(final=True)
-                turn = None
+                real = Path(str(normalized["path"])).resolve()
                 try:
-                    turn = self.work_store.begin_turn(rel, work_hash)
-                except WorkingCopyError as exc:
-                    # Auto-recover if a prior turn left a stale pi_turn lock or stale work_hash
-                    if getattr(exc, "details", {}).get("reason") == "pi_turn":
-                        other_active = any(
-                            b is not self and (b.streaming or b._turn_in_progress) and b.turn_rel == rel
-                            for b in self._all_bot_instances()
-                        )
-                        if not other_active:
-                            try:
-                                self.work_store.end_turn(rel)
-                            except Exception:
-                                pass
-                    try:
-                        fresh_hash = self.work_store.peek_hash(rel)
-                        turn = self.work_store.begin_turn(rel, fresh_hash)
-                    except WorkingCopyError as exc2:
-                        if getattr(exc2, "details", {}).get("reason") == "pi_turn":
-                            # Another tab is actively editing this file; allow chat turn without locking turn_rel
-                            turn = {"workingPath": str(real), "hash": None}
-                        else:
-                            raise RuntimeError(str(exc2)) from exc2
-                if turn and turn.get("hash") is not None or not any(
-                    b is not self and b.turn_rel == rel for b in self._all_bot_instances()
-                ):
-                    self.turn_rel = rel
-                    self.turn_last_hash = str((turn or {}).get("hash") or "") or None
-                    self.emit({
-                        "type": "chat_work_locked",
-                        "path": rel,
-                        "locked": True,
-                    })
-                self.turn_started_at = time.monotonic()
-            normalized["logicalPath"] = rel
-            normalized["workingPath"] = str((turn or {}).get("workingPath") or real)
-        elif not is_slash_cmd and normalized.get("path"):
-            # Support Context: ON for all non-.md files (.py, .txt, .json, .csv, .html, etc.)
-            if self.turn_rel or self._turn_extra_locked_rels:
+                    rel = real.relative_to(self.root).as_posix()
+                    normalized["logicalPath"] = rel
+                    normalized["workingPath"] = str(real)
+                    if normalized.get("kind") in ("unknown", "folder"):
+                        normalized["kind"] = "file"
+                except ValueError:
+                    pass
+            elif self.turn_rel or self._turn_extra_locked_rels:
                 self._emit_work_update(final=True)
-            real = Path(str(normalized["path"])).resolve()
-            try:
-                rel = real.relative_to(self.root).as_posix()
-                normalized["logicalPath"] = rel
-                normalized["workingPath"] = str(real)
-                if normalized.get("kind") in ("unknown", "folder"):
-                    normalized["kind"] = "file"
-            except ValueError:
-                pass
-        elif self.turn_rel or self._turn_extra_locked_rels:
-            self._emit_work_update(final=True)
 
-        for att_rel in self._turn_attached_md_rels:
-            self._lock_extra_markdown_rel(att_rel)
+            for att_rel in self._turn_attached_md_rels:
+                self._lock_extra_markdown_rel(att_rel)
 
-        prefs = self._load_prefs()
-        if not is_slash_cmd:
-            if prefs.get("customSystemPrompt"):
-                normalized["customSystemPrompt"] = str(prefs["customSystemPrompt"])
-            if prefs.get("customSkillPaths"):
-                normalized["skillPaths"] = [s["path"] for s in self.discover_skills() if s.get("scope") == "custom"]
-        wrapped = self.build_prompt(raw_message, normalized)
-        rpc_message = wrapped
-        with self.lock:
-            self._ephemeral_new_chat = False
-            ctx_target_id = str(normalized.get("logicalPath") or normalized.get("path") or normalized.get("folder") or "")
-            ctx_sig = f"{normalized.get('kind', '')}:{ctx_target_id}"
-            has_turn_specific_ctx = bool(normalized.get("selectedText") or normalized.get("attachments") or normalized.get("line"))
-            if not is_slash_cmd and self._needs_history_hydration and self._session_messages:
-                hist_block = self._build_history_hydration_block(self._session_messages)
-                if hist_block:
-                    rpc_message = f"{hist_block}\n\n{wrapped}"
-                self._needs_history_hydration = False
-                self._last_sent_context_sig = ctx_sig
-            elif not is_slash_cmd and ctx_sig and ctx_sig == self._last_sent_context_sig and not has_turn_specific_ctx and self._session_messages:
-                # v7.92 Context Deduplication: when staying in the same file without new selection/attachments,
-                # avoid re-sending the full context envelope to save tokens!
-                rpc_message = f"<lantern_context>\nactiveFile: {ctx_target_id} (unchanged)\n</lantern_context>\n\n<user_request>\n{raw_message}\n</user_request>"
-            elif not is_slash_cmd and ctx_sig:
-                self._last_sent_context_sig = ctx_sig
-        with self.turn_lock:
-            if self._turn_in_progress:
-                raise RuntimeError("LanternBot is already completing a turn")
-            self._turn_in_progress = True
-            self._active_turn_scope = scope
-            self._active_turn_session_id = self.current_session_id()
-            self._active_turn_session_file = self._resolve_session_jsonl_path(session_id=self._active_turn_session_id)
-            self._turn_had_tool_call = False
-            self._last_stop_reason = ""
-            self._turn_stream_text.clear()
-            self._turn_stream_thinking.clear()
-            self._turn_stream_tools.clear()
-            self._turn_assistant_saved = False
-            setter = getattr(self.work_store, "set_runtime_scope", None)
-            try:
-                if callable(setter):
-                    setter(scope, self.bot_config.access_policy(scope).tools)
-            except Exception:
-                self._turn_in_progress = False
-                self._emit_work_update(final=True)
-                raise
-        try:
-            self._append_message_to_session_jsonl({
-                "role": "user",
-                "content": wrapped,
-                "timestamp": int(time.time() * 1000),
-            })
-            try:
-                response = self.request({"type": "prompt", "message": rpc_message})
-            except Exception:
-                if not self.argv_override:
-                    # Auto-recover if Pi CLI had a corrupt in-memory session state
-                    try:
-                        self.request({"type": "new_session"}, timeout=4.0)
-                    except Exception:
-                        self._restart_process()
-                    prior_without_current = list(self._session_messages[:-1]) if len(self._session_messages) > 1 else []
-                    retry_msg = wrapped
-                    if prior_without_current:
-                        hb = self._build_history_hydration_block(prior_without_current)
-                        if hb:
-                            retry_msg = f"{hb}\n\n{wrapped}"
-                    response = self.request({"type": "prompt", "message": retry_msg})
-                else:
+            prefs = self._load_prefs()
+            if not is_slash_cmd:
+                if prefs.get("customSystemPrompt"):
+                    normalized["customSystemPrompt"] = str(prefs["customSystemPrompt"])
+                if prefs.get("customSkillPaths"):
+                    normalized["skillPaths"] = [s["path"] for s in self.discover_skills() if s.get("scope") == "custom"]
+            wrapped = self.build_prompt(raw_message, normalized)
+            rpc_message = wrapped
+            with self.lock:
+                self._ephemeral_new_chat = False
+                ctx_target_id = str(normalized.get("logicalPath") or normalized.get("path") or normalized.get("folder") or "")
+                ctx_sig = f"{normalized.get('kind', '')}:{ctx_target_id}"
+                has_turn_specific_ctx = bool(normalized.get("selectedText") or normalized.get("attachments") or normalized.get("line"))
+                if not is_slash_cmd and self._needs_history_hydration and self._session_messages:
+                    hist_block = self._build_history_hydration_block(self._session_messages)
+                    if hist_block:
+                        rpc_message = f"{hist_block}\n\n{wrapped}"
+                    self._needs_history_hydration = False
+                    self._last_sent_context_sig = ctx_sig
+                elif not is_slash_cmd and ctx_sig and ctx_sig == self._last_sent_context_sig and not has_turn_specific_ctx and self._session_messages:
+                    # v7.92 Context Deduplication: when staying in the same file without new selection/attachments,
+                    # avoid re-sending the full context envelope to save tokens!
+                    rpc_message = f"<lantern_context>\nactiveFile: {ctx_target_id} (unchanged)\n</lantern_context>\n\n<user_request>\n{raw_message}\n</user_request>"
+                elif not is_slash_cmd and ctx_sig:
+                    self._last_sent_context_sig = ctx_sig
+            with self.turn_lock:
+                self._turn_had_tool_call = False
+                self._last_stop_reason = ""
+                self._turn_stream_text.clear()
+                self._turn_stream_thinking.clear()
+                self._turn_stream_tools.clear()
+                self._turn_assistant_saved = False
+                setter = getattr(self.work_store, "set_runtime_scope", None)
+                try:
+                    if callable(setter):
+                        setter(scope, self.bot_config.access_policy(scope).tools)
+                except Exception:
+                    self.turn_controller.finish(clear_identity=False)
+                    self._emit_work_update(final=True)
                     raise
-            self.usage.record_prompt()
-            return response
+            try:
+                self._append_message_to_session_jsonl({
+                    "role": "user",
+                    "content": wrapped,
+                    "timestamp": int(time.time() * 1000),
+                })
+                try:
+                    response = self.request({"type": "prompt", "message": rpc_message})
+                except Exception:
+                    if not self.argv_override:
+                        # Auto-recover if Pi CLI had a corrupt in-memory session state
+                        try:
+                            self.request({"type": "new_session"}, timeout=4.0)
+                        except Exception:
+                            self._restart_process()
+                        prior_without_current = list(self._session_messages[:-1]) if len(self._session_messages) > 1 else []
+                        retry_msg = wrapped
+                        if prior_without_current:
+                            hb = self._build_history_hydration_block(prior_without_current)
+                            if hb:
+                                retry_msg = f"{hb}\n\n{wrapped}"
+                        response = self.request({"type": "prompt", "message": retry_msg})
+                    else:
+                        raise
+                self.usage.record_prompt()
+                return response
+            except Exception:
+                self._emit_work_update(final=True)
+                self._reset_tool_scope()
+                raise
+
         except Exception:
-            self._emit_work_update(final=True)
-            self._reset_tool_scope()
+            if (
+                self.turn_controller.busy
+                or self.turn_rel
+                or self._turn_extra_locked_rels
+            ):
+                self._emit_work_update(final=True)
+                self._reset_tool_scope()
             raise
 
     def _schedule_next_steer(self) -> None:
-        with self.turn_lock:
-            if not self.steer_queue or self._turn_in_progress or self.streaming:
-                return
-            next_item = self.steer_queue.popleft()
+        next_item = self.turn_controller.claim_next_steer()
+        if next_item is None:
+            return
 
         def _run() -> None:
             try:
@@ -4331,15 +4394,13 @@ class LanternBotManager:
         if not raw_message.startswith("/"):
             self._ensure_markdown_attachment_baselines(self.normalize_context(context))
         with self.turn_lock:
-            is_busy = self._turn_in_progress or self.streaming
-            if is_busy:
-                self.steer_queue.append({
+            if self.turn_controller.busy:
+                qsize = self.turn_controller.enqueue_steer({
                     "message": raw_message,
                     "context": context,
                     "work_hash": work_hash,
                     "scope": scope,
                 })
-                qsize = len(self.steer_queue)
                 self.emit({
                     "type": "chat_steer_queued",
                     "message": raw_message,
@@ -4350,8 +4411,7 @@ class LanternBotManager:
         return {"ok": True, "steered": False, "queued": False, "queueSize": 0, "response": res}
 
     def abort(self) -> dict[str, Any]:
-        with self.turn_lock:
-            self.steer_queue.clear()
+        self.turn_controller.clear_steer_queue()
         try:
             response = self.request({"type": "abort"}, timeout=5.0)
         finally:
@@ -4419,7 +4479,7 @@ class LanternBotManager:
             "customSystemPrompt": str(prefs.get("customSystemPrompt") or ""),
             "useGlobalSkills": bool(prefs.get("useGlobalSkills", True)),
             "customSkillPaths": list(prefs.get("customSkillPaths") or []),
-            "steerQueueSize": len(self.steer_queue),
+            "steerQueueSize": self.turn_controller.queue_size,
             "terminalId": "lantern_bot",
             "name": "LanternBot",
             "policy": self.bot_config.public_policy(scope),

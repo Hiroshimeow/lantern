@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from lantern.agent.context import ContextBuilder
+from lantern.agent.turn import TurnController
 from lantern.agent.session import (
     SessionRepository,
     SessionService,
@@ -63,6 +64,8 @@ class LanternBotManagerTests(unittest.TestCase):
             self.root,
             markdown_suffixes={".md", ".markdown"},
         )
+        root_turn_controller = TurnController(default_scope="local")
+        child_turn_controller = TurnController(default_scope="local")
         fake = Path(__file__).with_name("fake_pi_rpc.py")
         root_manager = LanternBotManager(
             self.root,
@@ -77,6 +80,7 @@ class LanternBotManagerTests(unittest.TestCase):
             session_sharing_service=sharing,
             transcript_pipeline=transcript,
             context_builder=context_builder,
+            turn_controller=root_turn_controller,
         )
         child_manager = LanternBotManager(
             self.root,
@@ -104,6 +108,7 @@ class LanternBotManagerTests(unittest.TestCase):
                 self.root,
                 markdown_suffixes={".md"},
             ),
+            turn_controller=child_turn_controller,
         )
         try:
             self.assertIs(root_manager.session_repository, repository)
@@ -118,9 +123,28 @@ class LanternBotManagerTests(unittest.TestCase):
             self.assertIs(child_manager.transcript_pipeline, transcript)
             self.assertIs(root_manager.context_builder, context_builder)
             self.assertIs(child_manager.context_builder, context_builder)
+            self.assertIs(root_manager.turn_controller, root_turn_controller)
+            self.assertIs(child_manager.turn_controller, child_turn_controller)
+            self.assertIsNot(root_manager.turn_controller, child_manager.turn_controller)
+            self.assertIs(root_manager.turn_lock, root_turn_controller.lock)
+            self.assertIs(child_manager.turn_lock, child_turn_controller.lock)
         finally:
             child_manager.close()
             root_manager.close()
+
+    def test_turn_controller_scope_must_match_manager_scope(self):
+        with self.assertRaisesRegex(ValueError, "default scope"):
+            LanternBotManager(
+                self.root,
+                lambda _event: None,
+                work_store=self.work,
+                session_dir=Path(self.tmp.name) / "scope-mismatch-sessions",
+                argv_override=[sys.executable, "-u", str(Path(__file__).with_name("fake_pi_rpc.py"))],
+                request_timeout=3,
+                usage_path=Path(self.tmp.name) / "scope-mismatch-usage.json",
+                access_scope="local",
+                turn_controller=TurnController(default_scope="lan"),
+            )
 
     def test_session_service_drives_lan_rename_and_delete_metadata(self):
         session_id = "lan-session-id"
@@ -452,6 +476,19 @@ class LanternBotManagerTests(unittest.TestCase):
     def test_context_cannot_escape_lantern_root(self):
         with self.assertRaisesRegex(ValueError, "inside the configured root"):
             self.manager.normalize_context({"kind": "file", "path": "../outside.txt"})
+
+    def test_prompt_preparation_failure_releases_turn_claim(self):
+        with self.assertRaisesRegex(ValueError, "inside the configured root"):
+            self.manager.prompt(
+                "inspect",
+                {"kind": "file", "path": "../outside.txt"},
+            )
+        self.assertFalse(self.manager.turn_controller.busy)
+        self.assertEqual(self.manager.turn_controller.started_at, 0.0)
+        self.assertEqual(self.manager.turn_controller.queue_size, 0)
+
+        response = self.manager.prompt("recover", {"kind": "folder", "folder": "."})
+        self.assertTrue(response.get("success", True))
 
     def test_persisted_session_file_is_used_for_restart(self):
         saved = Path(self.tmp.name) / "sessions2" / "saved.jsonl"
