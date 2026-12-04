@@ -225,6 +225,8 @@ class Handler(
                 return self.api_tree(parsed.query)
             if parsed.path == "/api/properties":
                 return self.api_properties(parsed.query)
+            if parsed.path == "/api/operations":
+                return self.api_operations(parsed.query)
             if parsed.path == "/api/upload/check":
                 return self.api_upload_check(parsed.query)
             if parsed.path == "/api/upload/status":
@@ -314,6 +316,12 @@ class Handler(
             if route == "/api/mkdir": return self.api_mkdir()
             if route == "/api/newfile": return self.api_newfile()
             if route == "/api/rename": return self.api_rename()
+            if route == "/api/operations/copy": return self.api_operation_copy()
+            if route == "/api/operations/pause": return self.api_operation_pause()
+            if route == "/api/operations/resume": return self.api_operation_resume()
+            if route == "/api/operations/cancel": return self.api_operation_cancel()
+            if route == "/api/operations/retry": return self.api_operation_retry()
+            if route == "/api/operations/resolve": return self.api_operation_resolve()
             if route == "/api/copy": return self.api_copy()
             if route == "/api/move": return self.api_move()
             if route == "/api/duplicate": return self.api_duplicate()

@@ -8,6 +8,7 @@ import shutil
 import socket
 import tempfile
 import tarfile
+import threading
 import time
 import urllib.parse
 import zipfile
@@ -62,20 +63,11 @@ class FileService:
         self._operation_database_path = (
             cache_dir / "operations" / root_key / "operations.sqlite3"
         ).resolve(strict=False)
-        self.operation_repository = OperationRepository(
-            self._operation_database_path,
-            max_history=200,
-        )
-        self.operation_executor = CopyOperationExecutor(
-            config.root,
-            self.path_policy,
-            published_callback=self.notify_search_upsert,
-        )
-        self.operation_manager = OperationManager(
-            self.operation_repository,
-            executors={"copy": self.operation_executor},
-            workers=2,
-        )
+        self._operation_lock = threading.RLock()
+        self._operation_repository: Optional[OperationRepository] = None
+        self._operation_executor: Optional[CopyOperationExecutor] = None
+        self._operation_manager: Optional[OperationManager] = None
+        self._operation_closed = False
 
     @property
     def search_index(self) -> Optional[SQLiteMetadataIndex]:
@@ -112,8 +104,49 @@ class FileService:
     def search_index_status(self) -> Dict[str, Any]:
         return self._search_service.status()
 
+    def _ensure_operation_manager(self) -> OperationManager:
+        """Open durable operation state only when the subsystem is used."""
+        with self._operation_lock:
+            if self._operation_closed:
+                raise RuntimeError("file operation service is closed")
+            if self._operation_manager is None:
+                repository = OperationRepository(
+                    self._operation_database_path,
+                    max_history=200,
+                )
+                executor = CopyOperationExecutor(
+                    self.cfg.root,
+                    self.path_policy,
+                    published_callback=self.notify_search_upsert,
+                )
+                manager = OperationManager(
+                    repository,
+                    executors={"copy": executor},
+                    workers=2,
+                )
+                self._operation_repository = repository
+                self._operation_executor = executor
+                self._operation_manager = manager
+            return self._operation_manager
+
+    @property
+    def operation_repository(self) -> OperationRepository:
+        self._ensure_operation_manager()
+        assert self._operation_repository is not None
+        return self._operation_repository
+
+    @property
+    def operation_executor(self) -> CopyOperationExecutor:
+        self._ensure_operation_manager()
+        assert self._operation_executor is not None
+        return self._operation_executor
+
+    @property
+    def operation_manager(self) -> OperationManager:
+        return self._ensure_operation_manager()
+
     def start_operations(self) -> None:
-        self.operation_manager.start()
+        self._ensure_operation_manager().start()
 
     def submit_copy_operation(
         self,
@@ -144,26 +177,26 @@ class FileService:
             conflict=normalized_conflict,
         )
         self.start_operations()
-        return self.operation_manager.submit(command)
+        return self._ensure_operation_manager().submit(command)
 
     def list_operations(self, *, limit: int = 100) -> List[OperationRecord]:
-        return self.operation_manager.list(limit=limit)
+        return self._ensure_operation_manager().list(limit=limit)
 
     def get_operation(self, operation_id: str) -> OperationRecord:
-        return self.operation_manager.get(operation_id)
+        return self._ensure_operation_manager().get(operation_id)
 
     def pause_operation(self, operation_id: str) -> OperationRecord:
-        return self.operation_manager.pause(operation_id)
+        return self._ensure_operation_manager().pause(operation_id)
 
     def resume_operation(self, operation_id: str) -> OperationRecord:
-        return self.operation_manager.resume(operation_id)
+        return self._ensure_operation_manager().resume(operation_id)
 
     def cancel_operation(self, operation_id: str) -> OperationRecord:
-        return self.operation_manager.cancel(operation_id)
+        return self._ensure_operation_manager().cancel(operation_id)
 
     def retry_operation(self, operation_id: str) -> OperationRecord:
         self.start_operations()
-        return self.operation_manager.retry(operation_id)
+        return self._ensure_operation_manager().retry(operation_id)
 
     def resolve_operation_conflict(
         self,
@@ -171,12 +204,24 @@ class FileService:
         decision: str,
     ) -> OperationRecord:
         self.start_operations()
-        return self.operation_manager.resolve_conflict(operation_id, decision)
+        return self._ensure_operation_manager().resolve_conflict(operation_id, decision)
 
     def close(self) -> None:
-        self.operation_manager.close()
-        self.operation_repository.close()
-        self._search_service.close()
+        with self._operation_lock:
+            if self._operation_closed:
+                return
+            self._operation_closed = True
+            manager = self._operation_manager
+            repository = self._operation_repository
+        try:
+            if manager is not None:
+                manager.close()
+        finally:
+            try:
+                if repository is not None:
+                    repository.close()
+            finally:
+                self._search_service.close()
 
     def plugin_config_path(self) -> Path:
         try:

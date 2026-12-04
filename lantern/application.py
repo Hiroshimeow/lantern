@@ -90,6 +90,7 @@ def make_application(config: AppConfig, *, no_password: bool = False,
                       threading.BoundedSemaphore(value=2),
                       (Path(__file__).resolve().parents[1] / "static").resolve())
     files.start_search_index()
+    files.start_operations()
     return app
 
 
