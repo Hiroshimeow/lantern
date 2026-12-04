@@ -60,7 +60,7 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 | Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
 | Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
 | Large-folder performance | NOT_STARTED | Dataset/latency/memory evidence required | None | None | None |
-| Unicode/special paths | NOT_STARTED | Raw/logical/URL path separation planned | None | None | None |
+| Unicode/special paths | IN_PROGRESS | Added `lantern.files.PathPolicy`; separated decoded logical paths from URL paths; centralized containment, symlink escape checks, staging prefixes, exact URL encoding and Windows destination rules | Red: 9 failures + 1 error before delegation; green: 15 focused tests (14 pass, 1 Windows symlink privilege skip); File Manager subsystem: 69 pass, 2 documented skips | Windows host; Windows/Linux/macOS semantics exercised by injected platform policy | Actual Linux/macOS filesystem and NFC/NFD volume evidence still pending |
 | Create/edit/save/rename | NOT_STARTED | CAS and case-only rename coverage required | None | None | None |
 | Copy/move/overwrite safety | NOT_STARTED | Staged overwrite and validation required | None | None | None |
 | Operation queue/progress/recovery | NOT_STARTED | Persistent operation repository/state machine planned | None | None | None |
@@ -94,3 +94,11 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - Mandatory Windows browser baseline: 52/52 pass with Chromium and real Edge, including touch crop behavior and deep-list refresh/navigation.
 - Candidate started independently at `http://127.0.0.1:9995`; `/api/info` and `/api/list` verified while 9998/9999 stayed available.
 - Phase A is closed; implementation begins with a tested File Manager path-policy seam.
+
+### 2026-12-04 — File Manager path-policy vertical slice
+
+- Reproduced the current defects before integration: traversal was silently collapsed, null bytes were accepted, operation staging paths were public, outside-root URLs were guessed, and destination names were silently rewritten.
+- Added `lantern/files/path_policy.py` and delegated `FileService` URL/logical conversion, root containment, relative URL generation, destination component validation, and staging protection to it.
+- Focused regression run: 15 tests, 14 pass, 1 skip because this Windows account lacks symlink creation privilege (`WinError 1314`).
+- File Manager subsystem run: 69 tests pass, 2 documented skips; traversal now returns HTTP 403 while Unicode/special-character CRUD remains green.
+- Raw logs: `path_policy_red.log`, `path_policy_green.log`, `path_policy_subsystem.log`, and `path_policy_file_manager.log`.

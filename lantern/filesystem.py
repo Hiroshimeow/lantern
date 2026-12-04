@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
+from .files.path_policy import InvalidPath, PathPolicy
 
 class BadRequest(ValueError):
     pass
@@ -23,6 +24,7 @@ class FileService:
     def __init__(self, config: AppConfig, plugin):
         self.cfg = config
         self.plugin = plugin
+        self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
 
 
     def plugin_config_path(self) -> Path:
@@ -56,39 +58,37 @@ class FileService:
         if self.is_protected_config(candidate) or (candidate != self.cfg.root.resolve() and candidate in cfg.parents):
             raise PermissionError("Lantern authentication configuration is local-only")
 
-    def safe_join(self, rel_url_path: str) -> Path:
-        """Map URL path to filesystem path inside CONFIG.root."""
-        raw = urllib.parse.unquote(rel_url_path.split("?", 1)[0].split("#", 1)[0])
-        raw = raw.replace("\\", "/")
-        parts = []
-        for part in raw.split("/"):
-            if not part or part in (".", ".."):
-                continue
-            if part.startswith((".lantern-uploading-", ".lantern-password-")):
-                raise PermissionError("Internal staging files are not published")
-            parts.append(part)
-        candidate = self.cfg.root.joinpath(*parts).resolve()
-        root = self.cfg.root.resolve()
+    def safe_join_rel(self, rel_path: str) -> Path:
+        """Map a decoded logical path to a filesystem path inside CONFIG.root."""
         try:
-            candidate.relative_to(root)
-        except ValueError:
-            raise PermissionError("Path is outside root")
-        if self.is_protected_config(candidate):
-            raise PermissionError("Lantern configuration is local-only")
-        return candidate
+            return self.path_policy.from_logical_path(rel_path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def safe_join(self, rel_url_path: str) -> Path:
+        """Map one encoded URL-path layer to a path inside CONFIG.root."""
+        try:
+            return self.path_policy.from_url_path(rel_url_path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def rel_path_for_path(self, path: Path) -> str:
+        try:
+            return self.path_policy.relative_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def rel_url_for_path(self, path: Path) -> str:
         try:
-            rel = path.resolve().relative_to(self.cfg.root.resolve()).as_posix()
-        except Exception:
-            rel = path.name
-        if not rel or rel == ".":
-            return "/"
-        return "/" + self.quote_path(rel)
+            return self.path_policy.url_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def quote_path(self, path: str) -> str:
-        path = path.replace("\\", "/")
-        return "/".join(urllib.parse.quote(p) for p in path.split("/"))
+        try:
+            return self.path_policy.quote_logical_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def clean_name(self, name: str) -> str:
         name = name.replace("\x00", "").strip()
@@ -96,13 +96,10 @@ class FileService:
         return name or f"unnamed-{int(time.time())}"
 
     def clean_component(self, name: str, *, fallback: Optional[str] = None) -> str:
-        raw = str(name).replace("\x00", "").replace("/", "_").replace("\\", "_").strip()
-        raw = "".join(ch for ch in raw if ch == "\t" or ord(ch) >= 32).strip()
-        if not raw and fallback is not None:
-            raw = fallback
-        if not raw or raw in {".", ".."}:
-            raise BadRequest("bad filename component")
-        return raw
+        try:
+            return self.path_policy.validate_component(name, fallback=fallback)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def drain_stream(self, stream: Any, remaining: int) -> None:
         while remaining > 0:
@@ -112,14 +109,10 @@ class FileService:
             remaining -= len(chunk)
 
     def ensure_under_root(self, path: Path) -> Path:
-        resolved = path.resolve()
         try:
-            resolved.relative_to(self.cfg.root.resolve())
-        except ValueError:
-            raise PermissionError("Path is outside root")
-        if self.is_protected_config(resolved):
-            raise PermissionError("Lantern configuration is local-only")
-        return resolved
+            return self.path_policy.ensure_under_root(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def payload_paths(self, data: Dict[str, Any], key: str = "paths") -> List[str]:
         raw = data.get(key)
@@ -139,14 +132,14 @@ class FileService:
         return out
 
     def resolve_existing(self, rel: str) -> Path:
-        p = self.safe_join("/" + self.quote_path(str(rel)))
+        p = self.safe_join_rel(str(rel))
         if not p.exists():
             raise BadRequest(f"not found: {rel}")
         return p
 
     def resolve_destination_dir(self, data: Dict[str, Any], default: str = "") -> Path:
         rel = str(data.get("dest") if data.get("dest") is not None else data.get("dest_dir", default))
-        dest = self.safe_join("/" + self.quote_path(str(rel)))
+        dest = self.safe_join_rel(rel)
         if dest.exists() and not dest.is_dir():
             raise BadRequest("destination is not a folder")
         dest.mkdir(parents=True, exist_ok=True)
