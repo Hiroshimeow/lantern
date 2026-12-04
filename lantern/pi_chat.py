@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
-from .agent.runtime import PendingRequestRegistry
+from .agent.runtime import PendingRequestRegistry, PiEventDecoder
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
@@ -336,6 +336,7 @@ class LanternBotManager:
         self.reader: Optional[threading.Thread] = None
         self.stderr_reader: Optional[threading.Thread] = None
         self.pending_requests = PendingRequestRegistry()
+        self.event_decoder = PiEventDecoder()
         self.stderr_tail: deque[str] = deque(maxlen=120)
         self.last_state: dict[str, Any] = {}
         self.streaming = False
@@ -2623,22 +2624,8 @@ class LanternBotManager:
 
     @staticmethod
     def _extract_stream_deltas(event: dict[str, Any]) -> tuple[str, str]:
-        """Return (text_delta, thinking_delta) from a Pi RPC stream event."""
-        text_delta = ""
-        thinking_delta = ""
-        ev_type = str(event.get("type") or "")
-        if ev_type in ("message_update", "assistant_delta") and isinstance(event.get("delta"), str):
-            text_delta = event["delta"]
-        elif ev_type == "thinking_delta" and isinstance(event.get("delta"), str):
-            thinking_delta = event["delta"]
-        inner = event.get("assistantMessageEvent") or event.get("event")
-        if isinstance(inner, dict):
-            itype = str(inner.get("type") or "")
-            if itype == "text_delta":
-                text_delta = str(inner.get("delta") or inner.get("text") or text_delta)
-            elif itype in ("thinking_delta", "reasoning_delta"):
-                thinking_delta = str(inner.get("delta") or inner.get("thinking") or inner.get("text") or thinking_delta)
-        return text_delta, thinking_delta
+        """Compatibility wrapper; Pi event-shape logic belongs to PiEventDecoder."""
+        return PiEventDecoder.extract_stream_deltas(event)
 
     def _build_turn_assistant_message(self, raw_msg: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         base = dict(raw_msg) if isinstance(raw_msg, dict) else {}
@@ -2740,22 +2727,15 @@ class LanternBotManager:
             return
         try:
             for raw in proc.stdout:
-                line = raw.rstrip("\r\n")
-                if not line:
+                decoded = self.event_decoder.decode_line(raw)
+                if decoded.warning_line:
+                    self.emit({"type": "chat_protocol_warning", "line": decoded.warning_line})
                     continue
-                try:
-                    event = json.loads(line)
-                except Exception:
-                    self.emit({"type": "chat_protocol_warning", "line": line[:2000]})
+                event = decoded.event
+                if event is None:
                     continue
-                if not isinstance(event, dict):
-                    continue
-                req_id = str(event.get("id") or "")
-                if (
-                    event.get("type") == "response"
-                    and req_id
-                    and self.pending_requests.resolve(req_id, event)
-                ):
+                req_id = self.event_decoder.response_id(event)
+                if req_id and self.pending_requests.resolve(req_id, event):
                     continue
                 typ = str(event.get("type") or "")
                 if typ == "agent_start":
@@ -2822,7 +2802,7 @@ class LanternBotManager:
                         if not self._active_turn_session_id:
                             self._active_turn_session_id = self.current_session_id()
                             self._active_turn_session_file = self._resolve_session_jsonl_path(session_id=self._active_turn_session_id)
-                    txt_d, think_d = self._extract_stream_deltas(event)
+                    txt_d, think_d = self.event_decoder.extract_stream_deltas(event)
                     if txt_d:
                         self._subturn_stream_text.append(txt_d)
                     if think_d:
