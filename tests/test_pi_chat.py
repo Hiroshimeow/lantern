@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from lantern.agent.context import ContextBuilder
 from lantern.agent.session import (
     SessionRepository,
     SessionService,
@@ -58,6 +59,10 @@ class LanternBotManagerTests(unittest.TestCase):
         service = SessionService(session_base, repository=repository)
         sharing = SessionSharingService(service)
         transcript = TranscriptPipeline()
+        context_builder = ContextBuilder(
+            self.root,
+            markdown_suffixes={".md", ".markdown"},
+        )
         fake = Path(__file__).with_name("fake_pi_rpc.py")
         root_manager = LanternBotManager(
             self.root,
@@ -71,6 +76,7 @@ class LanternBotManagerTests(unittest.TestCase):
             session_service=service,
             session_sharing_service=sharing,
             transcript_pipeline=transcript,
+            context_builder=context_builder,
         )
         child_manager = LanternBotManager(
             self.root,
@@ -94,6 +100,10 @@ class LanternBotManagerTests(unittest.TestCase):
                 )
             ),
             transcript_pipeline=TranscriptPipeline(),
+            context_builder=ContextBuilder(
+                self.root,
+                markdown_suffixes={".md"},
+            ),
         )
         try:
             self.assertIs(root_manager.session_repository, repository)
@@ -106,6 +116,8 @@ class LanternBotManagerTests(unittest.TestCase):
             self.assertIs(root_manager._shared_bindings, sharing.bindings)
             self.assertIs(root_manager.transcript_pipeline, transcript)
             self.assertIs(child_manager.transcript_pipeline, transcript)
+            self.assertIs(root_manager.context_builder, context_builder)
+            self.assertIs(child_manager.context_builder, context_builder)
         finally:
             child_manager.close()
             root_manager.close()

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
+from .agent.context import ContextBuilder
 from .agent.runtime import PiRuntime
 from .agent.session import (
     SessionRepository,
@@ -65,6 +66,7 @@ class LanternBotManager:
         session_service: Optional[SessionService] = None,
         session_sharing_service: Optional[SessionSharingService] = None,
         transcript_pipeline: Optional[TranscriptPipeline] = None,
+        context_builder: Optional[ContextBuilder] = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.access_scope = "lan" if str(access_scope or "").strip().lower() == "lan" else "local"
@@ -143,6 +145,21 @@ class LanternBotManager:
         self.session_names_path = self.session_dir / "lantern-session-names.json"
         self.prefs_path = self.session_dir / "lantern-model-prefs.json"
         self.work_store = work_store
+        if parent_bot is not None:
+            self.context_builder = parent_bot.context_builder
+        elif context_builder is not None:
+            if context_builder.root != self.root:
+                raise ValueError("context builder root does not match manager root")
+            self.context_builder = context_builder
+        else:
+            self.context_builder = ContextBuilder(
+                self.root,
+                markdown_suffixes=getattr(
+                    self.work_store,
+                    "suffixes",
+                    {".md", ".markdown"},
+                ),
+            )
         self.guard_extension = Path(__file__).with_name("pi_working_copy_guard.ts").resolve()
         self.argv_override = list(argv_override) if argv_override else None
         self.request_timeout = max(1.0, float(request_timeout))
@@ -3698,77 +3715,8 @@ class LanternBotManager:
 </html>"""
 
     def normalize_context(self, context: Optional[dict[str, Any]]) -> dict[str, Any]:
-        source = context if isinstance(context, dict) else {}
-        result: dict[str, Any] = {}
-        kind = str(source.get("kind") or "unknown").strip().lower()
-        if kind == "files":
-            kind = "folder"
-        result["kind"] = kind if kind in {"folder", "file", "markdown"} else "unknown"
-
-        def canonical(value: Any) -> str:
-            if isinstance(value, dict):
-                value = value.get("path") or value.get("rel") or value.get("name") or ""
-            raw = str(value or "").strip()
-            if not raw:
-                return ""
-            cleaned = raw.replace("\\", os.sep).replace("/", os.sep)
-            candidate = Path(cleaned)
-            if not candidate.is_absolute():
-                candidate = self.root / cleaned.lstrip("\\/")
-            candidate = candidate.resolve()
-            try:
-                candidate.relative_to(self.root)
-            except ValueError as exc:
-                raise ValueError("Chat context path must stay inside the configured root") from exc
-            return str(candidate)
-
-        for key in ("path", "folder"):
-            value = canonical(source.get(key))
-            if value:
-                result[key] = value
-
-        mode = str(source.get("markdownMode") or "").strip().lower()
-        if mode == "paged":
-            mode = "visual"
-        if mode in {"preview", "visual", "source"}:
-            result["markdownMode"] = mode
-        if source.get("line") not in (None, ""):
-            try:
-                line = int(source["line"])
-            except (TypeError, ValueError) as exc:
-                raise ValueError("Chat context line must be an integer") from exc
-            if line > 0:
-                result["line"] = min(line, 10_000_000)
-        selected = str(source.get("selectedText") or "")
-        if selected:
-            result["selectedText"] = selected[:8000]
-        raw_attachments = source.get("attachments")
-        if not isinstance(raw_attachments, list):
-            raw_attachments = source.get("attachmentPaths")
-        if isinstance(raw_attachments, list):
-            normalized_attachments: list[str] = []
-            seen: set[str] = set()
-            md_suffixes = getattr(self.work_store, "suffixes", {".md", ".markdown"})
-            for item in raw_attachments[:32]:
-                raw_path_val = item.get("path") or item.get("rel") or item.get("name") or "" if isinstance(item, dict) else item
-                item_source = str(item.get("source") or "").strip().lower() if isinstance(item, dict) else ""
-                raw_str = str(raw_path_val or "").strip()
-                if not raw_str:
-                    continue
-                if Path(raw_str).suffix.lower() in md_suffixes:
-                    clean_rel = raw_str.replace("\\", "/").lstrip("/")
-                    if clean_rel == ".lantern_uploads" or clean_rel.startswith(".lantern_uploads/") or item_source in {"upload", "paste", "drop", "picker"}:
-                        raise ValueError(
-                            f"Không xác định được file Markdown gốc cho bản upload/copy '{Path(raw_str).name}'. "
-                            "Hãy đính kèm hoặc kéo thả file trực tiếp từ thư mục dự án trong Lantern."
-                        )
-                value = canonical(item)
-                if value and value not in seen:
-                    seen.add(value)
-                    normalized_attachments.append(value)
-            if normalized_attachments:
-                result["attachments"] = normalized_attachments
-        return result
+        """Compatibility facade for canonical context normalization."""
+        return self.context_builder.normalize(context)
 
     def _ensure_markdown_attachment_baselines(self, normalized: Optional[dict[str, Any]]) -> list[str]:
         """Ensure md_temp baseline exists for every Markdown (.md, .markdown) attachment
@@ -3806,74 +3754,13 @@ class LanternBotManager:
 
     @staticmethod
     def _build_history_hydration_block(messages: list[dict[str, Any]]) -> str:
-        """Build a compact <conversation_history> block from prior session turns so switched
-        or forked sessions retain full conversational continuity on a fresh Pi RPC session."""
-        if not messages:
-            return ""
-        lines: list[str] = []
-        recent = messages[-16:]
-        for idx, m in enumerate(recent, 1):
-            if not isinstance(m, dict):
-                continue
-            parsed = extract_message_structured(m)
-            role = "User" if parsed.get("role") == "user" else "Assistant"
-            raw_txt = str(parsed.get("text") or "").strip()
-            ctx_m = re.search(r"<lantern_context>\s*([\s\S]*?)\s*</lantern_context>", raw_txt)
-            ctx_file = ""
-            if ctx_m:
-                pm = re.search(r"(?:logicalPath|path):\s*([^\r\n]+)", ctx_m.group(1))
-                if pm:
-                    ctx_file = pm.group(1).strip()
-            req_m = re.search(r"<user_request>\s*([\s\S]*?)\s*</user_request>", raw_txt)
-            clean_txt = (req_m.group(1).strip() if req_m else raw_txt)[:2500]
-            if clean_txt:
-                ctx_tag = f" (file open during this turn: {ctx_file})" if (role == "User" and ctx_file) else ""
-                lines.append(f"[Turn {idx} - {role}{ctx_tag}]:\n{clean_txt}")
-        if not lines:
-            return ""
-        return "<conversation_history>\n" + "\n\n".join(lines) + "\n</conversation_history>"
+        """Compatibility facade for bounded conversation history hydration."""
+        return ContextBuilder.build_history_hydration_block(messages)
 
     @staticmethod
     def build_prompt(message: str, context: Optional[dict[str, Any]] = None) -> str:
-        text = str(message or "").strip()
-        if not text:
-            raise ValueError("Chat message is empty")
-        if len(text) > 200_000:
-            raise ValueError("Chat message is too large")
-        # Issue 16: If the message is a slash command (starts with '/'), never wrap
-        # <lantern_context> in front of the leading slash so Pi recognizes the command.
-        if text.startswith("/"):
-            return text
-        context = context if isinstance(context, dict) else {}
-        fields = []
-        for key in ("kind", "folder", "path", "logicalPath", "workingPath",
-                    "markdownMode", "line"):
-            value = context.get(key)
-            if value is not None and value != "":
-                fields.append(f"{key}: {value}")
-        selected = str(context.get("selectedText") or "")
-        if selected:
-            fields.append("selectedText:\n" + selected[:8000])
-        attachments = context.get("attachments")
-        if isinstance(attachments, list) and attachments:
-            att_lines: list[str] = []
-            for item in attachments:
-                if isinstance(item, dict):
-                    p = str(item.get("path") or item.get("name") or "").strip()
-                    if p:
-                        att_lines.append(f"- {p}")
-                elif item:
-                    att_lines.append(f"- {item}")
-            if att_lines:
-                fields.append("attachments:\n" + "\n".join(att_lines))
-        custom_sys = str(context.get("customSystemPrompt") or "").strip()
-        if custom_sys:
-            fields.append("customSystemPrompt:\n" + custom_sys[:8000])
-        skill_paths = context.get("skillPaths")
-        if isinstance(skill_paths, list) and skill_paths:
-            fields.append("skillPaths:\n" + "\n".join(f"- {sp}" for sp in skill_paths[:24]))
-        block = "\n".join(fields) if fields else "kind: unknown"
-        return f"<lantern_context>\n{block}\n</lantern_context>\n\n<user_request>\n{text}\n</user_request>"
+        """Compatibility facade for the canonical Pi prompt envelope."""
+        return ContextBuilder.build_prompt(message, context)
 
     def execute_slash_command(
         self,

@@ -57,7 +57,7 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 | Phase A clean baseline | DONE | Isolated branch/worktree from latest fetched `origin/main`; candidate on 9995 | Full + Pi + mandatory browser baselines recorded | Windows host, Chromium and real Edge | Full baseline has 2 classified pre-existing failures; Linux/macOS remain later matrix gates |
 | Pi runtime split | IN_PROGRESS | Extracted `PendingRequestRegistry`, `PiEventDecoder`, `PiTransport`, `PiProcessSupervisor`, and composed `PiRuntime`; `LanternBotManager` now delegates process lifecycle, JSONL framing/decoding, response correlation, timeout ownership, serialized writes, restart and shutdown while retaining product retry/session policy | Focused runtime/manager/websocket suite 61/61 pass; Pi subsystem 130 run, 122 pass, 8 documented opt-in skips | Windows host; injected Windows/Linux/macOS lifecycle semantics, Unicode JSONL, concurrent writes, fake-Pi and websocket/session contracts | Native Linux/macOS runners and opt-in native Pi reconnect/TUI proofs remain; session/context/tool responsibilities are tracked separately |
 | Pi sessions/transcripts | IN_PROGRESS | Added injectable `SessionRepository`, `SessionService`, `SessionSharingService` and `TranscriptPipeline`; centralized atomic UTF-8/LF persistence, bounded JSONL cache, scope normalization/inference, contained session discovery, Unicode rename/delete metadata, local-only shared-session registry, synchronized runtime owner/viewer bindings, message parsing, chronological tool/subagent reconstruction, deterministic RPC/local reconciliation and bounded history pagination; manager children share all four components while legacy entry points remain compatibility wrappers | Session-layer unit 23/23; focused manager/session 41/41; shared host/LAN flows 4/4; Pi/session/WebSocket subsystem 133 run, 126 pass, 7 documented opt-in skips | Windows host; injected roots/components, local/LAN scope inference, Unicode registry/content, outside/stale/LAN-path filtering, CRLF repair, legacy surrogate sizing and shared runtime isolation covered | Native Linux/macOS runners and opt-in native Pi reconnect/TUI proofs remain; manager still owns runtime selection/creation policy by design |
-| Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
+| Pi context/tools/skills/MCP/model/subagent | IN_PROGRESS | Added injectable `ContextBuilder`; centralized root-contained Unicode path normalization, attachment deduplication and upload-Markdown rejection, bounded turn-specific fields, stable Pi prompt envelopes and bounded history hydration; manager children share the builder while legacy wrappers remain | Context unit 5/5; upgrade/Markdown focused 71/71; Pi subsystem 150 run, 142 pass, 8 documented opt-in skips | Windows host; Unicode/special paths, separator normalization, traversal rejection, slash-command bypass and Markdown attachment flows covered | Native Linux/macOS runners remain pending; `TurnController`, skills, MCP, model, tool and subagent responsibilities remain open |
 | Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
 | Large-folder performance | IN_PROGRESS | Added bounded-memory SQLite crawl, batched transactions and indexed recursive pagination; reproducible benchmark tool covers real trees and synthetic metadata | Search/index focused 27/27; File Manager/Gallery subsystem 72 run, 70 pass, 2 documented skips | Windows 11 host; native Linux/macOS datasets remain pending | 10,100 real entries: 17.85 s crawl, 0.591 MiB Python peak, 5.20 MiB DB; warm indexed search p50 23.33 ms versus 259.71 ms filesystem traversal. 100k synthetic rows: 24.90 s insert, warm p50 147.02 ms, 38.01 MiB DB |
 | Unicode/special paths | IN_PROGRESS | Added `lantern.files.PathPolicy`; separated decoded logical paths from URL paths; centralized containment, symlink escape checks, staging prefixes, exact URL encoding and Windows destination rules | Red: 9 failures + 1 error before delegation; green: 15 focused tests (14 pass, 1 Windows symlink privilege skip); File Manager subsystem: 69 pass, 2 documented skips | Windows host; Windows/Linux/macOS semantics exercised by injected platform policy | Actual Linux/macOS filesystem and NFC/NFD volume evidence still pending |
@@ -207,50 +207,11 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
 - Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
 
-### 2026-12-04 - stale Pi reader exception propagation fix
+### 2026-12-04 - Pi context builder vertical slice
 
-- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
-- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
-- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
-- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
-- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
-
-### 2026-12-04 - stale Pi reader exception propagation fix
-
-- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
-- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
-- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
-- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
-- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
-
-### 2026-12-04 - stale Pi reader exception propagation fix
-
-- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
-- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
-- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
-- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
-- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
-
-### 2026-12-04 - stale Pi reader exception propagation fix
-
-- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
-- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
-- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
-- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
-- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
-
-### 2026-12-04 - stale Pi reader exception propagation fix
-
-- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
-- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
-- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
-- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
-- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
-
-### 2026-12-04 - stale Pi reader exception propagation fix
-
-- Reproduced an unexpected decoder failure being suppressed when a stale Pi reader exited: `return` inside the reader `finally` block overrode the active exception.
-- Removed control-flow exit from `finally`; stale readers still avoid mutating the replacement process, while unexpected failures remain observable instead of disappearing.
-- Added a regression that replaces the process during decode and verifies the decoder error propagates without touching the replacement process.
-- Tests: focused regression 1/1; session/manager focused 42/42; Pi WebSocket/reconnect/TUI/working-copy/session subsystem 66 run, 58 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
-- Raw logs: `pi_reader_cleanup_focused.log` and `pi_reader_cleanup_subsystem.log`.
+- Reproduced the missing seam first: `tests.test_context_builder` failed because `lantern.agent.context.ContextBuilder` did not exist.
+- Added a pure `ContextBuilder` for root-contained logical context, Unicode and special-path normalization, bounded selection/line/attachment input, duplicate attachment removal, Markdown upload/copy rejection, stable Pi prompt envelopes and bounded history hydration.
+- `LanternBotManager` now injects and shares the builder across child managers. `normalize_context`, `build_prompt` and `_build_history_hydration_block` remain compatibility facades; Markdown working-copy baselines, turn locking and transport remain at their existing responsible layers.
+- Regression coverage includes traversal, null-safe path conversion, Unicode folders, punctuation, attachment aliases, slash-command bypass, prompt size bounds, original-file Markdown policy and last-16-turn hydration.
+- Tests: context unit 5/5; Pi/v2/v4/Markdown focused 71/71; Pi runtime/session/WebSocket subsystem 150 run, 142 pass, 8 documented opt-in skips, 0 failures/errors; `py_compile -W error` clean.
+- Raw logs: `context_builder_focused.log` and `context_builder_pi_subsystem.log`.
