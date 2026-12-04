@@ -977,22 +977,27 @@
       const parent = norm.includes('/') ? norm.split('/').slice(0, -1).join('/') : '';
       return !(mode === 'move' && parent === cleanDest);
     });
-    if (!filtered.length) return;
+    if (!filtered.length) return null;
     try {
-      if (mode === 'copy') {
-        const r = await api('/api/copy', { paths: filtered, dest: cleanDest, conflict: 'rename' });
-        toast(`✓ ${t('copy')}: ${r.copied?.length || filtered.length} → /${cleanDest}`);
-      } else {
-        const r = await api('/api/move', { paths: filtered, dest: cleanDest, conflict: 'rename' });
-        toast(`✓ ${t('move')}: ${r.moved?.length || filtered.length} → /${cleanDest}`);
-        if (state.clipboard?.mode === 'cut') state.clipboard = null;
+      if (!window.LanternOperations || typeof window.LanternOperations.submit !== 'function') {
+        throw new Error('File operation service unavailable');
       }
-      clearFolderCache();
+      const operation = await window.LanternOperations.submit(
+        mode,
+        filtered,
+        cleanDest,
+        'rename',
+        { open: true },
+      );
+      if (mode === 'move' && state.clipboard?.mode === 'cut') state.clipboard = null;
       state.selected.clear();
-      await softRefresh();
-      if (window.LanternTree?.refresh) void window.LanternTree.refresh();
+      updateSelectionUI();
+      const label = mode === 'copy' ? t('copy') : t('move');
+      toast(`${label}: ${filtered.length} item${filtered.length === 1 ? '' : 's'} queued`);
+      return operation;
     } catch (err) {
       toast(`${t('error')} (${mode}): ` + err.message);
+      return null;
     }
   }
 
@@ -1006,9 +1011,13 @@
   }
 
   async function pasteClipboard(targetRel = null) {
-    if (!state.clipboard || !state.clipboard.paths.length) return;
+    if (!state.clipboard || !state.clipboard.paths.length) return null;
     const dest = targetRel == null ? currentPath() : targetRel;
-    await transferPathsToFolder(state.clipboard.paths, dest, state.clipboard.mode === 'cut' ? 'move' : 'copy');
+    return transferPathsToFolder(
+      state.clipboard.paths,
+      dest,
+      state.clipboard.mode === 'cut' ? 'move' : 'copy',
+    );
   }
 
   // ---------------- File Operations & Properties ----------------
@@ -1913,6 +1922,26 @@
     if (!e.target.closest?.('#optionsMenu') && !e.target.closest?.('#optionsBtn')) closeOptionsMenu();
   });
 
+  window.addEventListener('lantern:operation-completed', (event) => {
+    const operation = event?.detail?.operation;
+    if (!['copy', 'move'].includes(operation?.command?.kind)) return;
+    clearFolderCache();
+    state.selected.clear();
+    updateSelectionUI();
+    void softRefresh();
+    if (window.LanternTree?.refresh) void window.LanternTree.refresh();
+    const label = operation.command.kind === 'copy' ? t('copy') : t('move');
+    toast(`${label}: completed`);
+  });
+
+  window.addEventListener('lantern:operation-failed', (event) => {
+    const operation = event?.detail?.operation;
+    if (!['copy', 'move'].includes(operation?.command?.kind)) return;
+    const label = operation.command.kind === 'copy' ? t('copy') : t('move');
+    const detail = operation.error || operation.state || 'failed';
+    toast(`${t('error')} (${label}): ${detail}`);
+  });
+
   window.setAppMode = setAppMode;
   window.setMediaFilter = setMediaFilter;
   window.toggleOptionsMenu = toggleOptionsMenu;
@@ -1935,6 +1964,7 @@
     updateNavButtons();
     window.LanternUpload?.init?.();
     window.LanternTree?.init?.();
+    window.LanternOperations?.initialize?.();
     if (hydrateCache()) void softRefresh(); else void loadMore(true);
     void refreshSysTelemetry();
     setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 15000);

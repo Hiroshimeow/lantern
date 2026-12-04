@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,10 +35,54 @@ import lantern.http.routes.files as files_routes
 
 
 def _make_png(path: Path, size=(320, 240), color=(40, 180, 110)) -> None:
-    from PIL import Image
+    """Write a real RGB PNG without making Pillow a test-runner dependency."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    im = Image.new("RGB", size, color)
-    im.save(path, "PNG")
+    try:
+        from PIL import Image
+    except ModuleNotFoundError:
+        width, height = (max(1, int(size[0])), max(1, int(size[1])))
+        pixel = bytes(max(0, min(255, int(channel))) for channel in color[:3])
+        scanlines = b''.join(b'\x00' + pixel * width for _ in range(height))
+
+        def chunk(kind: bytes, payload: bytes) -> bytes:
+            checksum = zlib.crc32(kind + payload) & 0xFFFFFFFF
+            return (
+                struct.pack('>I', len(payload))
+                + kind
+                + payload
+                + struct.pack('>I', checksum)
+            )
+
+        path.write_bytes(
+            b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(scanlines, level=6))
+            + chunk(b'IEND', b'')
+        )
+        return
+    image = Image.new('RGB', size, color)
+    image.save(path, 'PNG')
+
+
+def _make_jpeg_header(path: Path, size=(400, 300)) -> None:
+    """Write a compact JPEG header sufficient for metadata/fallback tests."""
+    width, height = (max(1, int(size[0])), max(1, int(size[1])))
+    app0 = b'JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00'
+    sof0 = (
+        b'\x08'
+        + struct.pack('>HH', height, width)
+        + b'\x03'
+        + b'\x01\x11\x00'
+        + b'\x02\x11\x00'
+        + b'\x03\x11\x00'
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b'\xff\xd8'
+        + b'\xff\xe0' + struct.pack('>H', len(app0) + 2) + app0
+        + b'\xff\xc0' + struct.pack('>H', len(sof0) + 2) + sof0
+        + b'\xff\xd9'
+    )
 
 
 def _make_short_mp4(path: Path) -> bool:
@@ -406,10 +451,9 @@ class TestV925GalleryBackend(unittest.TestCase):
     def test_image_properties_and_thumbnail_fallback_without_pillow(self):
         import builtins
         import lantern.media as media_mod
-        from PIL import Image
 
         jpg_path = self.root / "Docs" / "sample.jpg"
-        Image.new("RGB", (400, 300), (120, 60, 200)).save(jpg_path, "JPEG")
+        _make_jpeg_header(jpg_path, (400, 300))
 
         # 1. Pure-Python header parser must read PNG & JPEG dimensions even if PIL import fails
         real_import = builtins.__import__
@@ -687,6 +731,41 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertTrue(msel["isList"], f"Mobile view switch to list failed at {mw}px")
             self.assertLessEqual(msel["sbRight"], mw, f"MOB-05: Selection bar overflowed at {mw}px: {msel['sbRight']}")
             self.assertLessEqual(msel["moreRight"], mw, f"MOB-05: More button overflowed at {mw}px: {msel['moreRight']}")
+            operation_geom = self.cdp.eval_js("""
+              (() => {
+                window.LanternOperations.open();
+                const panel = document.getElementById('operationsPanel').getBoundingClientRect();
+                const trigger = document.getElementById('operationsBtn').getBoundingClientRect();
+                const close = document.getElementById('operationsCloseBtn').getBoundingClientRect();
+                const refresh = document.getElementById('operationsRefreshBtn').getBoundingClientRect();
+                const expanded = document.getElementById('operationsBtn').getAttribute('aria-expanded');
+                window.LanternOperations.close({ restoreFocus: false });
+                return {
+                  panelLeft: panel.left,
+                  panelRight: panel.right,
+                  panelWidth: panel.width,
+                  panelBottom: panel.bottom,
+                  viewportWidth: window.innerWidth,
+                  viewportHeight: window.innerHeight,
+                  visualHeight: window.visualViewport?.height || window.innerHeight,
+                  triggerWidth: trigger.width,
+                  triggerHeight: trigger.height,
+                  closeWidth: close.width,
+                  closeHeight: close.height,
+                  refreshWidth: refresh.width,
+                  refreshHeight: refresh.height,
+                  expanded,
+                };
+              })()
+            """)
+            self.assertEqual(operation_geom["expanded"], "true")
+            self.assertGreaterEqual(operation_geom["panelWidth"], mw * 0.98)
+            self.assertGreaterEqual(operation_geom["panelLeft"], -1)
+            self.assertLessEqual(operation_geom["panelRight"], operation_geom["viewportWidth"] + 1)
+            self.assertLessEqual(operation_geom["panelBottom"], operation_geom["viewportHeight"] + 1)
+            self.assertGreaterEqual(operation_geom["panelBottom"], operation_geom["visualHeight"] - 1)
+            for key in ("triggerWidth", "triggerHeight", "closeWidth", "closeHeight", "refreshWidth", "refreshHeight"):
+                self.assertGreaterEqual(operation_geom[key], 44, f"Touch target {key} too small at {mw}px")
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
 
         # 4. Navigate to Photos/2026/Vacation and open Lightbox + Zoom + Rotate + Properties
@@ -919,7 +998,7 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_operations.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 
@@ -964,7 +1043,8 @@ for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static
   sandbox.toggleSelect('Docs/readme.txt');
   await sandbox.copySel();
   await sandbox.navigateToFolder('Photos/2026/Vacation');
-  await sandbox.pasteClipboard();
+  const pasteOperation = await sandbox.pasteClipboard();
+  if (pasteOperation) await sandbox.LanternOperations.waitForTerminal(pasteOperation.id, { timeoutMs: 8000, intervalMs: 50 });
 
   // 8. Delete file via UI deleteSel
   await sandbox.navigateToFolder('');
