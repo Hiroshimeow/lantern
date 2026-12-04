@@ -1193,6 +1193,16 @@ class FilesRoutes:
         <button class="btn terminal-btn desktop-only" onclick="toggleTerminal()" title="Open Terminal &amp; Git" aria-label="Terminal">⌨️ <span class="label">Terminal</span></button>
       </div>
     </div>
+    <div id="explorerTabsBar" class="explorer-tabs-bar" aria-label="Explorer tabs">
+      <div id="explorerTabsList" class="explorer-tabs-list" role="tablist" aria-label="Open folders"></div>
+      <label class="sr-only" for="explorerTabSelect">Active Explorer tab</label>
+      <select id="explorerTabSelect" class="explorer-tab-select" aria-label="Active Explorer tab"></select>
+      <div class="explorer-tab-actions" role="group" aria-label="Explorer tab actions">
+        <button id="explorerTabDuplicateBtn" class="btn small icon-only explorer-tab-action" type="button" title="Duplicate tab" aria-label="Duplicate Explorer tab">&#10697;</button>
+        <button id="explorerTabNewBtn" class="btn small icon-only explorer-tab-action" type="button" title="New tab" aria-label="New Explorer tab">&#43;</button>
+        <button id="explorerTabCloseBtn" class="btn small icon-only explorer-tab-action" type="button" title="Close current tab" aria-label="Close current Explorer tab">&#10005;</button>
+      </div>
+    </div>
     <div id="mobileSearchBar" class="mobile-search-bar hidden" role="search" aria-label="Mobile file search">
       <select id="mobileRecursiveDepth" class="search-depth" onchange="changeRecursiveDepth(this)" aria-label="Search depth">
         <option value="0" data-i18n="scopeHere">Here</option><option value="all" data-i18n="scopeAll">All</option><option value="1">1 lvl</option><option value="2">2 lvl</option>
@@ -1408,6 +1418,7 @@ class FilesRoutes:
   <button role="menuitem" tabindex="-1" data-act="selectAll" onclick="contextAction('selectAll')">☑️ <span data-i18n="selectAll">Select all</span></button>
   <button role="menuitem" tabindex="-1" data-act="clearSel" onclick="contextAction('clearSel')">⬜ <span data-i18n="clearSel">Clear selection</span></button>
   <button role="menuitem" tabindex="-1" data-act="open" onclick="contextAction('open')">↗ <span data-i18n="open">Open</span></button>
+  <button role="menuitem" tabindex="-1" data-act="openTab" onclick="contextAction(\'openTab\')">&#128441; Open in Explorer tab</button>
   <button role="menuitem" tabindex="-1" data-act="preview" onclick="contextAction('preview')">👁 <span data-i18n="preview">Quick Preview</span></button>
   <button role="menuitem" tabindex="-1" data-act="edit" onclick="contextAction('edit')">📝 Edit</button>
   <button role="menuitem" tabindex="-1" data-act="rename" onclick="contextAction('rename')">✏️ <span data-i18n="rename">Rename</span> (F2)</button>

@@ -663,6 +663,42 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self._wait_for("window.currentPath() === 'Photos/2026'")
         self.assertEqual(self.cdp.eval_js("window.__spaMarker"), "alive-925", "SPA navigation must not reload page")
 
+        # 2b. Explorer tabs preserve independent folder paths without reloading.
+        tab_flow = self.cdp.eval_js("""
+          (async () => {
+            const tabs = window.LanternExplorerTabs;
+            const first = tabs?.activeTab?.();
+            if (!first) return { error: 'missing tab API' };
+            const second = await tabs.openPath('Docs', { activate: true });
+            const afterOpen = window.currentPath();
+            const countOpen = document.querySelectorAll('#explorerTabsList [role="tab"]').length;
+            await tabs.switchTab(first.id);
+            const afterFirst = window.currentPath();
+            await tabs.switchTab(second.id);
+            const afterSecond = window.currentPath();
+            const closed = await tabs.closeTab(second.id);
+            return {
+              afterOpen,
+              afterFirst,
+              afterSecond,
+              closed,
+              finalPath: window.currentPath(),
+              countOpen,
+              countClosed: tabs.snapshot().tabs.length,
+              marker: window.__spaMarker,
+            };
+          })()
+        """)
+        self.assertNotIn("error", tab_flow)
+        self.assertEqual(tab_flow["afterOpen"], "Docs")
+        self.assertEqual(tab_flow["afterFirst"], "Photos/2026")
+        self.assertEqual(tab_flow["afterSecond"], "Docs")
+        self.assertTrue(tab_flow["closed"])
+        self.assertEqual(tab_flow["finalPath"], "Photos/2026")
+        self.assertEqual(tab_flow["countOpen"], 2)
+        self.assertEqual(tab_flow["countClosed"], 1)
+        self.assertEqual(tab_flow["marker"], "alive-925")
+
         # 3. Verify 4 View Modes (large, grid, list, details) + ZERO bounding-box overlap & visible view buttons!
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
         for mode, cls in [("large", "view-large"), ("details", "view-details"), ("list", "list"), ("grid", "grid")]:
@@ -688,7 +724,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
               })()
             """)
             self.assertTrue(geom["hasCls"], f"View mode {mode} missing class {cls}")
-            self.assertLessEqual(geom["hdrH"], 115, f"Desktop header too tall: {geom['hdrH']}")
+            self.assertLessEqual(geom["hdrH"], 155, f"Desktop header plus Explorer tabs too tall: {geom['hdrH']}")
             self.assertEqual(geom["overlaps"], 0, f"Overlapping cards detected in {mode} mode!")
             self.assertLessEqual(geom["maxTreeRowH"], 52, f"Leaf tree row stretched vertically: {geom['maxTreeRowH']}px")
             self.assertEqual(len(geom["btns"]), 4, "Desktop toolbar must show all 4 view buttons")
@@ -708,7 +744,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
               })()
             """)
             self.assertFalse(mgeom["treeOpen"], f"Tree must default closed on mobile {mw}x{mh}")
-            self.assertLessEqual(mgeom["hdrH"], 125, f"Mobile header too tall at {mw}px: {mgeom['hdrH']}")
+            self.assertLessEqual(mgeom["hdrH"], 175, f"Mobile header plus touch-safe Explorer tabs too tall at {mw}px: {mgeom['hdrH']}")
             self.assertGreaterEqual(mgeom["gridW"], mw * 0.9, f"Grid crushed at {mw}px: {mgeom['gridW']}")
             self.assertGreaterEqual(mgeom["gridH"], mh - 180, f"Grid height too small at {mw}x{mh}: {mgeom['gridH']}")
             # TEST-01 & MOB-05: Switch view via Options menu and verify selection bar fits inside mobile viewport
@@ -731,6 +767,33 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertTrue(msel["isList"], f"Mobile view switch to list failed at {mw}px")
             self.assertLessEqual(msel["sbRight"], mw, f"MOB-05: Selection bar overflowed at {mw}px: {msel['sbRight']}")
             self.assertLessEqual(msel["moreRight"], mw, f"MOB-05: More button overflowed at {mw}px: {msel['moreRight']}")
+            tab_geom = self.cdp.eval_js("""
+              (() => {
+                const bar = document.getElementById('explorerTabsBar').getBoundingClientRect();
+                const select = document.getElementById('explorerTabSelect').getBoundingClientRect();
+                const add = document.getElementById('explorerTabNewBtn').getBoundingClientRect();
+                const duplicate = document.getElementById('explorerTabDuplicateBtn').getBoundingClientRect();
+                const close = document.getElementById('explorerTabCloseBtn').getBoundingClientRect();
+                return {
+                  barLeft: bar.left,
+                  barRight: bar.right,
+                  selectWidth: select.width,
+                  selectHeight: select.height,
+                  addWidth: add.width,
+                  addHeight: add.height,
+                  duplicateWidth: duplicate.width,
+                  duplicateHeight: duplicate.height,
+                  closeWidth: close.width,
+                  closeHeight: close.height,
+                  viewportWidth: window.innerWidth,
+                };
+              })()
+            """)
+            self.assertGreaterEqual(tab_geom["barLeft"], -1)
+            self.assertLessEqual(tab_geom["barRight"], tab_geom["viewportWidth"] + 1)
+            self.assertGreater(tab_geom["selectWidth"], 0)
+            for key in ("selectHeight", "addWidth", "addHeight", "duplicateWidth", "duplicateHeight", "closeWidth", "closeHeight"):
+                self.assertGreaterEqual(tab_geom[key], 44, f"Explorer tab touch target {key} too small at {mw}px")
             operation_geom = self.cdp.eval_js("""
               (() => {
                 window.LanternOperations.open();
@@ -945,7 +1008,8 @@ const ids = [
   'uploadSummary','uploadModalBar','uploadPauseBtn','uploadRetryBtn','uploadFloatPill',
   'uploadFloatText','uploadFloatFill','propsModal','propsTitle','propsBody','ctxMenu',
   'fileInput','folderInput','pasteBtn','deleteBtn','downloadBtn','archiveBtn','copyBtn',
-  'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','galleryFilterBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle'
+  'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','galleryFilterBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle',
+  'explorerTabsBar','explorerTabsList','explorerTabSelect','explorerTabNewBtn','explorerTabDuplicateBtn','explorerTabCloseBtn'
 ];
 for (const id of ids) byId[id] = new MiniEl('div', id);
 byId.grid.classList.add('dropzone', 'grid');
@@ -998,21 +1062,46 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_operations.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 
 (async () => {
   await new Promise(r => setTimeout(r, 250));
+
+  // Explorer tabs use the real navigation adapter and preserve independent paths.
+  const explorerTabs = sandbox.LanternExplorerTabs;
+  if (!explorerTabs || explorerTabs.snapshot().tabs.length !== 1) {
+    throw new Error('Explorer tabs did not initialize');
+  }
+  await sandbox.navigateToFolder('Docs');
+  const docsTabId = explorerTabs.activeTab().id;
+  const vacationTab = await explorerTabs.openPath('Photos/2026/Vacation', { activate: true });
+  if (!vacationTab || sandbox.currentPath() !== 'Photos/2026/Vacation') {
+    throw new Error('Explorer new-tab navigation failed');
+  }
+  await explorerTabs.switchTab(docsTabId);
+  if (sandbox.currentPath() !== 'Docs') throw new Error('Explorer tab path restore failed');
+  await explorerTabs.switchTab(vacationTab.id);
+  if (sandbox.currentPath() !== 'Photos/2026/Vacation') throw new Error('Explorer tab switch failed');
+  if (!(await explorerTabs.closeTab(vacationTab.id)) || sandbox.currentPath() !== 'Docs') {
+    throw new Error('Explorer tab close fallback failed');
+  }
+  await sandbox.navigateToFolder('');
+
   // 1. Telemetry pill updated with real RAM & CPU (no undefined)
   await sandbox.refreshSysTelemetry();
   const tele = byId.sysTelemetryPill.textContent;
   if (!tele.includes('RAM') || tele.includes('undefined')) throw new Error('Bad telemetry pill: ' + tele);
 
-  // 2. Folder Tree synced root and expands Photos -> 2026
+  // 2. Folder Tree synced root and expands Photos -> 2026. Tab restores may
+  // already have expanded this branch, so only toggle when the child is absent.
   await sandbox.LanternTree.syncToPath('', true);
-  await sandbox.LanternTree.toggleExpand('Photos');
-  const treeRowsAfterExpand = byId.treeBody.querySelectorAll('.tree-row[role="treeitem"]');
+  let treeRowsAfterExpand = byId.treeBody.querySelectorAll('.tree-row[role="treeitem"]');
+  if (!treeRowsAfterExpand.some(r => r.dataset?.treeRel === 'Photos/2026')) {
+    await sandbox.LanternTree.toggleExpand('Photos');
+    treeRowsAfterExpand = byId.treeBody.querySelectorAll('.tree-row[role="treeitem"]');
+  }
   const treeHas2026 = treeRowsAfterExpand.some(r => r.dataset?.treeRel === 'Photos/2026');
   if (!treeHas2026) throw new Error('Tree did not lazy-load Photos/2026');
 

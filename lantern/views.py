@@ -53,6 +53,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     gallery_upload_js = asset_url("gallery_upload.js")
     gallery_media_js = asset_url("gallery_media.js")
     gallery_operations_js = asset_url("gallery_operations.js")
+    gallery_tabs_js = asset_url("gallery_tabs.js")
     gallery_app_js = asset_url("gallery_app.js")
     xterm_js = asset_url("vendor/xterm.js")
     fit_js = asset_url("vendor/addon-fit.js")
@@ -110,6 +111,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <script src="{gallery_upload_js}"></script>
 <script src="{gallery_media_js}"></script>
 <script src="{gallery_operations_js}"></script>
+<script src="{gallery_tabs_js}"></script>
 <script src="{gallery_app_js}"></script>
 <script src="{xterm_js}"></script>
 <script src="{fit_js}"></script>
