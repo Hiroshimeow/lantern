@@ -2,6 +2,7 @@
 
 from .event_decoder import DecodedPiLine, PiEventDecoder
 from .pending_requests import PendingRequest, PendingRequestRegistry
+from .process_supervisor import PiProcessSupervisor
 from .transport import PiTransport
 
 __all__ = [
@@ -9,5 +10,6 @@ __all__ = [
     "PendingRequest",
     "PendingRequestRegistry",
     "PiEventDecoder",
+    "PiProcessSupervisor",
     "PiTransport",
 ]

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
-from .agent.runtime import PendingRequestRegistry, PiEventDecoder, PiTransport
+from .agent.runtime import PendingRequestRegistry, PiEventDecoder, PiProcessSupervisor, PiTransport
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
@@ -326,6 +326,7 @@ class LanternBotManager:
         )
         self.selection_initialized: set[str] = set()
         self.lock = threading.RLock()
+        self.process_supervisor = PiProcessSupervisor()
         self.transport = PiTransport()
         self.turn_lock = threading.RLock()
         self.turn_rel: Optional[str] = None
@@ -2520,7 +2521,7 @@ class LanternBotManager:
         with self.lock:
             if self.closed:
                 raise RuntimeError("Lanbot manager is closed")
-            if self.proc is not None and self.proc.poll() is None:
+            if self.process_supervisor.is_running(self.proc):
                 return
             self._probe_cli_flags_if_needed()
             self.session_dir.mkdir(parents=True, exist_ok=True)
@@ -2536,14 +2537,9 @@ class LanternBotManager:
                                 pass
             except Exception:
                 pass
-            # On Windows, use STARTUPINFO(SW_HIDE) instead of CREATE_NO_WINDOW so child
-            # processes keep a valid hidden console station; this prevents MSYS2/Git Bash
-            # fork() from failing with exit code 0xC0000142 (STATUS_DLL_INIT_FAILED).
-            startupinfo = None
-            if os.name == "nt" and hasattr(subprocess, "STARTUPINFO"):
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
-                startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            # STARTUPINFO(SW_HIDE), rather than CREATE_NO_WINDOW, preserves the
+            # hidden console station required by MSYS2/Git Bash child processes.
+            startupinfo = self.process_supervisor.hidden_startupinfo()
             from .terminal import _strip_python_venv_env
             child_env = _strip_python_venv_env(dict(os.environ))
             child_env["PYTHONIOENCODING"] = "utf-8"
@@ -2555,25 +2551,13 @@ class LanternBotManager:
             max_attempts = 4
             for attempt in range(max_attempts):
                 cmd = self._command()
-                proc = subprocess.Popen(
+                proc = self.process_supervisor.spawn(
                     cmd,
                     cwd=str(self.root),
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    startupinfo=startupinfo,
                     env=child_env,
+                    startupinfo=startupinfo,
                 )
-                early_code = None
-                for _ in range(8):
-                    early_code = proc.poll()
-                    if early_code is not None:
-                        break
-                    time.sleep(0.04)
+                early_code = self.process_supervisor.wait_for_early_exit(proc)
                 if early_code is not None and early_code != 0:
                     err_lines = []
                     try:
@@ -5104,37 +5088,11 @@ class LanternBotManager:
             proc = self.proc
             self.proc = None
         self.pending_requests.fail_all(RuntimeError("LanternBot process restarted"))
-        if proc:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            if os.name == "nt" and proc.pid:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        capture_output=True,
-                        timeout=2.5,
-                    )
-                except Exception:
-                    pass
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    pass
-            for stream in (proc.stdout, proc.stderr):
-                try:
-                    if stream:
-                        stream.close()
-                except Exception:
-                    pass
+        self.process_supervisor.stop(
+            proc,
+            graceful_timeout=1.5,
+            kill_timeout=0.5,
+        )
         self.ensure_started()
 
     def close(self) -> None:
@@ -5153,45 +5111,11 @@ class LanternBotManager:
                 pass
         if not proc:
             return
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
-            pass
-        if os.name == "nt" and proc.pid:
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    timeout=2.5,
-                )
-            except Exception:
-                pass
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=2)
-        except Exception:
-            try:
-                proc.kill()
-                proc.wait(timeout=1)
-            except Exception:
-                pass
-        if os.name == "nt" and proc.pid:
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    timeout=2.5,
-                )
-            except Exception:
-                pass
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                if stream:
-                    stream.close()
-            except Exception:
-                pass
+        self.process_supervisor.stop(
+            proc,
+            graceful_timeout=2.0,
+            kill_timeout=1.0,
+        )
         current = threading.current_thread()
         for thread in (self.reader, self.stderr_reader):
             if thread and thread is not current and thread.is_alive():
