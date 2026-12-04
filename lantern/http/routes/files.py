@@ -1237,10 +1237,22 @@ class FilesRoutes:
         <option value="ext-asc">Extension A→Z</option>
       </select>
       <button id="previewPaneBtn" class="btn small desktop-only" onclick="togglePreviewPane()" title="Toggle side preview pane" aria-pressed="false">👁 <span class="label" data-i18n="preview">Preview</span></button>
+      <button id="splitPaneBtn" class="btn small" type="button" title="Open split panes" aria-label="Open split panes" aria-controls="splitPaneB" aria-expanded="false" aria-pressed="false">&#9707; <span class="label">Split</span></button>
       <button class="btn small icon-only desktop-only" onclick="refreshFolder()" title="Refresh folder (F5)" aria-label="↻ Refresh">↻</button>
       <span id="selCount" class="sub desktop-only"></span>
       <div class="grow"></div>
       <button id="pasteBtn" class="btn small primary hidden" onclick="pasteClipboard()" title="Paste here (Ctrl+V)">📋 <span data-i18n="paste">Paste</span></button>
+    </div>
+    <div id="splitPaneControls" class="split-pane-controls hidden" role="toolbar" aria-label="Split pane controls">
+      <div class="split-pane-switcher" role="group" aria-label="Active pane">
+        <button id="splitPaneAButton" class="btn small active" type="button" aria-pressed="true">Pane A</button>
+        <button id="splitPaneBButton" class="btn small" type="button" aria-pressed="false">Pane B</button>
+      </div>
+      <span class="split-pane-controls-spacer"></span>
+      <button id="splitPaneCopyBtn" class="btn small" type="button" title="Copy selected items to the other pane">Copy to other</button>
+      <button id="splitPaneMoveBtn" class="btn small" type="button" title="Move selected items to the other pane">Move to other</button>
+      <button id="splitPaneSwapBtn" class="btn small" type="button" title="Swap pane locations">Swap</button>
+      <button id="splitPaneCloseBtn" class="btn small ghost" type="button" title="Close split panes" aria-label="Close split panes">Close</button>
     </div>
     <div id="selectionBar" class="selection-bar hidden" role="toolbar" aria-label="Selection actions">
       <span id="mobileSelCount" class="mobile-sel-count mobile-only"></span>
@@ -1309,7 +1321,40 @@ class FilesRoutes:
     </aside>
     <div id="treeResizer" class="tree-resizer" title="Drag to resize folder tree" role="separator" aria-orientation="vertical" aria-label="Resize folder tree"></div>
     <div id="browserArea" class="browser-area">
-      <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="File list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
+      <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="Pane A file list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
+      <section id="splitPaneB" class="split-pane split-pane-secondary hidden" aria-label="Pane B">
+        <div class="split-pane-head">
+          <div class="split-pane-nav" role="group" aria-label="Pane B folder history">
+            <button id="splitPaneBackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Pane B back">&#8592;</button>
+            <button id="splitPaneForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Pane B forward">&#8594;</button>
+            <button id="splitPaneUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Pane B parent folder">&#8593;</button>
+          </div>
+          <input id="splitPaneAddress" class="split-pane-address" type="text" spellcheck="false" autocomplete="off" aria-label="Pane B path" placeholder="Folder path">
+          <input id="splitPaneSearch" class="split-pane-search" type="search" aria-label="Search Pane B" placeholder="Search Pane B">
+          <select id="splitPaneSort" class="select compact" aria-label="Sort Pane B">
+            <option value="name-asc">Name A&#8594;Z</option>
+            <option value="name-desc">Name Z&#8594;A</option>
+            <option value="mtime-desc">Newest</option>
+            <option value="mtime-asc">Oldest</option>
+            <option value="size-desc">Largest</option>
+            <option value="size-asc">Smallest</option>
+            <option value="type-asc">Type A&#8594;Z</option>
+            <option value="ext-asc">Extension A&#8594;Z</option>
+          </select>
+          <select id="splitPaneView" class="select compact" aria-label="Pane B view">
+            <option value="grid">Grid</option>
+            <option value="large">Large</option>
+            <option value="list">List</option>
+            <option value="details">Details</option>
+          </select>
+          <button id="splitPaneOpenOtherBtn" class="btn small" type="button" title="Open selected folder in Pane A">Open in A</button>
+        </div>
+        <section id="splitPaneGrid" class="dropzone grid split-pane-grid" role="listbox" aria-multiselectable="true" aria-label="Pane B file list" tabindex="0"></section>
+        <div class="split-pane-footer">
+          <span id="splitPaneStatus" aria-live="polite">0 items</span>
+          <button id="splitPaneLoadMoreBtn" class="btn small hidden" type="button">Load more</button>
+        </div>
+      </section>
       <aside id="sidePreview" class="side-preview" aria-label="File preview">
         <div class="side-title">
           <button id="sideCloseBtn" class="btn small ghost" onclick="closeSidePreview()" title="Close preview (Esc)" aria-label="Close preview">← <span data-i18n="close">Close</span></button>
@@ -1434,6 +1479,7 @@ class FilesRoutes:
   <button role="menuitem" tabindex="-1" data-act="clearSel" onclick="contextAction('clearSel')">⬜ <span data-i18n="clearSel">Clear selection</span></button>
   <button role="menuitem" tabindex="-1" data-act="open" onclick="contextAction('open')">↗ <span data-i18n="open">Open</span></button>
   <button role="menuitem" tabindex="-1" data-act="openTab" onclick="contextAction(\'openTab\')">&#128441; Open in Explorer tab</button>
+  <button role="menuitem" tabindex="-1" data-act="openOtherPane" onclick="contextAction(\'openOtherPane\')">&#9707; Open in other pane</button>
   <button role="menuitem" tabindex="-1" data-act="preview" onclick="contextAction('preview')">👁 <span data-i18n="preview">Quick Preview</span></button>
   <button role="menuitem" tabindex="-1" data-act="edit" onclick="contextAction('edit')">📝 Edit</button>
   <button role="menuitem" tabindex="-1" data-act="rename" onclick="contextAction('rename')">✏️ <span data-i18n="rename">Rename</span> (F2)</button>

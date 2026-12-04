@@ -754,6 +754,7 @@
     $('#shareBtn')?.classList.toggle('hidden', n !== 1);
     $('#previewBtn')?.classList.toggle('hidden', !canPreview);
     updateStatusBar();
+    window.LanternSplitPanes?.syncPrimarySelection?.();
   }
 
   function toggleSelect(rel, ev) {
@@ -1667,6 +1668,7 @@
     show('clearSel', Boolean(opts.includeSelectionControls) && n > 0);
     show('open', n === 1);
     show('openTab', n === 1 && isDirectory);
+    show('openOtherPane', n === 1 && isDirectory);
     show('preview', isFile && cardCanQuickLook(one));
     show('edit', isFile && one.dataset.kind === 'text');
     show('rename', n === 1);
@@ -1698,9 +1700,10 @@
     ctxTriggerEl = ev.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
     const m = $('#ctxMenu');
     if (!m) return;
-    ['selectAll', 'clearSel', 'preview', 'edit', 'rename', 'download', 'copy', 'cut', 'move', 'duplicate', 'batch', 'archive', 'extract', 'share', 'delete'].forEach(a => m.querySelector(`[data-act="${a}"]`)?.classList.add('hidden'));
+    ['selectAll', 'clearSel', 'openOtherPane', 'preview', 'edit', 'rename', 'download', 'copy', 'cut', 'move', 'duplicate', 'batch', 'archive', 'extract', 'share', 'delete'].forEach(a => m.querySelector(`[data-act="${a}"]`)?.classList.add('hidden'));
     m.querySelector('[data-act="open"]')?.classList.remove('hidden');
     m.querySelector('[data-act="openTab"]')?.classList.remove('hidden');
+    m.querySelector('[data-act="openOtherPane"]')?.classList.remove('hidden');
     m.querySelector('[data-act="paste"]')?.classList.toggle('hidden', !(state.clipboard && state.clipboard.paths.length));
     m.querySelector('[data-act="properties"]')?.classList.remove('hidden');
     m.classList.remove('hidden');
@@ -1743,6 +1746,7 @@
     if (treeTarget !== null) {
       if (act === 'open') void navigateToFolder(treeTarget);
       else if (act === 'openTab') void openExplorerTab(treeTarget);
+      else if (act === 'openOtherPane') void window.LanternSplitPanes?.openInOtherPane?.(treeTarget);
       else if (act === 'paste') void pasteClipboard(treeTarget);
       else if (act === 'properties') void openPropertiesModal(treeTarget);
       return;
@@ -1751,6 +1755,7 @@
     const card = rel ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`) : null;
     if (act === 'open' && card) openItem(card);
     else if (act === 'openTab' && rel && card?.dataset.isdir === '1') void openExplorerTab(rel);
+    else if (act === 'openOtherPane' && rel && card?.dataset.isdir === '1') void window.LanternSplitPanes?.openInOtherPane?.(rel);
     else if (act === 'preview' && card) void openQuickLook(card);
     else if (act === 'edit' && rel) location.href = fileUrl(rel) + '?edit=1';
     else if (act === 'rename') void renameOne();
@@ -2407,6 +2412,11 @@
       }
       if (!restoredTabs) {
         if (hydrateCache()) void softRefresh(); else void loadMore(true);
+      }
+      try {
+        await window.LanternSplitPanes?.initialize?.();
+      } catch (error) {
+        toast(`${t('error')}: ${error?.message || error}`);
       }
       void refreshSysTelemetry();
       setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 15000);

@@ -562,6 +562,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         (self.root / "DragTarget").mkdir()
         (self.root / "drag_copy.txt").write_text("copy by drag", encoding="utf-8")
         (self.root / "drag_move.txt").write_text("move by drag", encoding="utf-8")
+        (self.root / "split_drag.txt").write_text("copy across panes", encoding="utf-8")
         (self.root / "delete_me.txt").write_text("to be deleted", encoding="utf-8")
         _make_png(self.root / "Photos" / "2026" / "Vacation" / "sunset.png", (320, 240), (240, 120, 60))
 
@@ -1107,6 +1108,167 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
 
         # 8. Zero uncaught runtime exceptions across entire E2E flow!
         self.assertEqual(self.cdp.exceptions, [], f"Uncaught JS exceptions: {self.cdp.exceptions}")
+
+    def test_split_panes_copy_swap_and_mobile_switch_in_real_chromium(self):
+        self.cdp.call("Page.navigate", {"url": self.base + "/"})
+        self._wait_for("!!window.LanternSplitPanes && document.querySelectorAll('#grid .card[data-rel]').length >= 3")
+        self.cdp.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+        )
+
+        opened = self.cdp.eval_js("""
+          (async () => {
+            document.getElementById('splitPaneBtn').click();
+            const deadline = Date.now() + 5000;
+            while (Date.now() < deadline) {
+              const snapshot = window.LanternSplitPanes.snapshot();
+              if (snapshot?.open && document.querySelectorAll('#splitPaneGrid .split-item[data-rel]').length >= 3) {
+                const a = document.getElementById('grid').getBoundingClientRect();
+                const b = document.getElementById('splitPaneB').getBoundingClientRect();
+                return {
+                  open: snapshot.open,
+                  active: snapshot.activePane,
+                  aWidth: a.width,
+                  bWidth: b.width,
+                  aDisplay: getComputedStyle(document.getElementById('grid')).display,
+                  bDisplay: getComputedStyle(document.getElementById('splitPaneB')).display,
+                };
+              }
+              await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            throw new Error('split panes did not open');
+          })()
+        """)
+        self.assertTrue(opened["open"])
+        self.assertGreater(opened["aWidth"], 250)
+        self.assertGreater(opened["bWidth"], 250)
+        self.assertNotEqual(opened["aDisplay"], "none")
+        self.assertNotEqual(opened["bDisplay"], "none")
+
+        self.assertTrue(
+            self.cdp.eval_js("window.LanternSplitPanes.openInOtherPane('DragTarget')")
+        )
+        self._wait_for(
+            "window.LanternSplitPanes.snapshot().secondary.path === 'DragTarget'"
+        )
+        self.assertEqual(self.cdp.eval_js("window.currentPath()"), "")
+
+        transfer_ready = self.cdp.eval_js("""
+          (() => {
+            window.LanternSplitPanes.setActivePane('A');
+            window.clearSel();
+            window.toggleSelect('drag_copy.txt');
+            return {
+              active: window.LanternSplitPanes.snapshot().activePane,
+              selected: window.selectedArray(),
+              disabled: document.getElementById('splitPaneCopyBtn').disabled,
+            };
+          })()
+        """)
+        self.assertEqual(transfer_ready["active"], "A")
+        self.assertEqual(transfer_ready["selected"], ["drag_copy.txt"])
+        self.assertFalse(transfer_ready["disabled"])
+        self.cdp.eval_js("document.getElementById('splitPaneCopyBtn').click()")
+        operation = self._wait_browser_operation("copy", "drag_copy.txt")
+        self.assertEqual(operation["state"], "completed")
+        self.assertEqual(
+            (self.root / "DragTarget" / "drag_copy.txt").read_text(encoding="utf-8"),
+            "copy by drag",
+        )
+        self._wait_for(
+            "!!document.querySelector('#splitPaneGrid .split-item[data-rel=\"DragTarget/drag_copy.txt\"]')"
+        )
+
+        split_drag = self.cdp.eval_js("""
+          (() => {
+            const source = document.querySelector('.card[data-rel="split_drag.txt"]');
+            const target = document.getElementById('splitPaneGrid');
+            const dataTransfer = new DataTransfer();
+            source.dispatchEvent(new DragEvent('dragstart', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            const raw = dataTransfer.getData(window.LanternDragDrop.MIME);
+            target.dispatchEvent(new DragEvent('dragover', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            source.dispatchEvent(new DragEvent('dragend', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            return JSON.parse(raw);
+          })()
+        """)
+        self.assertEqual(split_drag["paths"][0]["path"], "split_drag.txt")
+        split_drag_operation = self._wait_browser_operation("copy", "split_drag.txt")
+        self.assertEqual(split_drag_operation["state"], "completed")
+        self.assertEqual(
+            (self.root / "DragTarget" / "split_drag.txt").read_text(encoding="utf-8"),
+            "copy across panes",
+        )
+        self.assertTrue((self.root / "split_drag.txt").is_file())
+        self._wait_for(
+            "!!document.querySelector('#splitPaneGrid .split-item[data-rel=\"DragTarget/split_drag.txt\"]')"
+        )
+
+        self.assertTrue(
+            self.cdp.eval_js("window.LanternSplitPanes.openInOtherPane('Docs')")
+        )
+        self._wait_for(
+            "window.LanternSplitPanes.snapshot().secondary.path === 'Docs'"
+        )
+        self.assertTrue(self.cdp.eval_js("window.LanternSplitPanes.swap()"))
+        self._wait_for("window.currentPath() === 'Docs'")
+        swapped = self.cdp.eval_js("window.LanternSplitPanes.snapshot()")
+        self.assertEqual(swapped["secondary"]["path"], "")
+        self.assertEqual(swapped["activePane"], "B")
+
+        self.cdp.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True},
+        )
+        mobile_b = self.cdp.eval_js("""
+          (() => {
+            window.LanternSplitPanes.setActivePane('B');
+            const pane = document.getElementById('splitPaneB');
+            const controls = Array.from(document.querySelectorAll('#splitPaneControls button'))
+              .map(button => button.getBoundingClientRect());
+            const rect = pane.getBoundingClientRect();
+            return {
+              innerWidth,
+              aDisplay: getComputedStyle(document.getElementById('grid')).display,
+              bDisplay: getComputedStyle(pane).display,
+              bWidth: rect.width,
+              minControlWidth: Math.min(...controls.map(item => item.width)),
+              minControlHeight: Math.min(...controls.map(item => item.height)),
+              noOverflow: document.documentElement.scrollWidth <= innerWidth + 1,
+            };
+          })()
+        """)
+        self.assertEqual(mobile_b["aDisplay"], "none")
+        self.assertNotEqual(mobile_b["bDisplay"], "none")
+        self.assertGreaterEqual(mobile_b["bWidth"], mobile_b["innerWidth"] * 0.9)
+        self.assertGreaterEqual(mobile_b["minControlWidth"], 44)
+        self.assertGreaterEqual(mobile_b["minControlHeight"], 44)
+        self.assertTrue(mobile_b["noOverflow"])
+
+        mobile_a = self.cdp.eval_js("""
+          (() => {
+            window.LanternSplitPanes.setActivePane('A');
+            return {
+              aDisplay: getComputedStyle(document.getElementById('grid')).display,
+              bDisplay: getComputedStyle(document.getElementById('splitPaneB')).display,
+            };
+          })()
+        """)
+        self.assertNotEqual(mobile_a["aDisplay"], "none")
+        self.assertEqual(mobile_a["bDisplay"], "none")
+        self.cdp.eval_js("window.LanternSplitPanes.close()")
+        self.assertFalse(self.cdp.eval_js("window.LanternSplitPanes.snapshot().open"))
+        self.assertEqual(self.cdp.exceptions, [], f"Uncaught JS exceptions: {self.cdp.exceptions}")
+
 
 
 
