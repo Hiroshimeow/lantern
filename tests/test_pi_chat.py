@@ -7,7 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from lantern.agent.session import SessionRepository
+from lantern.agent.session import SessionRepository, TranscriptPipeline
 from lantern.pi_chat import LanternBotManager
 from lantern.bot_config import LanternBotConfig
 from lantern.working_copy import WorkingCopyStore
@@ -47,8 +47,9 @@ class LanternBotManagerTests(unittest.TestCase):
         self.manager.close()
         self.tmp.cleanup()
 
-    def test_session_repository_injection_and_child_inheritance(self):
+    def test_session_components_injection_and_child_inheritance(self):
         repository = SessionRepository(cache_limit=3)
+        transcript = TranscriptPipeline()
         fake = Path(__file__).with_name("fake_pi_rpc.py")
         root_manager = LanternBotManager(
             self.root,
@@ -59,6 +60,7 @@ class LanternBotManagerTests(unittest.TestCase):
             request_timeout=3,
             usage_path=Path(self.tmp.name) / "injected-usage.json",
             session_repository=repository,
+            transcript_pipeline=transcript,
         )
         child_manager = LanternBotManager(
             self.root,
@@ -71,10 +73,13 @@ class LanternBotManagerTests(unittest.TestCase):
             client_session_id="child",
             parent_bot=root_manager,
             session_repository=SessionRepository(cache_limit=1),
+            transcript_pipeline=TranscriptPipeline(),
         )
         try:
             self.assertIs(root_manager.session_repository, repository)
             self.assertIs(child_manager.session_repository, repository)
+            self.assertIs(root_manager.transcript_pipeline, transcript)
+            self.assertIs(child_manager.transcript_pipeline, transcript)
         finally:
             child_manager.close()
             root_manager.close()
