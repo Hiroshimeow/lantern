@@ -55,7 +55,7 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 | Area | Status | Implementation / API | Test evidence | OS/browser evidence | Performance / limitations |
 |---|---|---|---|---|---|
 | Phase A clean baseline | DONE | Isolated branch/worktree from latest fetched `origin/main`; candidate on 9995 | Full + Pi + mandatory browser baselines recorded | Windows host, Chromium and real Edge | Full baseline has 2 classified pre-existing failures; Linux/macOS remain later matrix gates |
-| Pi runtime split | IN_PROGRESS | Extracted thread-safe `PendingRequestRegistry`, `PiEventDecoder`, `PiTransport`, and `PiProcessSupervisor`; `LanternBotManager` delegates request lifecycle, JSONL framing/decoding, response correlation, serialized stdin writes, startup probing, process creation, early-exit detection, restart and shutdown | Supervisor focused 52/52 pass; Pi subsystem 125 run, 117 pass, 8 documented opt-in skips | Windows host; injected Windows/Linux/macOS process semantics plus fake-Pi and websocket/session contracts | `PiRuntime` remains; actual Linux/macOS runners are still required |
+| Pi runtime split | IN_PROGRESS | Extracted `PendingRequestRegistry`, `PiEventDecoder`, `PiTransport`, `PiProcessSupervisor`, and composed `PiRuntime`; `LanternBotManager` now delegates process lifecycle, JSONL framing/decoding, response correlation, timeout ownership, serialized writes, restart and shutdown while retaining product retry/session policy | Focused runtime/manager/websocket suite 61/61 pass; Pi subsystem 130 run, 122 pass, 8 documented opt-in skips | Windows host; injected Windows/Linux/macOS lifecycle semantics, Unicode JSONL, concurrent writes, fake-Pi and websocket/session contracts | Native Linux/macOS runners and opt-in native Pi reconnect/TUI proofs remain; session/context/tool responsibilities are tracked separately |
 | Pi sessions/transcripts | NOT_STARTED | Repository/service/reconciler seams planned | None | None | None |
 | Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
 | Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
@@ -133,3 +133,11 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - `LanternBotManager` now delegates startup, running-state checks, restart and shutdown mechanics while retaining retry/session-repair policy.
 - Focused runtime/manager/websocket run: 52/52 pass. Broader Pi subsystem: 125 run, 117 pass, 8 documented opt-in skips, 0 failures/errors.
 - Raw logs: `pi_process_supervisor_red.log`, `pi_process_supervisor_unit.log`, `pi_process_supervisor_focused.log`, and `pi_process_supervisor_pi.log`.
+### 2026-12-04 — Pi runtime composition vertical slice
+
+- Reproduced the missing composition seam first: the focused test failed because `lantern.agent.runtime.runtime` did not exist.
+- Added `PiRuntime` to compose process supervision, transport, event decoding and pending-request ownership without absorbing retry, session repair, model, turn or UI policy.
+- Migrated `LanternBotManager` process lifecycle, reader response claiming, stream delta extraction, control sends, RPC waits, runtime-exit failure propagation, restart and shutdown through the runtime boundary.
+- Added regression coverage for registration-before-send, exact timeout cleanup, send failure cleanup, fail-all wakeup, explicit IDs, malformed protocol lines, best-effort controls, lifecycle delegation and preservation of an injected empty registry.
+- Focused runtime/manager/websocket suite: 61/61 pass. Pi subsystem: 130 run, 122 pass, 8 documented opt-in skips, 0 failures/errors.
+- Raw logs: `pi_runtime_red.log`, `pi_runtime_focused.log`, `pi_runtime_pi.log`, and `pi_runtime_pi_full.log`.

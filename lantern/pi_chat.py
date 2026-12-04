@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
-from .agent.runtime import PendingRequestRegistry, PiEventDecoder, PiProcessSupervisor, PiTransport
+from .agent.runtime import PiRuntime
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
@@ -326,8 +326,7 @@ class LanternBotManager:
         )
         self.selection_initialized: set[str] = set()
         self.lock = threading.RLock()
-        self.process_supervisor = PiProcessSupervisor()
-        self.transport = PiTransport()
+        self.runtime = PiRuntime()
         self.turn_lock = threading.RLock()
         self.turn_rel: Optional[str] = None
         self.turn_last_hash: Optional[str] = None
@@ -336,8 +335,6 @@ class LanternBotManager:
         self.proc: Optional[subprocess.Popen[str]] = None
         self.reader: Optional[threading.Thread] = None
         self.stderr_reader: Optional[threading.Thread] = None
-        self.pending_requests = PendingRequestRegistry()
-        self.event_decoder = PiEventDecoder()
         self.stderr_tail: deque[str] = deque(maxlen=120)
         self.last_state: dict[str, Any] = {}
         self.streaming = False
@@ -2521,7 +2518,7 @@ class LanternBotManager:
         with self.lock:
             if self.closed:
                 raise RuntimeError("Lanbot manager is closed")
-            if self.process_supervisor.is_running(self.proc):
+            if self.runtime.is_running(self.proc):
                 return
             self._probe_cli_flags_if_needed()
             self.session_dir.mkdir(parents=True, exist_ok=True)
@@ -2539,7 +2536,7 @@ class LanternBotManager:
                 pass
             # STARTUPINFO(SW_HIDE), rather than CREATE_NO_WINDOW, preserves the
             # hidden console station required by MSYS2/Git Bash child processes.
-            startupinfo = self.process_supervisor.hidden_startupinfo()
+            startupinfo = self.runtime.hidden_startupinfo()
             from .terminal import _strip_python_venv_env
             child_env = _strip_python_venv_env(dict(os.environ))
             child_env["PYTHONIOENCODING"] = "utf-8"
@@ -2551,13 +2548,13 @@ class LanternBotManager:
             max_attempts = 4
             for attempt in range(max_attempts):
                 cmd = self._command()
-                proc = self.process_supervisor.spawn(
+                proc = self.runtime.spawn(
                     cmd,
                     cwd=str(self.root),
                     env=child_env,
                     startupinfo=startupinfo,
                 )
-                early_code = self.process_supervisor.wait_for_early_exit(proc)
+                early_code = self.runtime.wait_for_early_exit(proc)
                 if early_code is not None and early_code != 0:
                     err_lines = []
                     try:
@@ -2606,10 +2603,9 @@ class LanternBotManager:
         except Exception:
             pass
 
-    @staticmethod
-    def _extract_stream_deltas(event: dict[str, Any]) -> tuple[str, str]:
-        """Compatibility wrapper; Pi event-shape logic belongs to PiEventDecoder."""
-        return PiEventDecoder.extract_stream_deltas(event)
+    def _extract_stream_deltas(self, event: dict[str, Any]) -> tuple[str, str]:
+        """Compatibility wrapper; Pi event-shape logic belongs to PiRuntime."""
+        return self.runtime.extract_stream_deltas(event)
 
     def _build_turn_assistant_message(self, raw_msg: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         base = dict(raw_msg) if isinstance(raw_msg, dict) else {}
@@ -2711,15 +2707,14 @@ class LanternBotManager:
             return
         try:
             for raw in proc.stdout:
-                decoded = self.event_decoder.decode_line(raw)
+                decoded = self.runtime.decode_line(raw)
                 if decoded.warning_line:
                     self.emit({"type": "chat_protocol_warning", "line": decoded.warning_line})
                     continue
                 event = decoded.event
                 if event is None:
                     continue
-                req_id = self.event_decoder.response_id(event)
-                if req_id and self.pending_requests.resolve(req_id, event):
+                if self.runtime.claim_response(event):
                     continue
                 typ = str(event.get("type") or "")
                 if typ == "agent_start":
@@ -2786,7 +2781,7 @@ class LanternBotManager:
                         if not self._active_turn_session_id:
                             self._active_turn_session_id = self.current_session_id()
                             self._active_turn_session_file = self._resolve_session_jsonl_path(session_id=self._active_turn_session_id)
-                    txt_d, think_d = self.event_decoder.extract_stream_deltas(event)
+                    txt_d, think_d = self.runtime.extract_stream_deltas(event)
                     if txt_d:
                         self._subturn_stream_text.append(txt_d)
                     if think_d:
@@ -3011,7 +3006,7 @@ class LanternBotManager:
                     self.proc = None
             if not is_current_proc:
                 return
-            self.pending_requests.fail_all(error)
+            self.runtime.fail_all(error)
             self.streaming = False
             if newly_unsupported or is_bad_session:
                 threading.Thread(target=self.ensure_started, daemon=True).start()
@@ -3023,7 +3018,7 @@ class LanternBotManager:
         self.ensure_started()
         with self.lock:
             proc = self.proc
-        return self.transport.try_send(proc, payload)
+        return self.runtime.try_send(proc, payload)
 
     def respond_extension_ui(self, request_id: str, value: Any) -> dict[str, Any]:
         ok = self.send_fire_and_forget({
@@ -3041,34 +3036,18 @@ class LanternBotManager:
 
         self.ensure_started()
         payload = {k: v for k, v in command.items() if k != "_retried_flags"}
-        req_id = str(payload.get("id") or uuid4().hex)
-        payload["id"] = req_id
-        pending = self.pending_requests.register(req_id)
+        wait = self.request_timeout if timeout is None else max(0.1, float(timeout))
         with self.lock:
             proc = self.proc
         try:
-            self.transport.send(proc, payload)
-        except Exception:
-            self.pending_requests.discard(req_id)
-            raise
-        wait = self.request_timeout if timeout is None else max(0.1, float(timeout))
-        if not pending.event.wait(wait):
-            if self.pending_requests.expire(req_id, pending):
-                raise TimeoutError(f"LanternBot runtime request timed out: {payload.get('type')}")
-            # A response or shutdown claimed completion at the deadline. Registry
-            # completion is signaled while holding its lock, so this is non-blocking.
-            pending.event.wait()
-        if pending.error:
-            if getattr(pending.error, "_retry_without_flags", False) and not command.get("_retried_flags"):
+            return self.runtime.request(proc, payload, timeout=wait)
+        except Exception as error:
+            if getattr(error, "_retry_without_flags", False) and not command.get("_retried_flags"):
                 self.stderr_tail.clear()
                 retry_cmd = dict(command)
                 retry_cmd["_retried_flags"] = True
                 return self.request(retry_cmd, timeout=timeout)
-            raise pending.error
-        response = pending.response or {}
-        if response.get("success") is False:
-            raise RuntimeError(str(response.get("error") or f"LanternBot runtime failed: {payload.get('type')}"))
-        return response
+            raise
 
     def _record_event_usage(self, event: dict[str, Any]) -> None:
         message = event.get("message") if isinstance(event.get("message"), dict) else {}
@@ -5087,8 +5066,8 @@ class LanternBotManager:
         with self.lock:
             proc = self.proc
             self.proc = None
-        self.pending_requests.fail_all(RuntimeError("LanternBot process restarted"))
-        self.process_supervisor.stop(
+        self.runtime.fail_all(RuntimeError("LanternBot process restarted"))
+        self.runtime.stop(
             proc,
             graceful_timeout=1.5,
             kill_timeout=0.5,
@@ -5103,7 +5082,7 @@ class LanternBotManager:
             self._child_bots.clear()
             proc = self.proc
             self.proc = None
-        self.pending_requests.fail_all(RuntimeError("LanternBot manager closed"))
+        self.runtime.fail_all(RuntimeError("LanternBot manager closed"))
         for child in children:
             try:
                 child.close()
@@ -5111,7 +5090,7 @@ class LanternBotManager:
                 pass
         if not proc:
             return
-        self.process_supervisor.stop(
+        self.runtime.stop(
             proc,
             graceful_timeout=2.0,
             kill_timeout=1.0,
