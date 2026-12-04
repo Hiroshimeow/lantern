@@ -1,0 +1,96 @@
+﻿# Lantern Main + Pi Cross-Platform Upgrade Evidence Ledger
+
+Updated: 2026-12-04 (Asia/Tokyo)
+
+## Branch and baseline identity
+
+| Item | Evidence |
+|---|---|
+| Branch | `feat/lantern-main-pi-cross-platform` |
+| Worktree | `E:\git-project\lantern\.wt\lantern-main-pi-cross-platform` |
+| Fetched `origin/main` / branch base | `25f2f23ef6eca2cb723d8d91ff7ac16ed9fd2d4e` |
+| Merge-base invariant | `merge-base(HEAD, origin/main) = 25f2f23ef6eca2cb723d8d91ff7ac16ed9fd2d4e` |
+| Parity reference | `safety/file-manager-arke-parity-pre-rebase` / `865ab1502cb7e93e16eca6db12814efadb3c95d0` |
+| Parity replay check | `865ab15` is not an ancestor of the candidate branch (`git merge-base --is-ancestor` exit 1) |
+| Existing conflicted root | Observed and left untouched; no reset, stash, clean, deletion, or conflict resolution performed |
+| Protected local paths | `.runtime/`, `lantern_plugin/`, old worktrees and reference branches left untouched |
+| Comparison endpoints observed | `9998` and `9999` listeners present before candidate startup; no existing process restarted |
+
+## Toolchain
+
+| Tool | Version / result |
+|---|---|
+| Host | Windows (current execution host) |
+| Python on PATH | `3.14.1` |
+| Project requirement | `>=3.12`; CI pins `3.12.10` |
+| uv | `0.11.8` |
+| Node | `22.22.2` |
+| npm | `11.17.0` |
+| Pi CLI | `1.7.0` |
+
+## Baseline test ledger
+
+| Gate | Command / evidence | Result | Classification |
+|---|---|---|---|
+| Clean worktree | `git status --short --branch` | PASS | Baseline |
+| Unit/full discovery | `uv run --locked --with pillow --with playwright python scripts/run_ci.py` | 508 run: 362 pass, 144 opt-in skip, 2 fail | Baseline failures classified below |
+| Pi/LanternBot focused | `uv run --locked python -m unittest -v tests.test_bot_config tests.test_bot_usage tests.test_chat_ui tests.test_pi_chat tests.test_pi_chat_ws tests.test_pi_reconnect_e2e tests.test_pi_sessions tests.test_pi_tui_e2e tests.test_pi_working_copy_guard tests.test_pi_ws_contract` | PASS: 97 run, 89 pass, 8 opt-in skip | Windows baseline |
+| File Manager | Full discovery with Pillow installed | PASS for File Manager tests; no File Manager failure/error | Windows baseline |
+| Browser mandatory cases | Exact CI browser selection from `.github/workflows/ci.yml` | PASS: 52 run, 52 pass, 0 fail/error/skip in 457.929s | Windows Chromium + real Edge baseline |
+| JavaScript syntax + Python compile | `scripts/run_ci.py` stages 1-2 | PASS | Windows baseline |
+| Full CI runner | Same full discovery command | FAIL: 2 pre-existing failures, 0 errors | Baseline classification |
+| Candidate port 9995 | `uv run --locked main.py --config .test-artifacts/upgrade-2026-12-04/candidate-9995.yaml` | PASS: `/api/info` and empty-root `/api/list` return 200 | Isolated loopback runtime; 9998/9999 remained available |
+
+### Baseline failure classification
+
+1. `tests.test_app_http_contract.AppHttpContractTests.test_refactor_matches_frozen_legacy_server_oracle` — pre-existing fixture drift: the current `static/chatbot.js` SHA-256 is `ca013027...`, while the frozen legacy oracle expects `b38fde99...`. HTTP status/content headers remain equal.
+2. `tests.test_v792_stress_and_upgrades.V792StressAndUpgradesTests.test_lanbot_multi_tab_newchat_no_ghost_sessions_and_2level_fork_tree` — pre-existing performance failure: 25 session switches took `6957.7 ms` against the `<2500 ms` assertion.
+
+Raw logs are written under ignored `.test-artifacts/upgrade-2026-12-04/`; durable conclusions and exact commands are recorded here.
+
+## Feature evidence
+
+Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WITH_REASON`.
+
+| Area | Status | Implementation / API | Test evidence | OS/browser evidence | Performance / limitations |
+|---|---|---|---|---|---|
+| Phase A clean baseline | DONE | Isolated branch/worktree from latest fetched `origin/main`; candidate on 9995 | Full + Pi + mandatory browser baselines recorded | Windows host, Chromium and real Edge | Full baseline has 2 classified pre-existing failures; Linux/macOS remain later matrix gates |
+| Pi runtime split | NOT_STARTED | `PiProcessSupervisor`, `PiTransport`, `PendingRequestRegistry`, `PiEventDecoder`, `PiRuntime` planned | None | None | No giant rewrite |
+| Pi sessions/transcripts | NOT_STARTED | Repository/service/reconciler seams planned | None | None | None |
+| Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
+| Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
+| Large-folder performance | NOT_STARTED | Dataset/latency/memory evidence required | None | None | None |
+| Unicode/special paths | NOT_STARTED | Raw/logical/URL path separation planned | None | None | None |
+| Create/edit/save/rename | NOT_STARTED | CAS and case-only rename coverage required | None | None | None |
+| Copy/move/overwrite safety | NOT_STARTED | Staged overwrite and validation required | None | None | None |
+| Operation queue/progress/recovery | NOT_STARTED | Persistent operation repository/state machine planned | None | None | None |
+| Conflict handling | NOT_STARTED | Explicit resolver/policy planned | None | None | None |
+| Watcher | NOT_STARTED | Canonical events/coalescing/invalidation planned | None | None | None |
+| Network/error boundaries | NOT_STARTED | Disconnect/retry/backoff contracts planned | None | None | None |
+| Quick Look/preview | NOT_STARTED | Preview service and touch alternative required | None | None | None |
+| Selection | NOT_STARTED | Selection model and touch behavior required | None | None | None |
+| Context menu | NOT_STARTED | Keyboard/touch alternatives required | None | None | None |
+| Drag/drop | NOT_STARTED | Internal DnD plus touch fallback required | None | None | None |
+| Tabs | NOT_STARTED | Replaces Workspaces; per-tab state/history required | None | None | Workspaces explicitly out of scope |
+| Split panes | NOT_STARTED | Cross-pane ops and phone pane switcher required | None | None | None |
+| Search/index | NOT_STARTED | Persistent incremental SQLite metadata index planned | None | None | Unicode, cancellation, reconciliation and corruption rebuild required |
+| Favorites | NOT_STARTED | Persistence/versioning planned | None | None | None |
+| Properties | NOT_STARTED | Cross-platform metadata contract planned | None | None | None |
+| Settings | NOT_STARTED | Versioned persistence and mobile UI planned | None | None | None |
+
+## Milestone log
+
+### 2026-12-04 — clean branch/worktree created
+
+- Fetched `origin/main`; recorded full SHA.
+- Created `feat/lantern-main-pi-cross-platform` directly from `origin/main` in the required `.wt` path.
+- Verified clean status, exact merge-base, and that parity commit was not replayed.
+- Inspected but did not alter the conflicted root worktree or protected local/reference state.
+
+### 2026-12-04 — Phase A baseline completed
+
+- Pi-focused baseline: 97 tests, 89 pass, 8 documented opt-in skips.
+- Full repository baseline: 508 tests, 362 pass, 144 documented opt-in skips, 2 pre-existing failures classified above, 0 errors.
+- Mandatory Windows browser baseline: 52/52 pass with Chromium and real Edge, including touch crop behavior and deep-list refresh/navigation.
+- Candidate started independently at `http://127.0.0.1:9995`; `/api/info` and `/api/list` verified while 9998/9999 stayed available.
+- Phase A is closed; implementation begins with a tested File Manager path-policy seam.
