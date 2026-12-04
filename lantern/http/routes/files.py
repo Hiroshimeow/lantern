@@ -1187,6 +1187,7 @@ class FilesRoutes:
       <div class="actions">
         <button id="mobileSearchBtn" class="btn icon-only mobile-only" onclick="toggleMobileSearch()" title="Search files" aria-label="Search" aria-expanded="false" aria-controls="mobileSearchBar">🔍</button>
         <button class="btn primary" onclick="openUploadDialog()" title="Upload files or folders" aria-label="Upload">⬆️ <span class="label" data-i18n="upload">Upload</span></button>
+        <button id="operationsBtn" class="btn operations-center-btn" type="button" title="File operations" aria-label="Operations" aria-haspopup="dialog" aria-expanded="false" aria-controls="operationsPanel"><span aria-hidden="true">&#8644;</span><span class="label">Operations</span><span id="operationsBadge" class="operations-badge hidden" aria-hidden="true">0</span></button>
         <button class="btn desktop-only" onclick="mkdir()" title="Create new folder" aria-label="New folder">➕ <span class="label" data-i18n="newFolder">New</span></button>
         <button id="optionsBtn" class="btn" onclick="toggleOptionsMenu(event)" title="View, sort &amp; settings" aria-label="Options" aria-haspopup="dialog" aria-expanded="false" aria-controls="optionsMenu">⚙ <span class="label" data-i18n="options">Options</span></button>
         <button class="btn terminal-btn desktop-only" onclick="toggleTerminal()" title="Open Terminal &amp; Git" aria-label="Terminal">⌨️ <span class="label">Terminal</span></button>
@@ -1320,6 +1321,21 @@ class FilesRoutes:
   </footer>
   <div id="a11yLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </div>
+<div id="operationsBackdrop" class="operations-backdrop hidden" aria-hidden="true"></div>
+<aside id="operationsPanel" class="operations-panel hidden" role="dialog" aria-modal="false" aria-labelledby="operationsTitle" aria-describedby="operationsStatus">
+  <div class="operations-head">
+    <div>
+      <div id="operationsTitle" class="operations-title">File operations</div>
+      <div id="operationsStatus" class="operations-status" aria-live="polite">0 recent operations</div>
+    </div>
+    <div class="operations-head-actions">
+      <button id="operationsRefreshBtn" class="btn small icon-only ghost" type="button" title="Refresh operations" aria-label="Refresh operations">&#8635;</button>
+      <button id="operationsCloseBtn" class="btn small icon-only" type="button" title="Close operations" aria-label="Close operations">&#10005;</button>
+    </div>
+  </div>
+  <div id="operationsEmpty" class="operations-empty">Copy and move jobs will appear here.</div>
+  <div id="operationsList" class="operations-list" aria-label="Operation history"></div>
+</aside>
 <input id="fileInput" class="hidden" type="file" multiple>
 <input id="folderInput" class="hidden" type="file" webkitdirectory directory multiple>
 <div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" onclick="if(event.target===this)closeModal()">
