@@ -119,6 +119,100 @@ class FilesRoutes:
             self.send_json(404, {"error": "not found"}); return
         self.send_json(200, self.app.files.get_item_properties(target))
 
+    def api_operations(self, query: str) -> None:
+        qs = urllib.parse.parse_qs(query)
+        operation_id = str(qs.get("id", [""])[0] or "").strip()
+        try:
+            if operation_id:
+                self.send_json(
+                    200,
+                    {"operation": self.app.files.get_operation(operation_id).to_dict()},
+                )
+                return
+            try:
+                limit = max(1, min(int(qs.get("limit", ["100"])[0] or 100), 1000))
+            except (TypeError, ValueError):
+                raise BadRequest("invalid operation limit")
+            self.send_json(
+                200,
+                {
+                    "operations": [
+                        record.to_dict()
+                        for record in self.app.files.list_operations(limit=limit)
+                    ]
+                },
+            )
+        except KeyError:
+            self.send_json(404, {"error": "operation not found"})
+
+    @staticmethod
+    def _operation_id(data: dict) -> str:
+        operation_id = str(data.get("id") or "").strip()
+        if not operation_id:
+            raise BadRequest("operation id is required")
+        return operation_id
+
+    def api_operation_copy(self) -> None:
+        data = self.read_json()
+        sources = self.app.files.payload_paths(data)
+        destination = str(
+            data.get("dest")
+            if data.get("dest") is not None
+            else data.get("dest_dir", "")
+        )
+        record = self.app.files.submit_copy_operation(
+            sources,
+            destination,
+            conflict=str(data.get("conflict") or "ask"),
+        )
+        self.send_json(202, {"ok": True, "operation": record.to_dict()})
+
+    def _apply_operation_action(self, action: str) -> None:
+        data = self.read_json()
+        operation_id = self._operation_id(data)
+        try:
+            if action == "pause":
+                record = self.app.files.pause_operation(operation_id)
+            elif action == "resume":
+                record = self.app.files.resume_operation(operation_id)
+            elif action == "cancel":
+                record = self.app.files.cancel_operation(operation_id)
+            elif action == "retry":
+                record = self.app.files.retry_operation(operation_id)
+            elif action == "resolve":
+                decision = str(data.get("decision") or "").strip().lower()
+                if not decision:
+                    raise BadRequest("conflict decision is required")
+                record = self.app.files.resolve_operation_conflict(
+                    operation_id,
+                    decision,
+                )
+            else:
+                raise BadRequest(f"unsupported operation action: {action}")
+        except KeyError:
+            self.send_json(404, {"error": "operation not found"})
+            return
+        except ValueError as exc:
+            status = 400 if action == "resolve" and "unsupported conflict" in str(exc) else 409
+            self.send_json(status, {"error": str(exc)})
+            return
+        self.send_json(200, {"ok": True, "operation": record.to_dict()})
+
+    def api_operation_pause(self) -> None:
+        self._apply_operation_action("pause")
+
+    def api_operation_resume(self) -> None:
+        self._apply_operation_action("resume")
+
+    def api_operation_cancel(self) -> None:
+        self._apply_operation_action("cancel")
+
+    def api_operation_retry(self) -> None:
+        self._apply_operation_action("retry")
+
+    def api_operation_resolve(self) -> None:
+        self._apply_operation_action("resolve")
+
     def resolve_upload_target(self, base_rel: str, name: str) -> Path:
         """Use identical path validation for lightweight preflight and upload."""
         if not name:
