@@ -1246,7 +1246,7 @@ class FilesRoutes:
       <span id="mobileSelCount" class="mobile-sel-count mobile-only"></span>
       <button class="btn small desktop-only" onclick="selectVisible()" title="Select all (Ctrl+A)" data-i18n="selectAll">Select all</button>
       <button class="btn small ghost desktop-only" onclick="clearSel()" data-i18n="clearSel">Clear</button>
-      <button id="previewBtn" class="btn small desktop-only hidden" onclick="previewSelected()">👁 <span data-i18n="open">Open</span></button>
+      <button id="previewBtn" class="btn small hidden" onclick="previewSelected()">👁 <span data-i18n="open">Open</span></button>
       <button id="downloadBtn" class="btn small hidden" onclick="downloadSelected()">⬇️ <span data-i18n="download">Download</span></button>
       <button id="copyBtn" class="btn small desktop-only hidden" onclick="copySel()" title="Copy (Ctrl+C)">📋 <span data-i18n="copy">Copy</span></button>
       <button id="moveBtn" class="btn small desktop-only hidden" onclick="moveSel()" title="Move">➡️ <span data-i18n="move">Move</span></button>
@@ -1376,6 +1376,21 @@ class FilesRoutes:
       <div id="modalBody" class="modal-body"></div>
       <button id="modalNextFloat" class="modal-nav modal-next" onclick="stepMedia(1,event)" title="Next" aria-label="Next media">›</button>
     </div>
+  </div>
+</div>
+<div id="quickLookModal" class="modal quick-look-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="quickLookTitle">
+  <div class="quick-look-box">
+    <div class="modal-head quick-look-head">
+      <div class="modal-title-wrap">
+        <div id="quickLookTitle" class="modal-title">Quick Look</div>
+        <div id="quickLookMeta" class="modal-meta">Preview</div>
+      </div>
+      <div class="actions quick-look-actions">
+        <a id="quickLookOpenBtn" class="btn small" href="#" target="_blank" rel="noopener">Open</a>
+        <button id="quickLookCloseBtn" class="btn small icon-only quick-look-close" type="button" aria-label="Close Quick Look" title="Close (Space or Esc)">?</button>
+      </div>
+    </div>
+    <div id="quickLookBody" class="quick-look-body"></div>
   </div>
 </div>
 <div id="uploadModal" class="upload-backdrop" role="dialog" aria-modal="true" aria-labelledby="uploadTargetTitle" onclick="if(event.target===this)closeUploadDialog()">

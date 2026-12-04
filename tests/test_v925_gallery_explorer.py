@@ -829,7 +829,52 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertGreaterEqual(operation_geom["panelBottom"], operation_geom["visualHeight"] - 1)
             for key in ("triggerWidth", "triggerHeight", "closeWidth", "closeHeight", "refreshWidth", "refreshHeight"):
                 self.assertGreaterEqual(operation_geom[key], 44, f"Touch target {key} too small at {mw}px")
+            quicklook_geom = self.cdp.eval_js("""
+              (async () => {
+                const opened = await window.LanternQuickLook.open({
+                  kind: 'text',
+                  rel: 'Docs/readme.txt',
+                  name: 'readme.txt',
+                });
+                const box = document.querySelector('#quickLookModal .quick-look-box').getBoundingClientRect();
+                const close = document.getElementById('quickLookCloseBtn').getBoundingClientRect();
+                const text = document.querySelector('#quickLookBody .quick-look-text')?.textContent || '';
+                const visible = document.getElementById('quickLookModal').classList.contains('show');
+                window.LanternQuickLook.close(false);
+                return {
+                  opened,
+                  visible,
+                  text,
+                  boxLeft: box.left,
+                  boxRight: box.right,
+                  boxBottom: box.bottom,
+                  closeWidth: close.width,
+                  closeHeight: close.height,
+                  viewportWidth: window.innerWidth,
+                  viewportHeight: window.innerHeight,
+                };
+              })()
+            """)
+            self.assertTrue(quicklook_geom["opened"])
+            self.assertTrue(quicklook_geom["visible"])
+            self.assertIn("Lantern v9.25 E2E", quicklook_geom["text"])
+            self.assertGreaterEqual(quicklook_geom["boxLeft"], -1)
+            self.assertLessEqual(quicklook_geom["boxRight"], quicklook_geom["viewportWidth"] + 1)
+            self.assertLessEqual(quicklook_geom["boxBottom"], quicklook_geom["viewportHeight"] + 1)
+            self.assertGreaterEqual(quicklook_geom["closeWidth"], 44)
+            self.assertGreaterEqual(quicklook_geom["closeHeight"], 44)
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+
+        # 3c. Selection action opens text Quick Look without navigation or reload.
+        self.cdp.eval_js("window.navigateToFolder('Docs')")
+        self._wait_for("!!document.querySelector('.card[data-rel=\"Docs/readme.txt\"]')")
+        self.cdp.eval_js("window.clearSel(); window.toggleSelect('Docs/readme.txt'); window.previewSelected();")
+        quicklook_text = self._wait_for(
+            "(() => { const modal = document.getElementById('quickLookModal'); const text = document.querySelector('#quickLookBody .quick-look-text')?.textContent || ''; return modal?.classList.contains('show') && text ? text : ''; })()"
+        )
+        self.assertIn("Lantern v9.25 E2E", quicklook_text)
+        self.assertEqual(self.cdp.eval_js("window.currentPath()"), "Docs")
+        self.cdp.eval_js("window.LanternQuickLook.close(false); window.clearSel();")
 
         # 4. Navigate to Photos/2026/Vacation and open Lightbox + Zoom + Rotate + Properties
         self.cdp.eval_js("window.navigateToFolder('Photos/2026/Vacation')")
@@ -1062,7 +1107,7 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 

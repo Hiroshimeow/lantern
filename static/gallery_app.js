@@ -534,6 +534,35 @@
   function isArchiveCard(card) { return Boolean(card && card.dataset.isdir === '0' && card.dataset.kind === 'archive'); }
   function selectedCards() { return selectedArray().map(rel => document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`)).filter(Boolean); }
 
+
+  function quickLookItem(card) {
+    if (!card) return null;
+    const rel = card.dataset.rel || '';
+    const item = findLoadedItem(rel);
+    return {
+      rel,
+      name: item?.name || card.dataset.rawname || rel,
+      kind: item?.kind || card.dataset.kind || 'file',
+      url: item?.url || fileUrl(rel),
+      canPreview: Boolean(item?.preview || item?.can_preview || card.dataset.preview === '1'),
+    };
+  }
+
+  function cardCanQuickLook(card) {
+    const item = quickLookItem(card);
+    if (!item || card?.dataset?.isdir !== '0') return false;
+    return Boolean(window.LanternQuickLook?.canOpen?.(item));
+  }
+
+  async function openQuickLook(card) {
+    const item = quickLookItem(card);
+    if (!item || !window.LanternQuickLook?.canOpen?.(item)) {
+      toast(t('previewUnsupported'));
+      return false;
+    }
+    return Boolean(await window.LanternQuickLook.open(item));
+  }
+
   function updateStatusBar() {
     const realItems = state.items.filter(x => !x.special);
     const stItems = $('#statusItems');
@@ -591,7 +620,7 @@
     if (live && n > 0) live.textContent = selLabel;
     const one = n === 1 ? document.querySelector(`.card[data-rel="${CSS.escape(selectedArray()[0] || '')}"]`) : null;
     const oneFile = Boolean(one && one.dataset.isdir === '0');
-    const canPreview = Boolean(oneFile && one.dataset.preview === '1');
+    const canPreview = Boolean(oneFile && cardCanQuickLook(one));
     const canExtract = Boolean(one && isArchiveCard(one));
 
     $('#pasteBtn')?.classList.toggle('hidden', !(state.clipboard && state.clipboard.paths.length));
@@ -1337,7 +1366,7 @@
   function ensureSidePreview() {
     if (state.previewPane && !state.listPreview) clearSidePreview();
   }
-  function listCanPreview(card) { return Boolean(card && card.dataset.isdir === '0' && (isMediaKind(card.dataset.kind) || card.dataset.preview === '1' || card.dataset.kind === 'text' || card.dataset.kind === 'pdf')); }
+  function listCanPreview(card) { return cardCanQuickLook(card); }
 
   function renderListPreview(card) {
     if (!sidePreview || !card) return;
@@ -1468,7 +1497,7 @@
     show('clearSel', Boolean(opts.includeSelectionControls) && n > 0);
     show('open', n === 1);
     show('openTab', n === 1 && isDirectory);
-    show('preview', isFile && one.dataset.preview === '1');
+    show('preview', isFile && cardCanQuickLook(one));
     show('edit', isFile && one.dataset.kind === 'text');
     show('rename', n === 1);
     show('download', n >= 1);
@@ -1552,7 +1581,7 @@
     const card = rel ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`) : null;
     if (act === 'open' && card) openItem(card);
     else if (act === 'openTab' && rel && card?.dataset.isdir === '1') void openExplorerTab(rel);
-    else if (act === 'preview' && rel) window.open(previewUrl(rel), '_blank');
+    else if (act === 'preview' && card) void openQuickLook(card);
     else if (act === 'edit' && rel) location.href = fileUrl(rel) + '?edit=1';
     else if (act === 'rename') void renameOne();
     else if (act === 'download') void downloadSelected();
@@ -1673,6 +1702,7 @@
   function isTypingTarget(el) { return Boolean(el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)); }
 
   document.addEventListener('keydown', (e) => {
+    if (window.LanternQuickLook?.handleKeydown?.(e)) return;
     if (window.LanternMedia?.handleModalKeydown?.(e)) return;
     if (e.key === 'Escape') {
       if (!$('#ctxMenu')?.classList.contains('hidden')) { closeContextMenu(true); return; }
@@ -1708,7 +1738,7 @@
     }
     if (e.key === ' ' && state.selected.size === 1) {
       const c = document.querySelector(`.card[data-rel="${CSS.escape(selectedArray()[0])}"]`);
-      if (c && c.dataset.isdir === '0') { e.preventDefault(); openItem(c); }
+      if (c && c.dataset.isdir === '0') { e.preventDefault(); void openQuickLook(c); }
     }
   });
 
@@ -1799,7 +1829,8 @@
   window.downloadSelected = downloadSelected;
   window.deleteSel = deleteSel;
   window.shareOne = shareOne;
-  window.previewSelected = () => { const rel = selectedArray()[0]; if (rel) window.open(previewUrl(rel), '_blank'); };
+  window.previewSelected = () => { const rel = selectedArray()[0]; const card = rel ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`) : null; if (card) void openQuickLook(card); };
+  window.openQuickLook = openQuickLook;
   window.addPreviewExtension = async () => {
     const raw = prompt(t('promptExt'));
     if (!raw) return;
