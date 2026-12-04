@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
-from .files import FileMutationService, InvalidPath, PathPolicy
+from .files import (
+    CopyOperationExecutor,
+    FileMutationService,
+    InvalidPath,
+    OperationCommand,
+    OperationManager,
+    OperationRecord,
+    OperationRepository,
+    PathPolicy,
+)
 from .search import ReconcileResult, SearchIndexService, SQLiteMetadataIndex
 
 class BadRequest(ValueError):
@@ -29,14 +38,44 @@ class FileService:
         self.mutations = FileMutationService()
         configured_cache = getattr(config, "cache_dir", None)
         configured_path = getattr(config, "config_path", None)
+        cache_dir = (
+            Path(configured_cache).resolve(strict=False)
+            if configured_cache
+            else (Path(tempfile.gettempdir()) / "lantern-file-cache").resolve(
+                strict=False
+            )
+        )
         self._search_service = SearchIndexService(
             config.root,
-            cache_dir=Path(configured_cache) if configured_cache else None,
+            cache_dir=cache_dir,
             config_path=Path(configured_path) if configured_path else None,
         )
         # Compatibility aliases for existing diagnostics/tests. Search lifecycle
         # ownership remains inside SearchIndexService.
         self._search_database_path = self._search_service.database_path
+
+        root_key = hashlib.sha256(
+            str(Path(config.root).resolve(strict=False)).encode(
+                "utf-8", "surrogatepass"
+            )
+        ).hexdigest()[:16]
+        self._operation_database_path = (
+            cache_dir / "operations" / root_key / "operations.sqlite3"
+        ).resolve(strict=False)
+        self.operation_repository = OperationRepository(
+            self._operation_database_path,
+            max_history=200,
+        )
+        self.operation_executor = CopyOperationExecutor(
+            config.root,
+            self.path_policy,
+            published_callback=self.notify_search_upsert,
+        )
+        self.operation_manager = OperationManager(
+            self.operation_repository,
+            executors={"copy": self.operation_executor},
+            workers=2,
+        )
 
     @property
     def search_index(self) -> Optional[SQLiteMetadataIndex]:
@@ -73,7 +112,70 @@ class FileService:
     def search_index_status(self) -> Dict[str, Any]:
         return self._search_service.status()
 
+    def start_operations(self) -> None:
+        self.operation_manager.start()
+
+    def submit_copy_operation(
+        self,
+        sources: List[str],
+        destination: str,
+        *,
+        conflict: str = "ask",
+    ) -> OperationRecord:
+        source_logicals: List[str] = []
+        for logical in sources:
+            source = self.resolve_existing(str(logical))
+            if source.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+                raise BadRequest("cannot copy root")
+            self.protect_config_mutation(source)
+            source_logicals.append(self.rel_path_for_path(source))
+
+        destination_path = self.safe_join_rel(str(destination or ""))
+        if not destination_path.is_dir():
+            raise BadRequest("destination is not a folder")
+        destination_logical = self.rel_path_for_path(destination_path)
+        requested_conflict = str(conflict or "ask").strip().lower()
+        if requested_conflict == "keep-both":
+            requested_conflict = "rename"
+        normalized_conflict = normalize_conflict(requested_conflict)
+        command = OperationCommand.copy(
+            source_logicals,
+            destination_logical,
+            conflict=normalized_conflict,
+        )
+        self.start_operations()
+        return self.operation_manager.submit(command)
+
+    def list_operations(self, *, limit: int = 100) -> List[OperationRecord]:
+        return self.operation_manager.list(limit=limit)
+
+    def get_operation(self, operation_id: str) -> OperationRecord:
+        return self.operation_manager.get(operation_id)
+
+    def pause_operation(self, operation_id: str) -> OperationRecord:
+        return self.operation_manager.pause(operation_id)
+
+    def resume_operation(self, operation_id: str) -> OperationRecord:
+        return self.operation_manager.resume(operation_id)
+
+    def cancel_operation(self, operation_id: str) -> OperationRecord:
+        return self.operation_manager.cancel(operation_id)
+
+    def retry_operation(self, operation_id: str) -> OperationRecord:
+        self.start_operations()
+        return self.operation_manager.retry(operation_id)
+
+    def resolve_operation_conflict(
+        self,
+        operation_id: str,
+        decision: str,
+    ) -> OperationRecord:
+        self.start_operations()
+        return self.operation_manager.resolve_conflict(operation_id, decision)
+
     def close(self) -> None:
+        self.operation_manager.close()
+        self.operation_repository.close()
         self._search_service.close()
 
     def plugin_config_path(self) -> Path:
