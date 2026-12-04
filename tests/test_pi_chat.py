@@ -166,6 +166,30 @@ class LanternBotManagerTests(unittest.TestCase):
         self.assertIn(str(session_path.resolve()), deleted["deletedFiles"])
         self.assertEqual(self.manager.session_service.load_names("lan"), {})
 
+    def test_stale_reader_cleanup_does_not_suppress_unexpected_decoder_error(self):
+        class FakeProcess:
+            def __init__(self) -> None:
+                self.stdout = iter(["{}\n"])
+
+            @staticmethod
+            def poll():
+                return 0
+
+        captured = FakeProcess()
+        replacement = FakeProcess()
+        self.manager.proc = captured
+        self.manager._emit_work_update = lambda **_kwargs: None
+        self.manager._reset_tool_scope = lambda: None
+
+        def fail_decode(_raw):
+            self.manager.proc = replacement
+            raise RuntimeError("decoder exploded")
+
+        self.manager.runtime.decode_line = fail_decode
+        with self.assertRaisesRegex(RuntimeError, "decoder exploded"):
+            self.manager._reader_loop()
+        self.assertIs(self.manager.proc, replacement)
+
     def test_state_starts_process_and_persists_session(self):
         state = self.manager.get_state()
         self.assertEqual(state["sessionId"], "fake-session-1")

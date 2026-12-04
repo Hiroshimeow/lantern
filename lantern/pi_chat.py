@@ -2642,14 +2642,17 @@ class LanternBotManager:
                 is_current_proc = self.proc is proc
                 if is_current_proc:
                     self.proc = None
-            if not is_current_proc:
-                return
-            self.runtime.fail_all(error)
-            self.streaming = False
-            if newly_unsupported or is_bad_session:
-                threading.Thread(target=self.ensure_started, daemon=True).start()
-            else:
-                self.emit({"type": "chat_process_exit", "exitCode": code, "stderr": stderr_hint})
+            if is_current_proc:
+                self.runtime.fail_all(error)
+                self.streaming = False
+                if newly_unsupported or is_bad_session:
+                    threading.Thread(target=self.ensure_started, daemon=True).start()
+                else:
+                    self.emit({
+                        "type": "chat_process_exit",
+                        "exitCode": code,
+                        "stderr": stderr_hint,
+                    })
 
     def send_fire_and_forget(self, payload: dict[str, Any]) -> bool:
         """Send a Pi control frame that does not expect a response."""
