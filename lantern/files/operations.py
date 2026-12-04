@@ -92,6 +92,23 @@ class OperationCommand:
             options=options,
         )
 
+    @classmethod
+    def move(
+        cls,
+        sources: Sequence[str],
+        destination: str,
+        *,
+        conflict: str = "ask",
+        **options: Any,
+    ) -> "OperationCommand":
+        return cls(
+            kind="move",
+            sources=tuple(sources),
+            destination=destination,
+            conflict=conflict,
+            options=options,
+        )
+
     def with_conflict(self, conflict: str) -> "OperationCommand":
         return replace(self, conflict=conflict)
 
@@ -441,6 +458,8 @@ class OperationRepository:
         self,
         operation_id: str,
         result: Mapping[str, Any],
+        *,
+        prune: bool = True,
     ) -> OperationRecord:
         record = self._set_state(
             operation_id,
@@ -450,7 +469,8 @@ class OperationRepository:
             error="",
             finished=True,
         )
-        self.prune_history()
+        if prune:
+            self.prune_history()
         return record
 
     def fail(self, operation_id: str, error: BaseException | str) -> OperationRecord:
@@ -568,14 +588,24 @@ class OperationRepository:
                 raise KeyError(f"unknown operation: {operation_id}")
             return self.get(operation_id)
 
-    def prune_history(self) -> int:
+    def prune_history(self, *, exclude_ids: Iterable[str] = ()) -> int:
+        excluded = tuple(
+            dict.fromkeys(str(item) for item in exclude_ids if str(item))
+        )
         with self._lock:
             self._ensure_open()
             placeholders = ",".join("?" for _ in _TERMINAL_STATES)
+            where = f"state IN ({placeholders})"
+            parameters: list[Any] = list(sorted(_TERMINAL_STATES))
+            if excluded:
+                excluded_marks = ",".join("?" for _ in excluded)
+                where += f" AND id NOT IN ({excluded_marks})"
+                parameters.extend(excluded)
+            parameters.append(self.max_history)
             rows = self._conn.execute(
-                f"SELECT sequence FROM operations WHERE state IN ({placeholders}) "
+                f"SELECT sequence FROM operations WHERE {where} "
                 "ORDER BY sequence DESC LIMIT -1 OFFSET ?",
-                (*sorted(_TERMINAL_STATES), self.max_history),
+                tuple(parameters),
             ).fetchall()
             if not rows:
                 return 0
@@ -714,6 +744,8 @@ class OperationManager:
         self._threads: list[threading.Thread] = []
         self._controls: dict[str, _OperationControl] = {}
         self._active: dict[str, OperationContext] = {}
+        self._completion_lock = threading.RLock()
+        self._pending_finalization: set[str] = set()
 
     def start(self) -> None:
         with self._condition:
@@ -721,6 +753,7 @@ class OperationManager:
                 return
             self._started = True
             self._stop.clear()
+            self._finalize_completed_records()
             for index in range(self.workers):
                 thread = threading.Thread(
                     target=self._worker_loop,
@@ -802,6 +835,76 @@ class OperationManager:
             self._condition.notify_all()
             return record
 
+    @staticmethod
+    def _attempt_recovery(
+        executor: Any,
+        record: OperationRecord,
+    ) -> tuple[Optional[dict[str, Any]], Optional[BaseException]]:
+        recover = getattr(executor, "recover", None)
+        if not callable(recover):
+            return None, None
+        try:
+            value = recover(record)
+        except BaseException as exc:
+            return None, exc
+        if isinstance(value, Mapping):
+            return dict(value), None
+        return None, None
+
+    def _finalize_record(
+        self,
+        executor: Any,
+        record: OperationRecord,
+    ) -> bool:
+        finalize = getattr(executor, "finalize", None)
+        if not callable(finalize):
+            self._pending_finalization.discard(record.id)
+            return True
+        try:
+            finalize(record)
+        except Exception:
+            self._pending_finalization.add(record.id)
+            return False
+        self._pending_finalization.discard(record.id)
+        return True
+
+    def _complete_and_finalize(
+        self,
+        executor: Any,
+        record: OperationRecord,
+        result: Mapping[str, Any],
+    ) -> OperationRecord:
+        # Completion becomes durable before callbacks/cleanup, but history
+        # pruning is serialized and excludes any record whose finalization
+        # failed. This preserves the recovery record across later completions.
+        with self._completion_lock:
+            completed = self.repository.complete(
+                record.id,
+                dict(result),
+                prune=False,
+            )
+            self._finalize_record(executor, completed)
+            self.repository.prune_history(
+                exclude_ids=self._pending_finalization,
+            )
+            return completed
+
+    def _finalize_completed_records(self) -> None:
+        limit = max(1000, int(getattr(self.repository, "max_history", 200)) * 2)
+        with self._completion_lock:
+            try:
+                records = self.repository.list(limit=limit)
+            except Exception:
+                return
+            for record in records:
+                if record.state != OperationState.COMPLETED.value:
+                    continue
+                executor = self.executors.get(record.command.kind)
+                self._finalize_record(executor, record)
+            self.repository.prune_history(
+                exclude_ids=self._pending_finalization,
+            )
+
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
             record = self.repository.claim_next()
@@ -827,35 +930,47 @@ class OperationManager:
                     raise ValueError(
                         f"no executor for operation kind: {record.command.kind}"
                     )
-                recover = getattr(executor, "recover", None)
-                if callable(recover):
-                    recover(record)
-                result = executor.execute(record, context)
-                context.checkpoint()
-                self.repository.complete(record.id, dict(result or {}))
+                recovered, recovery_error = self._attempt_recovery(executor, record)
+                if recovery_error is not None:
+                    raise recovery_error
+                if recovered is not None:
+                    self._complete_and_finalize(executor, record, recovered)
+                else:
+                    result = executor.execute(record, context)
+                    context.checkpoint()
+                    self._complete_and_finalize(executor, record, dict(result or {}))
             except OperationConflict as exc:
-                recover = getattr(executor, "recover", None)
-                if callable(recover):
-                    recover(record)
-                self.repository.waiting_conflict(record.id, exc.details)
+                recovered, recovery_error = self._attempt_recovery(executor, record)
+                if recovered is not None:
+                    self._complete_and_finalize(executor, record, recovered)
+                elif recovery_error is not None:
+                    self.repository.fail(record.id, recovery_error)
+                else:
+                    self.repository.waiting_conflict(record.id, exc.details)
             except OperationCancelled as exc:
-                recover = getattr(executor, "recover", None)
-                if callable(recover):
-                    recover(record)
-                self.repository.cancel(record.id, str(exc))
+                recovered, recovery_error = self._attempt_recovery(executor, record)
+                if recovered is not None:
+                    self._complete_and_finalize(executor, record, recovered)
+                elif recovery_error is not None:
+                    self.repository.fail(record.id, recovery_error)
+                else:
+                    self.repository.cancel(record.id, str(exc))
             except OperationInterrupted as exc:
-                recover = getattr(executor, "recover", None)
-                if callable(recover):
-                    recover(record)
-                self.repository.interrupt(record.id, str(exc))
+                recovered, recovery_error = self._attempt_recovery(executor, record)
+                if recovered is not None:
+                    self._complete_and_finalize(executor, record, recovered)
+                elif recovery_error is not None:
+                    self.repository.fail(record.id, recovery_error)
+                else:
+                    self.repository.interrupt(record.id, str(exc))
             except BaseException as exc:
-                recover = getattr(executor, "recover", None)
-                if callable(recover):
-                    try:
-                        recover(record)
-                    except Exception:
-                        pass
-                self.repository.fail(record.id, exc)
+                recovered, recovery_error = self._attempt_recovery(executor, record)
+                if recovered is not None:
+                    self._complete_and_finalize(executor, record, recovered)
+                elif recovery_error is not None:
+                    self.repository.fail(record.id, recovery_error)
+                else:
+                    self.repository.fail(record.id, exc)
             finally:
                 with self._condition:
                     self._active.pop(record.id, None)
@@ -1289,3 +1404,384 @@ class CopyOperationExecutor:
                 self.published_callback(target)
 
         return {"copied": copied, "skipped": skipped}
+
+
+class MoveOperationExecutor(CopyOperationExecutor):
+    """Transactional staged move with durable rollback and completion recovery."""
+
+    def __init__(
+        self,
+        root: Path,
+        path_policy: PathPolicy,
+        *,
+        chunk_size: int = 1024 * 1024,
+        chunk_hook: Optional[Callable[[Path, int], None]] = None,
+        moved_callback: Optional[Callable[[str, Path], None]] = None,
+    ) -> None:
+        super().__init__(
+            root,
+            path_policy,
+            chunk_size=chunk_size,
+            chunk_hook=chunk_hook,
+        )
+        self.moved_callback = moved_callback
+
+    def _validate_move_source(self, source: Path) -> None:
+        """Reject links and special files rather than dropping them while moving."""
+        try:
+            mode = source.lstat().st_mode
+        except OSError:
+            raise FileNotFoundError(source)
+        if stat.S_ISLNK(mode):
+            raise ValueError("queued move does not follow symbolic links")
+        if stat.S_ISREG(mode):
+            return
+        if not stat.S_ISDIR(mode):
+            raise ValueError("queued move supports regular files and folders only")
+        for folder, directories, files in os.walk(source, followlinks=False):
+            folder_path = Path(folder)
+            for name in [*directories, *files]:
+                child = folder_path / name
+                child_mode = child.lstat().st_mode
+                if stat.S_ISLNK(child_mode):
+                    raise ValueError(
+                        f"queued move does not follow symbolic links: {child.name}"
+                    )
+                if not (stat.S_ISDIR(child_mode) or stat.S_ISREG(child_mode)):
+                    raise ValueError(
+                        f"queued move supports regular files and folders only: "
+                        f"{child.name}"
+                    )
+
+    @staticmethod
+    def _validate_non_overlapping_sources(
+        sources: Sequence[tuple[str, Path]],
+    ) -> None:
+        resolved = [(logical, source.resolve(strict=False)) for logical, source in sources]
+        for index, (logical, candidate) in enumerate(resolved):
+            for other_logical, other in resolved[index + 1 :]:
+                if candidate == other:
+                    raise ValueError(f"duplicate move source: {logical}")
+                try:
+                    other.relative_to(candidate)
+                except ValueError:
+                    pass
+                else:
+                    raise ValueError(
+                        f"overlapping move sources: {logical} and {other_logical}"
+                    )
+                try:
+                    candidate.relative_to(other)
+                except ValueError:
+                    pass
+                else:
+                    raise ValueError(
+                        f"overlapping move sources: {logical} and {other_logical}"
+                    )
+
+    def _read_move_manifest(
+        self,
+        record: OperationRecord,
+    ) -> tuple[Path, Optional[dict[str, Any]]]:
+        destination = self._lexical_path(record.command.destination)
+        manifest = self._manifest_path(destination, record.id)
+        if not manifest.is_file():
+            return manifest, None
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise RuntimeError(f"invalid move recovery manifest: {manifest.name}") from exc
+        if not isinstance(payload, dict) or payload.get("kind") != "move":
+            raise RuntimeError(f"unexpected move recovery manifest: {manifest.name}")
+        entries = payload.get("entries")
+        if not isinstance(entries, list):
+            raise RuntimeError(f"invalid move recovery entries: {manifest.name}")
+        return manifest, payload
+
+    def _move_entry_paths(
+        self,
+        entry: Mapping[str, Any],
+    ) -> tuple[Path, Path, Path, Optional[Path]]:
+        source_raw = str(entry.get("source") or "")
+        target_raw = str(entry.get("target") or "")
+        stage_raw = str(entry.get("stage") or "")
+        backup_raw = str(entry.get("backup") or "")
+        if not source_raw or not target_raw or not stage_raw:
+            raise RuntimeError("move recovery entry is missing a path")
+        source = Path(source_raw)
+        target = Path(target_raw)
+        stage = Path(stage_raw)
+        self.path_policy.ensure_under_root(source)
+        self.path_policy.ensure_under_root(target)
+        self.path_policy.ensure_under_root(stage)
+        backup = Path(backup_raw) if backup_raw else None
+        if backup is not None:
+            self.path_policy.ensure_under_root(backup)
+        return source, target, stage, backup
+
+    def _cleanup_operation_artifacts(
+        self,
+        destination: Path,
+        operation_id: str,
+        *,
+        keep_manifest: bool = False,
+    ) -> None:
+        prefix = f".lantern-op-{operation_id}-"
+        manifest_name = self._manifest_path(destination, operation_id).name
+        try:
+            children = list(destination.iterdir())
+        except OSError:
+            return
+        for child in children:
+            if not child.name.startswith(prefix):
+                continue
+            if keep_manifest and child.name == manifest_name:
+                continue
+            try:
+                self._remove_path(child)
+            except OSError:
+                continue
+
+    def recover(self, record: OperationRecord) -> Optional[dict[str, Any]]:
+        """Return a committed result, or roll an incomplete move back fully."""
+        try:
+            destination = self._lexical_path(record.command.destination)
+        except Exception:
+            return None
+        if not destination.is_dir():
+            return None
+        manifest, payload = self._read_move_manifest(record)
+        if payload is None:
+            prefix = f".lantern-op-{record.id}-"
+            try:
+                orphaned = [
+                    child.name
+                    for child in destination.iterdir()
+                    if child.name.startswith(prefix)
+                ]
+            except OSError:
+                orphaned = []
+            if orphaned:
+                raise RuntimeError(
+                    "move recovery manifest is missing for operation artifacts: "
+                    + ", ".join(sorted(orphaned))
+                )
+            return None
+        entries = payload.get("entries", [])
+        parsed: list[tuple[dict[str, Any], Path, Path, Path, Optional[Path]]] = []
+        for raw_entry in entries:
+            if not isinstance(raw_entry, dict):
+                raise RuntimeError("invalid move recovery entry")
+            source, target, stage, backup = self._move_entry_paths(raw_entry)
+            parsed.append((raw_entry, source, target, stage, backup))
+
+        all_committed = bool(parsed) and all(
+            str(entry.get("state") or "") == "committed"
+            for entry, _source, _target, _stage, _backup in parsed
+        )
+        if all_committed:
+            for _entry, source, target, _stage, _backup in parsed:
+                if source.exists() or source.is_symlink() or not target.exists():
+                    raise RuntimeError(
+                        "committed move manifest does not match filesystem state"
+                    )
+            result = payload.get("result")
+            if isinstance(result, Mapping):
+                return dict(result)
+            return {
+                "moved": [
+                    str(entry.get("targetLogical") or "")
+                    for entry, _source, _target, _stage, _backup in parsed
+                ],
+                "skipped": [],
+            }
+
+        for entry, source, target, stage, backup in reversed(parsed):
+            state = str(entry.get("state") or "pending")
+            if state in {"published", "committed"} and (
+                target.exists() or target.is_symlink()
+            ):
+                if source.exists() or source.is_symlink():
+                    self._remove_path(target)
+                else:
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(target), str(source))
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                if target.exists() or target.is_symlink():
+                    self._remove_path(target)
+                os.replace(backup, target)
+            if stage.exists() or stage.is_symlink():
+                self._remove_path(stage)
+
+        try:
+            manifest.unlink()
+        except FileNotFoundError:
+            pass
+        self._cleanup_operation_artifacts(destination, record.id)
+        return None
+
+    def finalize(self, record: OperationRecord) -> None:
+        """Release backups only after the durable operation state is completed."""
+        try:
+            destination = self._lexical_path(record.command.destination)
+        except Exception:
+            return
+        if not destination.is_dir():
+            return
+        manifest, payload = self._read_move_manifest(record)
+        if payload is None:
+            prefix = f".lantern-op-{record.id}-"
+            try:
+                orphaned = [
+                    child.name
+                    for child in destination.iterdir()
+                    if child.name.startswith(prefix)
+                ]
+            except OSError:
+                orphaned = []
+            if orphaned:
+                raise RuntimeError(
+                    "move finalization manifest is missing for operation artifacts: "
+                    + ", ".join(sorted(orphaned))
+                )
+            return
+        entries = payload.get("entries", [])
+        for raw_entry in entries:
+            if not isinstance(raw_entry, dict):
+                raise RuntimeError("invalid move finalization entry")
+            if str(raw_entry.get("state") or "") != "committed":
+                return
+        for raw_entry in entries:
+            source, target, stage, backup = self._move_entry_paths(raw_entry)
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                self._remove_path(backup)
+            if stage.exists() or stage.is_symlink():
+                self._remove_path(stage)
+            if self.moved_callback is not None:
+                self.moved_callback(
+                    str(raw_entry.get("sourceLogical") or self._logical(source)),
+                    target,
+                )
+        try:
+            manifest.unlink()
+        except FileNotFoundError:
+            pass
+        self._cleanup_operation_artifacts(destination, record.id)
+
+    def _write_move_payload(self, manifest: Path, payload: dict[str, Any]) -> None:
+        payload["updatedAt"] = time.time()
+        self._write_manifest(manifest, payload)
+
+    def execute(
+        self,
+        record: OperationRecord,
+        context: OperationContext,
+    ) -> dict[str, list[str]]:
+        if record.command.kind != "move":
+            raise ValueError(f"unsupported move executor command: {record.command.kind}")
+        destination_dir = self._lexical_path(record.command.destination)
+        if not destination_dir.is_dir():
+            raise NotADirectoryError(destination_dir)
+
+        sources: list[tuple[str, Path]] = []
+        for logical in record.command.sources:
+            source = self._lexical_path(logical)
+            if not source.exists() and not source.is_symlink():
+                raise FileNotFoundError(source)
+            self._validate_move_source(source)
+            sources.append((logical, source))
+        self._validate_non_overlapping_sources(sources)
+
+        planned, skipped = self._plan_targets(record, sources, destination_dir)
+        bytes_total = sum(
+            self._measure(source) for _logical, source, _target in planned
+        )
+        context.set_totals(items_total=len(sources), bytes_total=bytes_total)
+        for logical_source in skipped:
+            context.advance(items=1, current_item=logical_source)
+
+        entries: list[dict[str, Any]] = []
+        for index, (logical_source, source, target) in enumerate(planned):
+            stage = destination_dir / (
+                f".lantern-op-{record.id}-{index}-move-stage-{uuid.uuid4().hex}"
+            )
+            entries.append(
+                {
+                    "source": str(source),
+                    "sourceLogical": logical_source,
+                    "target": str(target),
+                    "targetLogical": self._logical(target),
+                    "stage": str(stage),
+                    "backup": "",
+                    "state": "pending",
+                }
+            )
+        manifest = self._manifest_path(destination_dir, record.id)
+        payload: dict[str, Any] = {
+            "version": 1,
+            "kind": "move",
+            "operationId": record.id,
+            "entries": entries,
+            "result": {"moved": [], "skipped": list(skipped)},
+        }
+        self._write_move_payload(manifest, payload)
+
+        moved: list[str] = []
+        policy = record.command.conflict
+        for entry in entries:
+            context.checkpoint()
+            source, target, stage, _backup = self._move_entry_paths(entry)
+            logical_source = str(entry["sourceLogical"])
+            if source.is_dir():
+                self._copy_directory(
+                    source,
+                    stage,
+                    context,
+                    logical_source=logical_source,
+                )
+            else:
+                self._copy_file(
+                    source,
+                    stage,
+                    context,
+                    logical_source=logical_source,
+                )
+            entry["state"] = "staged"
+            self._write_move_payload(manifest, payload)
+            context.checkpoint()
+
+            if target.exists() or target.is_symlink():
+                if policy != "overwrite":
+                    raise OperationConflict(
+                        {
+                            "source": logical_source,
+                            "target": str(entry["targetLogical"]),
+                            "message": f"Target appeared during move: {target.name}",
+                            "choices": ["overwrite", "rename", "skip"],
+                        }
+                    )
+                backup = destination_dir / (
+                    f".lantern-op-{record.id}-move-backup-{uuid.uuid4().hex}"
+                )
+                entry["backup"] = str(backup)
+                self._write_move_payload(manifest, payload)
+                os.replace(target, backup)
+                entry["state"] = "backed_up"
+                self._write_move_payload(manifest, payload)
+
+            os.replace(stage, target)
+            entry["state"] = "published"
+            self._write_move_payload(manifest, payload)
+
+            # There is intentionally no cancellation checkpoint between target
+            # publication and source removal. Recovery can roll either phase
+            # back transactionally if the process exits unexpectedly.
+            self._remove_path(source)
+            entry["state"] = "committed"
+            moved.append(str(entry["targetLogical"]))
+            payload["result"] = {"moved": list(moved), "skipped": list(skipped)}
+            self._write_move_payload(manifest, payload)
+            context.advance(items=1, current_item=logical_source)
+            context.record_completed(logical_source, str(entry["targetLogical"]))
+
+        return {"moved": moved, "skipped": skipped}

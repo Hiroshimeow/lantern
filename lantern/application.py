@@ -81,7 +81,7 @@ def make_application(config: AppConfig, *, no_password: bool = False,
     bot = LanternBotManager(config.root, ws.broadcast, work_store=work,
                             bot_config=config.lantern_bot)
     scm = ScmService(config.root, ws.broadcast)
-    files = FileService(config, plugin)
+    files = FileService(config, plugin, moved_callback=work.notify_moved)
     media = MediaService(config, files)
     views = ViewService(config, files, media)
     crop = CropService(files)

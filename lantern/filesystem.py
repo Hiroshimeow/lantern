@@ -13,13 +13,14 @@ import time
 import urllib.parse
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
 from .files import (
     CopyOperationExecutor,
     FileMutationService,
     InvalidPath,
+    MoveOperationExecutor,
     OperationCommand,
     OperationManager,
     OperationRecord,
@@ -32,9 +33,16 @@ class BadRequest(ValueError):
     pass
 
 class FileService:
-    def __init__(self, config: AppConfig, plugin):
+    def __init__(
+        self,
+        config: AppConfig,
+        plugin,
+        *,
+        moved_callback: Optional[Callable[[str, str], Any]] = None,
+    ):
         self.cfg = config
         self.plugin = plugin
+        self._moved_callback = moved_callback
         self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
         self.mutations = FileMutationService()
         configured_cache = getattr(config, "cache_dir", None)
@@ -66,6 +74,7 @@ class FileService:
         self._operation_lock = threading.RLock()
         self._operation_repository: Optional[OperationRepository] = None
         self._operation_executor: Optional[CopyOperationExecutor] = None
+        self._operation_move_executor: Optional[MoveOperationExecutor] = None
         self._operation_manager: Optional[OperationManager] = None
         self._operation_closed = False
 
@@ -98,6 +107,12 @@ class FileService:
     def notify_search_move(self, old_logical_path: str, new_path: Path) -> None:
         self._search_service.notify_move(old_logical_path, new_path)
 
+    def _notify_operation_move(self, old_logical_path: str, new_path: Path) -> None:
+        """Publish a completed move to search and optional working-copy storage."""
+        self.notify_search_move(old_logical_path, new_path)
+        if self._moved_callback is not None:
+            self._moved_callback(old_logical_path, self.rel_path_for_path(new_path))
+
     def reconcile_search_index(self, *, cancel_event=None) -> ReconcileResult:
         return self._search_service.reconcile(cancel_event=cancel_event)
 
@@ -119,13 +134,19 @@ class FileService:
                     self.path_policy,
                     published_callback=self.notify_search_upsert,
                 )
+                move_executor = MoveOperationExecutor(
+                    self.cfg.root,
+                    self.path_policy,
+                    moved_callback=self._notify_operation_move,
+                )
                 manager = OperationManager(
                     repository,
-                    executors={"copy": executor},
+                    executors={"copy": executor, "move": move_executor},
                     workers=2,
                 )
                 self._operation_repository = repository
                 self._operation_executor = executor
+                self._operation_move_executor = move_executor
                 self._operation_manager = manager
             return self._operation_manager
 
@@ -140,6 +161,12 @@ class FileService:
         self._ensure_operation_manager()
         assert self._operation_executor is not None
         return self._operation_executor
+
+    @property
+    def operation_move_executor(self) -> MoveOperationExecutor:
+        self._ensure_operation_manager()
+        assert self._operation_move_executor is not None
+        return self._operation_move_executor
 
     @property
     def operation_manager(self) -> OperationManager:
@@ -172,6 +199,37 @@ class FileService:
             requested_conflict = "rename"
         normalized_conflict = normalize_conflict(requested_conflict)
         command = OperationCommand.copy(
+            source_logicals,
+            destination_logical,
+            conflict=normalized_conflict,
+        )
+        self.start_operations()
+        return self._ensure_operation_manager().submit(command)
+
+    def submit_move_operation(
+        self,
+        sources: List[str],
+        destination: str,
+        *,
+        conflict: str = "ask",
+    ) -> OperationRecord:
+        source_logicals: List[str] = []
+        for logical in sources:
+            source = self.resolve_existing(str(logical))
+            if source.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+                raise BadRequest("cannot move root")
+            self.protect_config_mutation(source)
+            source_logicals.append(self.rel_path_for_path(source))
+
+        destination_path = self.safe_join_rel(str(destination or ""))
+        if not destination_path.is_dir():
+            raise BadRequest("destination is not a folder")
+        destination_logical = self.rel_path_for_path(destination_path)
+        requested_conflict = str(conflict or "ask").strip().lower()
+        if requested_conflict == "keep-both":
+            requested_conflict = "rename"
+        normalized_conflict = normalize_conflict(requested_conflict)
+        command = OperationCommand.move(
             source_logicals,
             destination_logical,
             conflict=normalized_conflict,

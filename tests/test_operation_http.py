@@ -28,7 +28,12 @@ _TERMINAL_STATES = {
 class _OperationApp:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
-        self.files = FileService(config, None)
+        self.moves: list[tuple[str, str]] = []
+        self.files = FileService(
+            config,
+            None,
+            moved_callback=lambda old, new: self.moves.append((old, new)),
+        )
         self.work = None
         self.terminal = None
         self.scm = None
@@ -146,6 +151,79 @@ class OperationHTTPTests(unittest.TestCase):
         operation = body.get("operation")
         self.assertIsInstance(operation, dict)
         return str(operation["id"])
+
+    def submit_move(
+        self,
+        source: str,
+        destination: str,
+        *,
+        conflict: str = "ask",
+    ) -> str:
+        status, body = self.post_json(
+            "/api/operations/move",
+            {"paths": [source], "dest": destination, "conflict": conflict},
+        )
+        self.assertEqual(status, 202)
+        operation = body.get("operation")
+        self.assertIsInstance(operation, dict)
+        return str(operation["id"])
+
+    def test_move_operation_commits_then_notifies_and_resolves_conflict(self) -> None:
+        source = self.root / "\u0110\u1eb7c bi\u1ec7t \u65e5\u672c.txt"
+        source.write_text("new", encoding="utf-8")
+        destination = self.root / "dest"
+        destination.mkdir()
+
+        operation_id = self.submit_move(source.name, destination.name, conflict="rename")
+        completed = self.wait_state(
+            operation_id,
+            {OperationState.COMPLETED.value},
+        )
+        target = destination / source.name
+        self.assertFalse(source.exists())
+        self.assertEqual(target.read_text(encoding="utf-8"), "new")
+        self.assertEqual(
+            completed["result"],
+            {"moved": [f"{destination.name}/{source.name}"], "skipped": []},
+        )
+        deadline = time.monotonic() + 2
+        while not self.app.moves and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(
+            self.app.moves,
+            [(source.name, f"{destination.name}/{source.name}")],
+        )
+
+        conflict_source = self.root / "replace.txt"
+        conflict_source.write_text("replacement", encoding="utf-8")
+        conflict_target = destination / conflict_source.name
+        conflict_target.write_text("previous", encoding="utf-8")
+        conflict_id = self.submit_move(
+            conflict_source.name,
+            destination.name,
+            conflict="ask",
+        )
+        waiting = self.wait_state(
+            conflict_id,
+            {OperationState.WAITING_CONFLICT.value},
+        )
+        self.assertEqual(waiting["conflict"]["target"], "dest/replace.txt")
+        self.assertEqual(conflict_source.read_text(encoding="utf-8"), "replacement")
+        self.assertEqual(conflict_target.read_text(encoding="utf-8"), "previous")
+
+        status, body = self.post_json(
+            "/api/operations/resolve",
+            {"id": conflict_id, "decision": "overwrite"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["operation"]["state"], OperationState.QUEUED.value)
+        resolved = self.wait_state(
+            conflict_id,
+            {OperationState.COMPLETED.value},
+        )
+        self.assertEqual(resolved["result"]["moved"], ["dest/replace.txt"])
+        self.assertFalse(conflict_source.exists())
+        self.assertEqual(conflict_target.read_text(encoding="utf-8"), "replacement")
 
     def test_submit_poll_list_and_resolve_conflict(self) -> None:
         source = self.root / "report.txt"

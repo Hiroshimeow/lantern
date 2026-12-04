@@ -167,6 +167,21 @@ class FilesRoutes:
         )
         self.send_json(202, {"ok": True, "operation": record.to_dict()})
 
+    def api_operation_move(self) -> None:
+        data = self.read_json()
+        sources = self.app.files.payload_paths(data)
+        destination = str(
+            data.get("dest")
+            if data.get("dest") is not None
+            else data.get("dest_dir", "")
+        )
+        record = self.app.files.submit_move_operation(
+            sources,
+            destination,
+            conflict=str(data.get("conflict") or "ask"),
+        )
+        self.send_json(202, {"ok": True, "operation": record.to_dict()})
+
     def _apply_operation_action(self, action: str) -> None:
         data = self.read_json()
         operation_id = self._operation_id(data)

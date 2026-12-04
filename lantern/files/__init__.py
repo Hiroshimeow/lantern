@@ -3,6 +3,7 @@
 from .mutations import FileMutationService
 from .operations import (
     CopyOperationExecutor,
+    MoveOperationExecutor,
     OperationCommand,
     OperationManager,
     OperationProgress,
@@ -16,6 +17,7 @@ __all__ = [
     "CopyOperationExecutor",
     "FileMutationService",
     "InvalidPath",
+    "MoveOperationExecutor",
     "OperationCommand",
     "OperationManager",
     "OperationProgress",

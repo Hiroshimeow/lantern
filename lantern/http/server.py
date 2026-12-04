@@ -317,6 +317,7 @@ class Handler(
             if route == "/api/newfile": return self.api_newfile()
             if route == "/api/rename": return self.api_rename()
             if route == "/api/operations/copy": return self.api_operation_copy()
+            if route == "/api/operations/move": return self.api_operation_move()
             if route == "/api/operations/pause": return self.api_operation_pause()
             if route == "/api/operations/resume": return self.api_operation_resume()
             if route == "/api/operations/cancel": return self.api_operation_cancel()
