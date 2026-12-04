@@ -55,7 +55,7 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 | Area | Status | Implementation / API | Test evidence | OS/browser evidence | Performance / limitations |
 |---|---|---|---|---|---|
 | Phase A clean baseline | DONE | Isolated branch/worktree from latest fetched `origin/main`; candidate on 9995 | Full + Pi + mandatory browser baselines recorded | Windows host, Chromium and real Edge | Full baseline has 2 classified pre-existing failures; Linux/macOS remain later matrix gates |
-| Pi runtime split | IN_PROGRESS | Extracted thread-safe `PendingRequestRegistry` and `PiEventDecoder`; `LanternBotManager` delegates request lifecycle, JSONL framing, protocol warnings, response identification and stream-delta normalization | Registry focused 31/31 pass; decoder focused 37/37 pass; Pi subsystem 110 run, 102 pass, 8 documented opt-in skips | Windows host with fake-Pi and websocket/session contract coverage; Unicode JSONL coverage | `PiProcessSupervisor`, `PiTransport`, and `PiRuntime` remain; actual Linux/macOS gates pending |
+| Pi runtime split | IN_PROGRESS | Extracted thread-safe `PendingRequestRegistry`, `PiEventDecoder`, and `PiTransport`; `LanternBotManager` delegates request lifecycle, JSONL framing/decoding, protocol warnings, response correlation, stream-delta normalization, Unicode-safe JSONL encoding, and serialized stdin writes | Transport focused 43/43 pass; Pi subsystem 116 run, 108 pass, 8 documented opt-in skips | Windows host with fake-Pi and websocket/session contract coverage; Unicode JSONL and concurrent-write coverage | `PiProcessSupervisor` and `PiRuntime` remain; actual Linux/macOS gates pending |
 | Pi sessions/transcripts | NOT_STARTED | Repository/service/reconciler seams planned | None | None | None |
 | Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
 | Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
@@ -118,3 +118,11 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - `LanternBotManager` now delegates reader decoding while retaining a small compatibility wrapper for existing callers.
 - Focused run: 37/37 pass. Broader Pi subsystem: 110 run, 102 pass, 8 documented opt-in skips, 0 failures/errors.
 - Raw logs: `pi_event_decoder_red.log`, `pi_event_decoder_focused.log`, and `pi_event_decoder_pi.log`.
+
+### 2026-12-04 — Pi transport vertical slice
+
+- Reproduced the missing transport seam first: the focused test failed because `lantern.agent.runtime.transport` did not exist.
+- Added `PiTransport` as the single owner of compact Unicode-safe JSONL framing and serialized stdin writes.
+- `LanternBotManager` now delegates both request/response frames and fire-and-forget control frames; request failures still remove the exact pending registration.
+- Focused runtime/manager/websocket run: 43/43 pass. Broader Pi subsystem: 116 run, 108 pass, 8 documented opt-in skips, 0 failures/errors.
+- Raw logs: `pi_transport_red.log`, `pi_transport_focused.log`, and `pi_transport_pi.log`.

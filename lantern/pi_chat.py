@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
-from .agent.runtime import PendingRequestRegistry, PiEventDecoder
+from .agent.runtime import PendingRequestRegistry, PiEventDecoder, PiTransport
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
@@ -326,7 +326,7 @@ class LanternBotManager:
         )
         self.selection_initialized: set[str] = set()
         self.lock = threading.RLock()
-        self.write_lock = threading.Lock()
+        self.transport = PiTransport()
         self.turn_lock = threading.RLock()
         self.turn_rel: Optional[str] = None
         self.turn_last_hash: Optional[str] = None
@@ -3035,21 +3035,11 @@ class LanternBotManager:
                 self.emit({"type": "chat_process_exit", "exitCode": code, "stderr": stderr_hint})
 
     def send_fire_and_forget(self, payload: dict[str, Any]) -> bool:
-        """Send a payload to Pi stdin that does not expect a response frame
-        (e.g. extension_ui_response). Prevents RPC timeout crashes (Issue 15)."""
+        """Send a Pi control frame that does not expect a response."""
         self.ensure_started()
         with self.lock:
             proc = self.proc
-        if not proc or not proc.stdin:
-            return False
-        try:
-            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with self.write_lock:
-                proc.stdin.write(raw)
-                proc.stdin.flush()
-            return True
-        except Exception:
-            return False
+        return self.transport.try_send(proc, payload)
 
     def respond_extension_ui(self, request_id: str, value: Any) -> dict[str, Any]:
         ok = self.send_fire_and_forget({
@@ -3072,14 +3062,8 @@ class LanternBotManager:
         pending = self.pending_requests.register(req_id)
         with self.lock:
             proc = self.proc
-        if not proc or not proc.stdin:
-            self.pending_requests.discard(req_id)
-            raise RuntimeError("LanternBot runtime stdin unavailable")
         try:
-            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with self.write_lock:
-                proc.stdin.write(raw)
-                proc.stdin.flush()
+            self.transport.send(proc, payload)
         except Exception:
             self.pending_requests.discard(req_id)
             raise
