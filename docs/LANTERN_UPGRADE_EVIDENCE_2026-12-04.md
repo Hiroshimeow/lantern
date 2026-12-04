@@ -55,7 +55,7 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 | Area | Status | Implementation / API | Test evidence | OS/browser evidence | Performance / limitations |
 |---|---|---|---|---|---|
 | Phase A clean baseline | DONE | Isolated branch/worktree from latest fetched `origin/main`; candidate on 9995 | Full + Pi + mandatory browser baselines recorded | Windows host, Chromium and real Edge | Full baseline has 2 classified pre-existing failures; Linux/macOS remain later matrix gates |
-| Pi runtime split | NOT_STARTED | `PiProcessSupervisor`, `PiTransport`, `PendingRequestRegistry`, `PiEventDecoder`, `PiRuntime` planned | None | None | No giant rewrite |
+| Pi runtime split | IN_PROGRESS | Extracted thread-safe `PendingRequestRegistry`; `LanternBotManager` now delegates registration, response correlation, deadline ownership, runtime-exit/restart/close failure propagation | Red: module absent; focused 31/31 pass; Pi subsystem 104 run, 96 pass, 8 documented opt-in skips | Windows host with fake-Pi and websocket/session contract coverage | `PiProcessSupervisor`, `PiTransport`, `PiEventDecoder`, and `PiRuntime` remain; actual Linux/macOS gates pending |
 | Pi sessions/transcripts | NOT_STARTED | Repository/service/reconciler seams planned | None | None | None |
 | Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
 | Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
@@ -102,3 +102,11 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - Focused regression run: 15 tests, 14 pass, 1 skip because this Windows account lacks symlink creation privilege (`WinError 1314`).
 - File Manager subsystem run: 69 tests pass, 2 documented skips; traversal now returns HTTP 403 while Unicode/special-character CRUD remains green.
 - Raw logs: `path_policy_red.log`, `path_policy_green.log`, `path_policy_subsystem.log`, and `path_policy_file_manager.log`.
+
+### 2026-12-04 - Pi pending-request registry vertical slice
+
+- Added `lantern/agent/runtime/pending_requests.py` and moved Pi RPC request correlation out of `LanternBotManager`.
+- The registry now owns registration, exact timeout ownership, response completion, individual failure, and atomic fail-all behavior.
+- Fixed the response-at-timeout race so a completion that wins the deadline cannot be misreported as a timeout.
+- Focused manager/websocket run: 31/31 pass. Broader Pi subsystem: 104 run, 96 pass, 8 documented opt-in skips, 0 failures/errors.
+- Raw logs: `pending_registry_red.log`, `pending_registry_unit.log`, `pending_registry_focused.log`, and `pending_registry_pi.log`.

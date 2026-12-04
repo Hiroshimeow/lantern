@@ -11,21 +11,14 @@ import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
+from .agent.runtime import PendingRequestRegistry
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
-
-
-@dataclass
-class _Pending:
-    event: threading.Event
-    response: Optional[dict[str, Any]] = None
-    error: Optional[BaseException] = None
 
 
 def extract_message_structured(msg: dict[str, Any]) -> dict[str, Any]:
@@ -342,7 +335,7 @@ class LanternBotManager:
         self.proc: Optional[subprocess.Popen[str]] = None
         self.reader: Optional[threading.Thread] = None
         self.stderr_reader: Optional[threading.Thread] = None
-        self.pending: dict[str, _Pending] = {}
+        self.pending_requests = PendingRequestRegistry()
         self.stderr_tail: deque[str] = deque(maxlen=120)
         self.last_state: dict[str, Any] = {}
         self.streaming = False
@@ -2758,14 +2751,12 @@ class LanternBotManager:
                 if not isinstance(event, dict):
                     continue
                 req_id = str(event.get("id") or "")
-                pending = None
-                if event.get("type") == "response" and req_id:
-                    with self.lock:
-                        pending = self.pending.pop(req_id, None)
-                    if pending is not None:
-                        pending.response = event
-                        pending.event.set()
-                        continue
+                if (
+                    event.get("type") == "response"
+                    and req_id
+                    and self.pending_requests.resolve(req_id, event)
+                ):
+                    continue
                 typ = str(event.get("type") or "")
                 if typ == "agent_start":
                     if not self._turn_assistant_saved and (self._turn_stream_text or self._turn_stream_tools or self._turn_stream_blocks):
@@ -3051,16 +3042,12 @@ class LanternBotManager:
             if newly_unsupported:
                 setattr(error, "_retry_without_flags", True)
             with self.lock:
-                is_current_proc = (self.proc is proc)
-                waiting = list(self.pending.values()) if is_current_proc else []
+                is_current_proc = self.proc is proc
                 if is_current_proc:
-                    self.pending.clear()
                     self.proc = None
             if not is_current_proc:
                 return
-            for item in waiting:
-                item.error = error
-                item.event.set()
+            self.pending_requests.fail_all(error)
             self.streaming = False
             if newly_unsupported or is_bad_session:
                 threading.Thread(target=self.ensure_started, daemon=True).start()
@@ -3102,13 +3089,11 @@ class LanternBotManager:
         payload = {k: v for k, v in command.items() if k != "_retried_flags"}
         req_id = str(payload.get("id") or uuid4().hex)
         payload["id"] = req_id
-        pending = _Pending(threading.Event())
+        pending = self.pending_requests.register(req_id)
         with self.lock:
-            self.pending[req_id] = pending
             proc = self.proc
         if not proc or not proc.stdin:
-            with self.lock:
-                self.pending.pop(req_id, None)
+            self.pending_requests.discard(req_id)
             raise RuntimeError("LanternBot runtime stdin unavailable")
         try:
             raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -3116,14 +3101,15 @@ class LanternBotManager:
                 proc.stdin.write(raw)
                 proc.stdin.flush()
         except Exception:
-            with self.lock:
-                self.pending.pop(req_id, None)
+            self.pending_requests.discard(req_id)
             raise
         wait = self.request_timeout if timeout is None else max(0.1, float(timeout))
         if not pending.event.wait(wait):
-            with self.lock:
-                self.pending.pop(req_id, None)
-            raise TimeoutError(f"LanternBot runtime request timed out: {payload.get('type')}")
+            if self.pending_requests.expire(req_id, pending):
+                raise TimeoutError(f"LanternBot runtime request timed out: {payload.get('type')}")
+            # A response or shutdown claimed completion at the deadline. Registry
+            # completion is signaled while holding its lock, so this is non-blocking.
+            pending.event.wait()
         if pending.error:
             if getattr(pending.error, "_retry_without_flags", False) and not command.get("_retried_flags"):
                 self.stderr_tail.clear()
@@ -5153,11 +5139,7 @@ class LanternBotManager:
         with self.lock:
             proc = self.proc
             self.proc = None
-            waiting = list(self.pending.values())
-            self.pending.clear()
-        for item in waiting:
-            item.error = RuntimeError("LanternBot process restarted")
-            item.event.set()
+        self.pending_requests.fail_all(RuntimeError("LanternBot process restarted"))
         if proc:
             try:
                 if proc.stdin:
@@ -5199,16 +5181,12 @@ class LanternBotManager:
             self._child_bots.clear()
             proc = self.proc
             self.proc = None
-            waiting = list(self.pending.values())
-            self.pending.clear()
+        self.pending_requests.fail_all(RuntimeError("LanternBot manager closed"))
         for child in children:
             try:
                 child.close()
             except Exception:
                 pass
-        for item in waiting:
-            item.error = RuntimeError("LanternBot manager closed")
-            item.event.set()
         if not proc:
             return
         try:
