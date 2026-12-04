@@ -7,7 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from lantern.agent.session import SessionRepository, TranscriptPipeline
+from lantern.agent.session import SessionRepository, SessionService, TranscriptPipeline
 from lantern.pi_chat import LanternBotManager
 from lantern.bot_config import LanternBotConfig
 from lantern.working_copy import WorkingCopyStore
@@ -49,40 +49,105 @@ class LanternBotManagerTests(unittest.TestCase):
 
     def test_session_components_injection_and_child_inheritance(self):
         repository = SessionRepository(cache_limit=3)
+        session_base = Path(self.tmp.name) / "injected-sessions"
+        service = SessionService(session_base, repository=repository)
         transcript = TranscriptPipeline()
         fake = Path(__file__).with_name("fake_pi_rpc.py")
         root_manager = LanternBotManager(
             self.root,
             lambda _event: None,
             work_store=self.work,
-            session_dir=Path(self.tmp.name) / "injected-sessions",
+            session_dir=session_base,
             argv_override=[sys.executable, "-u", str(fake)],
             request_timeout=3,
             usage_path=Path(self.tmp.name) / "injected-usage.json",
             session_repository=repository,
+            session_service=service,
             transcript_pipeline=transcript,
         )
         child_manager = LanternBotManager(
             self.root,
             lambda _event: None,
             work_store=self.work,
-            session_dir=Path(self.tmp.name) / "injected-sessions",
+            session_dir=session_base,
             argv_override=[sys.executable, "-u", str(fake)],
             request_timeout=3,
             usage_path=Path(self.tmp.name) / "injected-child-usage.json",
             client_session_id="child",
             parent_bot=root_manager,
             session_repository=SessionRepository(cache_limit=1),
+            session_service=SessionService(
+                session_base,
+                repository=SessionRepository(cache_limit=1),
+            ),
             transcript_pipeline=TranscriptPipeline(),
         )
         try:
             self.assertIs(root_manager.session_repository, repository)
             self.assertIs(child_manager.session_repository, repository)
+            self.assertIs(root_manager.session_service, service)
+            self.assertIs(child_manager.session_service, service)
             self.assertIs(root_manager.transcript_pipeline, transcript)
             self.assertIs(child_manager.transcript_pipeline, transcript)
         finally:
             child_manager.close()
             root_manager.close()
+
+    def test_session_service_drives_lan_rename_and_delete_metadata(self):
+        session_id = "lan-session-id"
+        session_dir = self.manager._scope_session_dir("lan")
+        session_dir.mkdir(parents=True, exist_ok=True)
+        session_path = session_dir / "opaque-lan.jsonl"
+        session_path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session",
+                            "version": 3,
+                            "id": session_id,
+                            "lantern": True,
+                            "cwd": str(self.manager._scope_cwd("lan")),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {
+                            "type": "message",
+                            "sessionId": session_id,
+                            "message": {"role": "user", "content": "Xin ch?o ???"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        renamed = self.manager.rename_session(
+            session_id,
+            "  [Lan]-??c bi?t ???  ",
+            session_path=str(session_path),
+            viewer_scope="local",
+        )
+        self.assertEqual(renamed["name"], "??c bi?t ???")
+        self.assertEqual(
+            self.manager.session_service.load_names("lan"),
+            {
+                session_id: "??c bi?t ???",
+                session_path.stem: "??c bi?t ???",
+            },
+        )
+
+        deleted = self.manager.delete_session(
+            session_id,
+            session_path=str(session_path),
+            viewer_scope="local",
+        )
+        self.assertFalse(session_path.exists())
+        self.assertIn(str(session_path.resolve()), deleted["deletedFiles"])
+        self.assertEqual(self.manager.session_service.load_names("lan"), {})
 
     def test_state_starts_process_and_persists_session(self):
         state = self.manager.get_state()

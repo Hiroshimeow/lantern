@@ -17,6 +17,7 @@ from uuid import uuid4
 from .agent.runtime import PiRuntime
 from .agent.session import (
     SessionRepository,
+    SessionService,
     TranscriptPipeline,
     extract_message_structured,
     parse_task_notifications,
@@ -60,6 +61,7 @@ class LanternBotManager:
         parent_bot: Optional["LanternBotManager"] = None,
         access_scope: str = "local",
         session_repository: Optional[SessionRepository] = None,
+        session_service: Optional[SessionService] = None,
         transcript_pipeline: Optional[TranscriptPipeline] = None,
     ) -> None:
         self.root = Path(root).resolve()
@@ -97,10 +99,26 @@ class LanternBotManager:
             self.base_session_dir = raw_sdir.parent.resolve()
         else:
             self.base_session_dir = raw_sdir
-        if self.access_scope == "lan":
-            self.session_dir = (self.base_session_dir / "lan").resolve()
+        if parent_bot is not None:
+            self.session_service = parent_bot.session_service
+            self.session_repository = self.session_service.repository
+        elif session_service is not None:
+            if session_service.base_session_dir != self.base_session_dir:
+                raise ValueError("session service base directory does not match session_dir")
+            if (
+                session_repository is not None
+                and session_service.repository is not session_repository
+            ):
+                raise ValueError("session service and repository must share one repository")
+            self.session_service = session_service
+            self.session_repository = session_service.repository
         else:
-            self.session_dir = self.base_session_dir
+            self.session_repository = session_repository or SessionRepository()
+            self.session_service = SessionService(
+                self.base_session_dir,
+                repository=self.session_repository,
+            )
+        self.session_dir = self.session_service.scope_dir(self.access_scope)
         self.shared_registry_path: Path = self.base_session_dir / "lantern-shared.json"
         self.rebind_emit(emit)
         state_fname = f"lantern-active-{self.client_session_id}.json" if self.client_session_id else "lantern-active.json"
@@ -119,11 +137,6 @@ class LanternBotManager:
         self.selection_initialized: set[str] = set()
         self.lock = threading.RLock()
         self.runtime = PiRuntime()
-        self.session_repository = (
-            parent_bot.session_repository
-            if parent_bot is not None
-            else (session_repository if session_repository is not None else SessionRepository())
-        )
         self.transcript_pipeline = (
             parent_bot.transcript_pipeline
             if parent_bot is not None
@@ -191,11 +204,7 @@ class LanternBotManager:
         _SESSION_REPOSITORY.atomic_write_text(target, content)
 
     def _scope_session_dir(self, scope: Optional[str] = None) -> Path:
-        eff = str(scope or self.access_scope or "local").strip().lower()
-        base = getattr(self, "base_session_dir", self.session_dir)
-        if eff == "lan":
-            return (base / "lan").resolve()
-        return base
+        return self.session_service.scope_dir(scope, default=self.access_scope)
 
     def _scope_cwd(self, scope: Optional[str] = None) -> Path:
         eff = str(scope or self.access_scope or "local").strip().lower()
@@ -653,28 +662,23 @@ class LanternBotManager:
         """Compatibility wrapper; session identity parsing belongs to SessionRepository."""
         return self.session_repository.extract_session_id(fpath)
 
-    def _find_session_file_in_dir(self, sdir: Path, session_id: str = "", session_path: str = "") -> Optional[Path]:
-        if session_path:
-            try:
-                cp = Path(session_path).expanduser().resolve()
-                if cp.is_file() and cp.parent.resolve() == sdir.resolve():
-                    return cp
-            except Exception:
-                pass
-        clean_id = str(session_id or "").strip()
-        if not clean_id and session_path:
-            clean_id = Path(session_path).stem
-        if not clean_id or not sdir.is_dir():
-            return None
-        direct = (sdir / f"{clean_id}.jsonl").resolve()
-        if direct.is_file():
-            return direct
-        for fp in sorted(sdir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True):
-            if fp.stem == clean_id or fp.stem.endswith(f"_{clean_id}"):
-                return fp.resolve()
-            if self._extract_session_id_from_file(fp) == clean_id:
-                return fp.resolve()
-        return None
+    def _find_session_file_in_dir(
+        self,
+        sdir: Path,
+        session_id: str = "",
+        session_path: str = "",
+    ) -> Optional[Path]:
+        resolved_dir = Path(sdir).resolve(strict=False)
+        scope = (
+            "lan"
+            if resolved_dir == self.session_service.scope_dir("lan")
+            else "local"
+        )
+        return self.session_service.find_file(
+            scope,
+            session_id=session_id,
+            session_path=session_path,
+        )
 
     def _materialize_session_file_if_needed(self, bot_inst: "LanternBotManager", sdir: Path, session_id: str) -> Path:
         existing = self._find_session_file_in_dir(sdir, session_id, bot_inst._saved_session_file() or "")
@@ -1082,7 +1086,7 @@ class LanternBotManager:
             return cur_bot
 
     def _load_session_names(self, scope: Optional[str] = None) -> dict[str, str]:
-        return self.session_repository.load_names(self._scope_session_dir(scope))
+        return self.session_service.load_names(scope or self.access_scope)
 
     def rename_session(
         self,
@@ -1095,33 +1099,20 @@ class LanternBotManager:
     ) -> dict[str, Any]:
         root_bot = self._parent_bot or self
         clean_id = str(session_id or "").strip()
-        clean_name = str(name or "").strip()[:120]
-        if clean_name.startswith("[Lan]-"):
-            clean_name = clean_name[len("[Lan]-"):].strip()
-        target_scope = str(scope or "").strip().lower()
-        if target_scope not in ("local", "lan"):
-            lan_sdir = root_bot._scope_session_dir("lan")
-            if session_path and Path(session_path).expanduser().resolve().is_relative_to(lan_sdir):
-                target_scope = "lan"
-            elif root_bot._find_session_file_in_dir(lan_sdir, clean_id, session_path) is not None and root_bot._find_session_file_in_dir(root_bot._scope_session_dir("local"), clean_id, session_path) is None:
-                target_scope = "lan"
-            else:
-                target_scope = self.access_scope or "local"
-        sdir = root_bot._scope_session_dir(target_scope)
+        target_scope = root_bot.session_service.infer_scope(
+            requested_scope=scope,
+            session_id=clean_id,
+            session_path=session_path,
+            default_scope=self.access_scope or "local",
+        )
         with root_bot.lock:
-            names = root_bot._load_session_names(target_scope)
-            if clean_id:
-                if clean_name:
-                    names[clean_id] = clean_name
-                else:
-                    names.pop(clean_id, None)
-            if session_path:
-                stem = Path(session_path).stem
-                if clean_name:
-                    names[stem] = clean_name
-                else:
-                    names.pop(stem, None)
-            self.session_repository.save_names(sdir, names)
+            renamed = root_bot.session_service.rename_metadata(
+                target_scope,
+                session_id=clean_id,
+                name=name,
+                session_path=session_path,
+            )
+        clean_name = renamed.name
         list_sc = str(viewer_scope or scope or self.access_scope or "local").strip().lower()
         try:
             root_bot._raw_emit({"type": "chat_sessions_changed", "sessionId": clean_id})
@@ -1148,16 +1139,12 @@ class LanternBotManager:
         promote direct children to root sessions without modifying their mtime."""
         root_bot = self._parent_bot or self
         clean_id = str(session_id or "").strip()
-        target_scope = str(scope or "").strip().lower()
-        lan_sdir = root_bot._scope_session_dir("lan")
-        local_sdir = root_bot._scope_session_dir("local")
-        if target_scope not in ("local", "lan"):
-            if session_path and Path(session_path).expanduser().resolve().is_relative_to(lan_sdir):
-                target_scope = "lan"
-            elif root_bot._find_session_file_in_dir(lan_sdir, clean_id, session_path) is not None and root_bot._find_session_file_in_dir(local_sdir, clean_id, session_path) is None:
-                target_scope = "lan"
-            else:
-                target_scope = self.access_scope or "local"
+        target_scope = root_bot.session_service.infer_scope(
+            requested_scope=scope,
+            session_id=clean_id,
+            session_path=session_path,
+            default_scope=self.access_scope or "local",
+        )
         sdir = root_bot._scope_session_dir(target_scope)
         cur_sid = self.current_session_id()
         deleted_ids: set[str] = {clean_id} if clean_id else set()
@@ -1239,17 +1226,13 @@ class LanternBotManager:
                         deleted_files.append(str(fp))
                 except Exception:
                     pass
-            names = root_bot._load_session_names(target_scope)
-            changed_names = False
-            for k in list(names.keys()):
-                if k in deleted_ids or (session_path and k == Path(session_path).stem):
-                    names.pop(k, None)
-                    changed_names = True
-            if changed_names:
-                try:
-                    self.session_repository.save_names(sdir, names)
-                except Exception:
-                    pass
+            aliases = set(deleted_ids)
+            if session_path:
+                aliases.add(Path(session_path).stem)
+            try:
+                root_bot.session_service.remove_metadata(target_scope, aliases)
+            except Exception:
+                pass
             reg = root_bot.shared_sessions()
             reg_changed = False
             for del_sid in deleted_ids:
