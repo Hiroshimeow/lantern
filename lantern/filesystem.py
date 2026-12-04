@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
 from .files.path_policy import InvalidPath, PathPolicy
+from .search import ReconcileResult, SearchIndexService, SQLiteMetadataIndex
 
 class BadRequest(ValueError):
     pass
@@ -25,7 +26,54 @@ class FileService:
         self.cfg = config
         self.plugin = plugin
         self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
+        configured_cache = getattr(config, "cache_dir", None)
+        configured_path = getattr(config, "config_path", None)
+        self._search_service = SearchIndexService(
+            config.root,
+            cache_dir=Path(configured_cache) if configured_cache else None,
+            config_path=Path(configured_path) if configured_path else None,
+        )
+        # Compatibility aliases for existing diagnostics/tests. Search lifecycle
+        # ownership remains inside SearchIndexService.
+        self._search_database_path = self._search_service.database_path
 
+    @property
+    def search_index(self) -> Optional[SQLiteMetadataIndex]:
+        return self._search_service.index
+
+    @property
+    def _search_thread(self):
+        return self._search_service.worker_thread
+
+    @property
+    def _search_watcher(self):
+        return self._search_service.watcher
+
+    def _ensure_search_index(self) -> SQLiteMetadataIndex:
+        return self._search_service.ensure_index()
+
+    def start_search_index(self, *, reconcile_interval_sec: float = 300.0) -> bool:
+        return self._search_service.start(
+            reconcile_interval_sec=reconcile_interval_sec
+        )
+
+    def notify_search_upsert(self, path: Path) -> None:
+        self._search_service.notify_upsert(path)
+
+    def notify_search_remove(self, logical_path: str) -> None:
+        self._search_service.notify_remove(logical_path)
+
+    def notify_search_move(self, old_logical_path: str, new_path: Path) -> None:
+        self._search_service.notify_move(old_logical_path, new_path)
+
+    def reconcile_search_index(self, *, cancel_event=None) -> ReconcileResult:
+        return self._search_service.reconcile(cancel_event=cancel_event)
+
+    def search_index_status(self) -> Dict[str, Any]:
+        return self._search_service.status()
+
+    def close(self) -> None:
+        self._search_service.close()
 
     def plugin_config_path(self) -> Path:
         try:
@@ -205,9 +253,11 @@ class FileService:
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest, follow_symlinks=False)
+        self.notify_search_upsert(dest)
         return dest
 
     def move_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
+        old_logical = self.rel_path_for_path(src)
         final_name = self.clean_component(name if name is not None else src.name)
         dest = self.conflict_target(dest_dir / final_name, conflict)
         if dest is None:
@@ -217,6 +267,7 @@ class FileService:
             self.remove_existing_target(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dest))
+        self.notify_search_move(old_logical, dest)
         return dest
 
     def duplicate_name(self, src: Path) -> str:
@@ -345,6 +396,7 @@ class FileService:
                         skipped += 1
                     else:
                         written += 1
+            self.notify_search_upsert(dest)
             return {"ok": True, "format": "zip", "written": written, "skipped": skipped}
         if tarfile.is_tarfile(archive_path):
             with tarfile.open(archive_path) as tf:
@@ -366,6 +418,7 @@ class FileService:
                         skipped += 1
                     else:
                         written += 1
+            self.notify_search_upsert(dest)
             return {"ok": True, "format": "tar", "written": written, "skipped": skipped}
         raise BadRequest("unsupported archive; use zip/tar/tar.gz/tgz/tbz2/txz")
 
@@ -562,6 +615,93 @@ class FileService:
             return (ext, lname)
         return lname
 
+    def _list_indexed_search_page(
+        self,
+        path: Path,
+        *,
+        offset: int,
+        limit: int,
+        sort_mode: str,
+        query: str,
+        folders_first: bool,
+        recursive_depth: Optional[int],
+        show_hidden: Optional[bool],
+        show_system: Optional[bool],
+    ) -> Optional[Tuple[List[Dict[str, Any]], int, bool, int, int]]:
+        """Serve one recursive-search page from the persistent metadata index.
+
+        Missing or type-changed rows are repaired before a page is emitted so
+        pagination never advances across rows removed during the same request.
+        """
+        index = self.search_index
+        if index is None or not index.ready:
+            return None
+        scope_path = self.rel_path_for_path(path)
+        effective_hidden = self.cfg.show_hidden if show_hidden is None else bool(show_hidden)
+        effective_system = self.cfg.show_system if show_system is None else bool(show_system)
+        errors = 0
+        try:
+            for _attempt in range(3):
+                page = index.search(
+                    query,
+                    scope_path=scope_path,
+                    scope="subtree",
+                    recursive_depth=recursive_depth,
+                    offset=offset,
+                    limit=limit,
+                    sort_mode=sort_mode,
+                    folders_first=folders_first,
+                    show_hidden=effective_hidden,
+                    show_system=effective_system,
+                )
+                if page.total == 0 and self._search_service.refresh_scope_if_changed(path):
+                    continue
+                stale: list[str] = []
+                changed: list[Path] = []
+                validated: list[tuple[dict[str, Any], Path, os.stat_result, bool]] = []
+                for item in page.items:
+                    logical = str(item.get("logical_path") or "")
+                    try:
+                        parts = self.path_policy.logical_parts(logical)
+                        candidate = self.cfg.root.joinpath(*parts)
+                        if candidate.is_symlink() or self.is_protected_config(candidate):
+                            raise FileNotFoundError(logical)
+                        stat_result = candidate.stat()
+                        is_dir = candidate.is_dir()
+                        if is_dir != bool(item.get("is_dir")):
+                            changed.append(candidate)
+                            continue
+                        validated.append((item, candidate, stat_result, is_dir))
+                    except (OSError, PermissionError, InvalidPath):
+                        stale.append(logical)
+                if not stale and not changed:
+                    out = [
+                        self.entry_to_json(
+                            candidate,
+                            str(item.get("name") or candidate.name),
+                            stat_result,
+                            is_dir,
+                            path,
+                        )
+                        for item, candidate, stat_result, is_dir in validated
+                    ]
+                    return (
+                        out,
+                        page.offset + len(page.items),
+                        page.has_more,
+                        errors,
+                        page.total,
+                    )
+                for logical in stale:
+                    index.remove_logical_path(logical)
+                for candidate in changed:
+                    index.upsert_path(candidate)
+                errors += len(stale) + len(changed)
+            return None
+        except Exception as exc:
+            self._search_service.record_error(exc)
+            return None
+
     def list_entries_page(self, path: Path, offset: int, limit: int, sort_mode: str, query: str, folders_first: Optional[bool] = None, recursive_depth: Optional[int] = 0, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None, media_filter: str = "") -> Tuple[List[Dict[str, Any]], int, bool, int, int]:
         offset = max(0, int(offset or 0))
         limit = max(20, min(int(limit or 220), 1000))
@@ -598,6 +738,21 @@ class FileService:
                 return
             key = self.sort_key_for(name, is_dir, st, sort_mode, p)
             rows.append((is_dir, key, name.lower(), name, st, p))
+
+        if recursive_enabled and not mf:
+            indexed = self._list_indexed_search_page(
+                path,
+                offset=offset,
+                limit=limit,
+                sort_mode=sort_mode,
+                query=query,
+                folders_first=folders_first,
+                recursive_depth=recursive_depth,
+                show_hidden=show_hidden,
+                show_system=show_system,
+            )
+            if indexed is not None:
+                return indexed
 
         if recursive_enabled:
             eff_show_hidden = self.cfg.show_hidden if show_hidden is None else bool(show_hidden)
@@ -684,6 +839,8 @@ class FileService:
                 if st is None:
                     st = p.stat()
                 out.append(self.entry_to_json(p, name, st, is_dir, path if recursive_enabled else None))
+                if recursive_enabled and self.search_index is not None and self.search_index.ready:
+                    self.notify_search_upsert(p)
             except OSError:
                 errors += 1
         return out, offset + len(out), has_more, errors, total

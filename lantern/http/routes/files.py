@@ -220,6 +220,7 @@ class FilesRoutes:
                     tmp.unlink(missing_ok=True)
                 except Exception:
                     pass
+        self.app.files.notify_search_upsert(dest)
         self.send_json(200, {"ok": True, "file": self.app.files.rel_url_for_path(dest), "bytes": written})
 
 
@@ -590,6 +591,7 @@ class FilesRoutes:
             self._clear_cancel(clean_id)
             self._write_upload_outcome(clean_id, record)
             shutil.rmtree(stage, ignore_errors=True)
+            self.app.files.notify_search_upsert(final_dest)
         self.send_json(200, {"ok": True, "id": clean_id, **record})
 
     def api_upload_abort(self) -> None:
@@ -630,6 +632,7 @@ class FilesRoutes:
         with open(tmp, "w", encoding="utf-8", newline="") as f:
             f.write(content)
         os.replace(tmp, target)
+        self.app.files.notify_search_upsert(target)
         self.send_json(200, {"ok": True})
 
     def api_mkdir(self) -> None:
@@ -639,6 +642,7 @@ class FilesRoutes:
         dest = (base / name).resolve()
         dest.relative_to(self.app.config.root.resolve())
         dest.mkdir(parents=True, exist_ok=False)
+        self.app.files.notify_search_upsert(dest)
         self.send_json(200, {"ok": True, "path": self.app.files.rel_url_for_path(dest)})
 
     def api_newfile(self) -> None:
@@ -651,6 +655,7 @@ class FilesRoutes:
             self.send_json(409, {"error": "file already exists"}); return
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text("", encoding="utf-8")
+        self.app.files.notify_search_upsert(dest)
         self.send_json(200, {"ok": True, "edit_url": self.app.files.rel_url_for_path(dest) + "?edit=1"})
 
     def api_rename(self) -> None:
@@ -665,6 +670,7 @@ class FilesRoutes:
             self.send_json(409, {"error": "target exists"}); return
         old_rel = self.app.files.rel_url_for_path(target).lstrip("/")
         target.rename(dest)
+        self.app.files.notify_search_move(old_rel, dest)
         new_rel = self.app.files.rel_url_for_path(dest).lstrip("/")
         if getattr(self.app, "work", None) is not None:
             try:
@@ -757,6 +763,7 @@ class FilesRoutes:
         for src, dest in planned:
             old_rel = self.app.files.rel_url_for_path(src).lstrip("/")
             src.rename(dest)
+            self.app.files.notify_search_move(old_rel, dest)
             new_rel = self.app.files.rel_url_for_path(dest).lstrip("/")
             if getattr(self.app, "work", None) is not None:
                 try:
@@ -838,6 +845,7 @@ class FilesRoutes:
                         except Exception:
                             pass
                 os.replace(tmp_zip, dest_zip)
+                self.app.files.notify_search_upsert(dest_zip)
             finally:
                 if tmp_zip.exists():
                     try:
@@ -895,6 +903,7 @@ class FilesRoutes:
             if target.is_dir():
                 shutil.rmtree(target)
                 deleted += 1
+                self.app.files.notify_search_remove(rel_del)
                 if getattr(self.app, "work", None) is not None:
                     try:
                         self.app.work.notify_deleted(rel_del)
@@ -903,6 +912,7 @@ class FilesRoutes:
             elif target.exists():
                 target.unlink()
                 deleted += 1
+                self.app.files.notify_search_remove(rel_del)
                 if getattr(self.app, "work", None) is not None:
                     try:
                         self.app.work.notify_deleted(rel_del)

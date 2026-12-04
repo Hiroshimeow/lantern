@@ -35,6 +35,15 @@ class LanternHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             return
         super().handle_error(request, client_address)
 
+    def server_close(self) -> None:
+        """Close the application resources owned by this server exactly once."""
+        try:
+            super().server_close()
+        finally:
+            close = getattr(self.app, "close", None)
+            if callable(close):
+                close()
+
 
 class Handler(
     AppRoutes,

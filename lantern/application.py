@@ -59,7 +59,10 @@ class Application:
             try:
                 self.bot.close()
             finally:
-                self.terminal.kill_all()
+                try:
+                    self.terminal.kill_all()
+                finally:
+                    self.files.close()
 
 
 def make_application(config: AppConfig, *, no_password: bool = False,
@@ -82,10 +85,12 @@ def make_application(config: AppConfig, *, no_password: bool = False,
     media = MediaService(config, files)
     views = ViewService(config, files, media)
     crop = CropService(files)
-    return Application(config, ws, access, terminal, bot, scm, work,
-                       files, media, views, crop, plugin,
-                       threading.BoundedSemaphore(value=2),
-                       (Path(__file__).resolve().parents[1] / "static").resolve())
+    app = Application(config, ws, access, terminal, bot, scm, work,
+                      files, media, views, crop, plugin,
+                      threading.BoundedSemaphore(value=2),
+                      (Path(__file__).resolve().parents[1] / "static").resolve())
+    files.start_search_index()
+    return app
 
 
 def main():
