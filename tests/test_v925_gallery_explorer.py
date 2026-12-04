@@ -643,6 +643,37 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             time.sleep(0.1)
         raise AssertionError(f"Timed out waiting for: {js_expr}")
 
+    def _wait_browser_operation(
+        self,
+        kind: str,
+        source: str,
+        timeout: float = 8.0,
+    ) -> dict:
+        timeout_ms = max(1000, int(timeout * 1000))
+        kind_json = json.dumps(kind)
+        source_json = json.dumps(source)
+        return self.cdp.eval_js(f"""
+          (async () => {{
+            const deadline = Date.now() + {timeout_ms};
+            while (Date.now() < deadline) {{
+              await window.LanternOperations.refresh({{ throwOnError: true }});
+              const operation = window.LanternOperations.snapshot().operations.find(item =>
+                item.command?.kind === {kind_json}
+                && Array.isArray(item.command?.sources)
+                && item.command.sources.includes({source_json})
+              );
+              if (operation) {{
+                return window.LanternOperations.waitForTerminal(operation.id, {{
+                  timeoutMs: Math.max(1000, deadline - Date.now()),
+                  intervalMs: 50,
+                }});
+              }}
+              await new Promise(resolve => window.setTimeout(resolve, 50));
+            }}
+            throw new Error('Operation did not appear: ' + {kind_json} + ' ' + {source_json});
+          }})()
+        """)
+
     def test_full_windows_explorer_ux_in_real_chromium(self):
         self.cdp.call("Page.navigate", {"url": self.base + "/"})
         time.sleep(0.8)
@@ -910,10 +941,9 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         """)
         self.assertEqual(drag_copy["payload"]["version"], 1)
         self.assertEqual(drag_copy["payload"]["paths"][0]["path"], "drag_copy.txt")
+        copy_operation = self._wait_browser_operation("copy", "drag_copy.txt")
+        self.assertEqual(copy_operation["state"], "completed", copy_operation.get("error"))
         copy_target = self.root / "DragTarget" / "drag_copy.txt"
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and not copy_target.is_file():
-            time.sleep(0.05)
         self.assertTrue(copy_target.is_file(), "modifier-copy drag did not publish target")
         self.assertTrue((self.root / "drag_copy.txt").is_file(), "copy drag removed source")
         self.assertEqual(copy_target.read_text(encoding="utf-8"), "copy by drag")
@@ -941,13 +971,14 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
           })()
         """)
         self.assertEqual(drag_move["paths"][0]["path"], "drag_move.txt")
+        move_operation = self._wait_browser_operation("move", "drag_move.txt")
+        self.assertEqual(move_operation["state"], "completed", move_operation.get("error"))
+        move_source = self.root / "drag_move.txt"
         move_target = self.root / "DragTarget" / "drag_move.txt"
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and not move_target.is_file():
-            time.sleep(0.05)
         self.assertTrue(move_target.is_file(), "tree-target move drag did not publish target")
-        self.assertFalse((self.root / "drag_move.txt").exists(), "move drag retained source")
+        self.assertFalse(move_source.exists(), "move drag retained source")
         self.assertEqual(move_target.read_text(encoding="utf-8"), "move by drag")
+        self.cdp.eval_js("(async () => { await window.softRefresh(); return true; })()")
 
         # 3d. Keyboard range selection, ContextMenu key, and touch long-press share one model.
         self.cdp.eval_js("window.navigateToFolder('')")
