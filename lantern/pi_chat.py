@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections import deque
@@ -16,9 +15,13 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from .agent.runtime import PiRuntime
+from .agent.session import SessionRepository
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
+
+
+_SESSION_REPOSITORY = SessionRepository()
 
 
 def extract_message_structured(msg: dict[str, Any]) -> dict[str, Any]:
@@ -269,6 +272,7 @@ class LanternBotManager:
         client_session_id: str = "",
         parent_bot: Optional["LanternBotManager"] = None,
         access_scope: str = "local",
+        session_repository: Optional[SessionRepository] = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.access_scope = "lan" if str(access_scope or "").strip().lower() == "lan" else "local"
@@ -327,6 +331,11 @@ class LanternBotManager:
         self.selection_initialized: set[str] = set()
         self.lock = threading.RLock()
         self.runtime = PiRuntime()
+        self.session_repository = (
+            parent_bot.session_repository
+            if parent_bot is not None
+            else (session_repository if session_repository is not None else SessionRepository())
+        )
         self.turn_lock = threading.RLock()
         self.turn_rel: Optional[str] = None
         self.turn_last_hash: Optional[str] = None
@@ -381,32 +390,8 @@ class LanternBotManager:
 
     @staticmethod
     def _atomic_write_text(target: Path, content: str) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=f".{target.stem}-", suffix=".tmp", dir=str(target.parent))
-        tmp_path = Path(tmp)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(content)
-                fh.flush()
-                try:
-                    os.fsync(fh.fileno())
-                except OSError:
-                    pass
-            for attempt in range(8):
-                try:
-                    os.replace(tmp_path, target)
-                    tmp_path = None
-                    break
-                except (PermissionError, OSError):
-                    if attempt == 7:
-                        raise
-                    time.sleep(0.025 * (attempt + 1))
-        finally:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        """Compatibility wrapper; durable session writes belong to SessionRepository."""
+        _SESSION_REPOSITORY.atomic_write_text(target, content)
 
     def _scope_session_dir(self, scope: Optional[str] = None) -> Path:
         eff = str(scope or self.access_scope or "local").strip().lower()
@@ -440,7 +425,7 @@ class LanternBotManager:
                     if alt.is_file():
                         cand_path = alt
                 if cand_path and cand_path.is_file():
-                    self._atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+                    self.session_repository.atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
                     self._switched_session_override = {"sessionId": sid or cand_path.stem, "sessionFile": str(cand_path)}
                     self.last_state["sessionId"] = sid or cand_path.stem
                     self.last_state["sessionFile"] = str(cand_path)
@@ -478,7 +463,7 @@ class LanternBotManager:
         prefs.update(patch)
         try:
             with self.lock:
-                self._atomic_write_text(self.prefs_path, json.dumps(prefs, ensure_ascii=False, indent=2) + "\n")
+                self.session_repository.atomic_write_text(self.prefs_path, json.dumps(prefs, ensure_ascii=False, indent=2) + "\n")
         except Exception:
             pass
         return prefs
@@ -862,32 +847,14 @@ class LanternBotManager:
 
     def _save_shared_sessions(self, mapping: dict[str, str]) -> None:
         root_bot = self._parent_bot or self
-        self._atomic_write_text(
+        self.session_repository.atomic_write_text(
             root_bot.shared_registry_path,
             json.dumps(mapping, ensure_ascii=False, indent=2) + "\n",
         )
 
-    @staticmethod
-    def _extract_session_id_from_file(fpath: Path) -> str:
-        sid = fpath.stem
-        try:
-            if fpath.is_file():
-                with fpath.open("r", encoding="utf-8", errors="replace") as fh:
-                    for idx, line in enumerate(fh):
-                        if idx > 10:
-                            break
-                        line = line.strip()
-                        if not line:
-                            continue
-                        obj = json.loads(line)
-                        if isinstance(obj, dict):
-                            if obj.get("type") == "session" and obj.get("id"):
-                                return str(obj["id"]).strip()
-                            if obj.get("sessionId"):
-                                return str(obj["sessionId"]).strip()
-        except Exception:
-            pass
-        return sid
+    def _extract_session_id_from_file(self, fpath: Path) -> str:
+        """Compatibility wrapper; session identity parsing belongs to SessionRepository."""
+        return self.session_repository.extract_session_id(fpath)
 
     def _find_session_file_in_dir(self, sdir: Path, session_id: str = "", session_path: str = "") -> Optional[Path]:
         if session_path:
@@ -944,7 +911,7 @@ class LanternBotManager:
                 "message": m,
             }, ensure_ascii=False, separators=(",", ":")))
             prev_id = eid
-        self._atomic_write_text(target, "\n".join(lines_out) + "\n")
+        self.session_repository.atomic_write_text(target, "\n".join(lines_out) + "\n")
         return target
 
     def set_session_shared(
@@ -1318,17 +1285,7 @@ class LanternBotManager:
             return cur_bot
 
     def _load_session_names(self, scope: Optional[str] = None) -> dict[str, str]:
-        sdir = self._scope_session_dir(scope)
-        names_file = sdir / "lantern-session-names.json"
-        if not names_file.is_file():
-            return {}
-        try:
-            raw = json.loads(names_file.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return {str(k): str(v) for k, v in raw.items() if str(v).strip()}
-        except Exception:
-            pass
-        return {}
+        return self.session_repository.load_names(self._scope_session_dir(scope))
 
     def rename_session(
         self,
@@ -1354,7 +1311,6 @@ class LanternBotManager:
             else:
                 target_scope = self.access_scope or "local"
         sdir = root_bot._scope_session_dir(target_scope)
-        names_file = sdir / "lantern-session-names.json"
         with root_bot.lock:
             names = root_bot._load_session_names(target_scope)
             if clean_id:
@@ -1368,7 +1324,7 @@ class LanternBotManager:
                     names[stem] = clean_name
                 else:
                     names.pop(stem, None)
-            self._atomic_write_text(names_file, json.dumps(names, ensure_ascii=False, indent=2) + "\n")
+            self.session_repository.save_names(sdir, names)
         list_sc = str(viewer_scope or scope or self.access_scope or "local").strip().lower()
         try:
             root_bot._raw_emit({"type": "chat_sessions_changed", "sessionId": clean_id})
@@ -1406,7 +1362,6 @@ class LanternBotManager:
             else:
                 target_scope = self.access_scope or "local"
         sdir = root_bot._scope_session_dir(target_scope)
-        names_file = sdir / "lantern-session-names.json"
         cur_sid = self.current_session_id()
         deleted_ids: set[str] = {clean_id} if clean_id else set()
         deleted_files: list[str] = []
@@ -1454,7 +1409,7 @@ class LanternBotManager:
                                     hdr.pop("parentSessionId", None)
                                     hdr.pop("forkTurn", None)
                                     raw_lines[0] = json.dumps(hdr, ensure_ascii=False, separators=(",", ":"))
-                                    self._atomic_write_text(fp, "\n".join(raw_lines) + "\n")
+                                    self.session_repository.atomic_write_text(fp, "\n".join(raw_lines) + "\n")
                                     os.utime(fp, (orig_stat.st_atime, orig_stat.st_mtime))
                         except Exception:
                             pass
@@ -1495,7 +1450,7 @@ class LanternBotManager:
                     changed_names = True
             if changed_names:
                 try:
-                    self._atomic_write_text(names_file, json.dumps(names, ensure_ascii=False, indent=2) + "\n")
+                    self.session_repository.save_names(sdir, names)
                 except Exception:
                     pass
             reg = root_bot.shared_sessions()
@@ -1980,61 +1935,8 @@ class LanternBotManager:
 
     @staticmethod
     def _repair_pi_session_file(path: Path) -> bool:
-        """Validate and auto-repair a Pi session .jsonl file. Removes any corrupted
-        lines (such as malformed non-Pi entries missing id/parentId) and promotes a buried
-        session header if needed to prevent 'Error: Session file is not a valid pi session'."""
-        try:
-            if not path.is_file() or path.stat().st_size == 0:
-                return False
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                raw_lines = [l.strip() for l in fh if l.strip()]
-            if not raw_lines:
-                return False
-            header_idx = -1
-            for idx, l in enumerate(raw_lines):
-                try:
-                    obj = json.loads(l)
-                    if isinstance(obj, dict) and obj.get("type") == "session":
-                        header_idx = idx
-                        break
-                except Exception:
-                    continue
-            if header_idx < 0:
-                return False
-            valid_lines = [raw_lines[header_idx]]
-            modified = header_idx != 0
-            for idx, l in enumerate(raw_lines):
-                if idx == header_idx:
-                    continue
-                try:
-                    obj = json.loads(l)
-                    if not isinstance(obj, dict):
-                        modified = True
-                        continue
-                    otype = obj.get("type")
-                    if otype == "session":
-                        modified = True
-                        continue
-                    if otype == "message":
-                        if "id" not in obj and "parentId" not in obj:
-                            modified = True
-                            continue
-                    elif otype not in (
-                        "model_change", "thinking_level_change", "usage",
-                        "compaction", "context_edit", "branch_summary",
-                        "custom", "custom_message", "label", "session_info"
-                    ):
-                        modified = True
-                        continue
-                    valid_lines.append(l)
-                except Exception:
-                    modified = True
-                    continue
-            if modified:
-                LanternBotManager._atomic_write_text(path, "\n".join(valid_lines) + "\n")
-            return True
-        except Exception:
-            return False
+        """Compatibility wrapper; JSONL repair belongs to SessionRepository."""
+        return _SESSION_REPOSITORY.repair_session_file(path)
 
     def _clear_session_file(self) -> None:
         with self.lock:
@@ -2043,7 +1945,7 @@ class LanternBotManager:
                 if self.state_path.is_file():
                     raw = json.loads(self.state_path.read_text(encoding="utf-8"))
                     raw["sessionFile"] = ""
-                    self._atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+                    self.session_repository.atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
             except Exception:
                 pass
 
@@ -2080,7 +1982,7 @@ class LanternBotManager:
                             "sessionFile": str(path),
                         }
                 return ""
-            if not self._repair_pi_session_file(path):
+            if not self.session_repository.repair_session_file(path):
                 try:
                     bak = path.with_suffix(f".corrupted-{int(time.time())}.bak")
                     path.rename(bak)
@@ -2117,44 +2019,9 @@ class LanternBotManager:
         safe_sid = re.sub(r"[^A-Za-z0-9._-]+", "-", sid).strip("-") or "default-session"
         return (self.session_dir / f"{safe_sid}.jsonl").resolve()
 
-    _GLOBAL_JSONL_CACHE: dict[tuple[str, float, int], list[dict[str, Any]]] = {}
-
-    @staticmethod
-    def _load_messages_from_jsonl(jsonl_path: Optional[Path]) -> list[dict[str, Any]]:
-        if not jsonl_path or not jsonl_path.is_file():
-            return []
-        try:
-            st = jsonl_path.stat()
-            ckey = (str(jsonl_path.resolve()), st.st_mtime, st.st_size)
-            cached = LanternBotManager._GLOBAL_JSONL_CACHE.get(ckey)
-            if cached is not None:
-                return [dict(m) for m in cached]
-        except Exception:
-            ckey = None
-        loaded: list[dict[str, Any]] = []
-        try:
-            with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
-                for raw_line in fh:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    msg = obj.get("message") if isinstance(obj.get("message"), dict) else obj
-                    role = str(msg.get("role") or "")
-                    if role in ("user", "assistant", "toolResult", "tool"):
-                        loaded.append(dict(msg))
-        except Exception:
-            pass
-        if ckey is not None:
-            if len(LanternBotManager._GLOBAL_JSONL_CACHE) > 128:
-                LanternBotManager._GLOBAL_JSONL_CACHE.clear()
-            LanternBotManager._GLOBAL_JSONL_CACHE[ckey] = [dict(m) for m in loaded]
-        return loaded
+    def _load_messages_from_jsonl(self, jsonl_path: Optional[Path]) -> list[dict[str, Any]]:
+        """Compatibility wrapper; JSONL parsing/cache belong to SessionRepository."""
+        return self.session_repository.load_messages(jsonl_path)
 
     def _append_message_to_session_jsonl(
         self,
@@ -2309,9 +2176,9 @@ class LanternBotManager:
             }
             serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
             try:
-                self._atomic_write_text(self.state_path, serialized)
+                self.session_repository.atomic_write_text(self.state_path, serialized)
                 if session_file and self.latest_state_path != self.state_path:
-                    self._atomic_write_text(self.latest_state_path, serialized)
+                    self.session_repository.atomic_write_text(self.latest_state_path, serialized)
             except Exception:
                 pass
 
@@ -2524,7 +2391,7 @@ class LanternBotManager:
             self.session_dir.mkdir(parents=True, exist_ok=True)
             try:
                 for sf in list(self.session_dir.glob("*.jsonl")):
-                    if not self._repair_pi_session_file(sf):
+                    if not self.session_repository.repair_session_file(sf):
                         # Only quarantine if the file is not valid JSON message records either
                         loaded_check = self._load_messages_from_jsonl(sf)
                         if not loaded_check:
@@ -2577,7 +2444,7 @@ class LanternBotManager:
                             try:
                                 bp = Path(bad_target)
                                 if bp.is_file():
-                                    if not self._repair_pi_session_file(bp):
+                                    if not self.session_repository.repair_session_file(bp):
                                         bp.rename(bp.with_suffix(f".corrupted-{int(time.time())}.bak"))
                             except Exception:
                                 pass
@@ -2991,7 +2858,7 @@ class LanternBotManager:
                 if bad_target:
                     try:
                         bp = Path(bad_target)
-                        if bp.is_file() and not self._repair_pi_session_file(bp):
+                        if bp.is_file() and not self.session_repository.repair_session_file(bp):
                             bp.rename(bp.with_suffix(f".corrupted-{int(time.time())}.bak"))
                     except Exception:
                         pass
@@ -3593,7 +3460,7 @@ class LanternBotManager:
                         "message": m,
                     }, ensure_ascii=False, separators=(",", ":")))
                     prev_id = eid
-                self._atomic_write_text(jsonl_path, "\n".join(lines_out) + "\n")
+                self.session_repository.atomic_write_text(jsonl_path, "\n".join(lines_out) + "\n")
             except Exception:
                 pass
         try:
@@ -3930,7 +3797,7 @@ class LanternBotManager:
                 }
                 prev_id = eid
                 lines_out.append(json.dumps(rec, ensure_ascii=False, separators=(",", ":")))
-            self._atomic_write_text(fork_path, "\n".join(lines_out) + "\n")
+            self.session_repository.atomic_write_text(fork_path, "\n".join(lines_out) + "\n")
             with self.lock:
                 self._session_messages = list(prior_messages)
                 self._needs_history_hydration = bool(prior_messages)

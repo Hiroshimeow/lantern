@@ -7,6 +7,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from lantern.agent.session import SessionRepository
 from lantern.pi_chat import LanternBotManager
 from lantern.bot_config import LanternBotConfig
 from lantern.working_copy import WorkingCopyStore
@@ -45,6 +46,38 @@ class LanternBotManagerTests(unittest.TestCase):
     def tearDown(self):
         self.manager.close()
         self.tmp.cleanup()
+
+    def test_session_repository_injection_and_child_inheritance(self):
+        repository = SessionRepository(cache_limit=3)
+        fake = Path(__file__).with_name("fake_pi_rpc.py")
+        root_manager = LanternBotManager(
+            self.root,
+            lambda _event: None,
+            work_store=self.work,
+            session_dir=Path(self.tmp.name) / "injected-sessions",
+            argv_override=[sys.executable, "-u", str(fake)],
+            request_timeout=3,
+            usage_path=Path(self.tmp.name) / "injected-usage.json",
+            session_repository=repository,
+        )
+        child_manager = LanternBotManager(
+            self.root,
+            lambda _event: None,
+            work_store=self.work,
+            session_dir=Path(self.tmp.name) / "injected-sessions",
+            argv_override=[sys.executable, "-u", str(fake)],
+            request_timeout=3,
+            usage_path=Path(self.tmp.name) / "injected-child-usage.json",
+            client_session_id="child",
+            parent_bot=root_manager,
+            session_repository=SessionRepository(cache_limit=1),
+        )
+        try:
+            self.assertIs(root_manager.session_repository, repository)
+            self.assertIs(child_manager.session_repository, repository)
+        finally:
+            child_manager.close()
+            root_manager.close()
 
     def test_state_starts_process_and_persists_session(self):
         state = self.manager.get_state()

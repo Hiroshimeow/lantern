@@ -56,7 +56,7 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 |---|---|---|---|---|---|
 | Phase A clean baseline | DONE | Isolated branch/worktree from latest fetched `origin/main`; candidate on 9995 | Full + Pi + mandatory browser baselines recorded | Windows host, Chromium and real Edge | Full baseline has 2 classified pre-existing failures; Linux/macOS remain later matrix gates |
 | Pi runtime split | IN_PROGRESS | Extracted `PendingRequestRegistry`, `PiEventDecoder`, `PiTransport`, `PiProcessSupervisor`, and composed `PiRuntime`; `LanternBotManager` now delegates process lifecycle, JSONL framing/decoding, response correlation, timeout ownership, serialized writes, restart and shutdown while retaining product retry/session policy | Focused runtime/manager/websocket suite 61/61 pass; Pi subsystem 130 run, 122 pass, 8 documented opt-in skips | Windows host; injected Windows/Linux/macOS lifecycle semantics, Unicode JSONL, concurrent writes, fake-Pi and websocket/session contracts | Native Linux/macOS runners and opt-in native Pi reconnect/TUI proofs remain; session/context/tool responsibilities are tracked separately |
-| Pi sessions/transcripts | NOT_STARTED | Repository/service/reconciler seams planned | None | None | None |
+| Pi sessions/transcripts | IN_PROGRESS | Added injectable `SessionRepository`; centralized same-directory atomic UTF-8/LF writes, transient replace retries, session-name metadata, session-id extraction, bounded defensive JSONL cache, message parsing and repair; manager children share the parent repository while legacy static entry points remain compatibility wrappers | Repository unit 10/10; manager/websocket focused 35/35; session/share/WebSocket contracts 77/77; Pi subsystem 130 run, 122 pass, 8 documented opt-in skips | Windows host; injected storage roots and replace failures; Unicode names/content and CRLF normalization covered | `SessionService`, `SessionSharingService`, transcript parser/reconciler, history pagination and native Linux/macOS runners remain |
 | Pi context/tools/skills/MCP/model/subagent | NOT_STARTED | Explicit ownership seams planned | None | None | None |
 | Browse/navigation/pagination/cache | NOT_STARTED | Current-main behavior to characterize first | None | None | None |
 | Large-folder performance | NOT_STARTED | Dataset/latency/memory evidence required | None | None | None |
@@ -141,3 +141,12 @@ Status vocabulary: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DROPPED_WIT
 - Added regression coverage for registration-before-send, exact timeout cleanup, send failure cleanup, fail-all wakeup, explicit IDs, malformed protocol lines, best-effort controls, lifecycle delegation and preservation of an injected empty registry.
 - Focused runtime/manager/websocket suite: 61/61 pass. Pi subsystem: 130 run, 122 pass, 8 documented opt-in skips, 0 failures/errors.
 - Raw logs: `pi_runtime_red.log`, `pi_runtime_focused.log`, `pi_runtime_pi.log`, and `pi_runtime_pi_full.log`.
+
+### 2026-12-04 - Pi session repository vertical slice
+
+- Reproduced the missing persistence seam first: `tests.test_session_repository` failed because `lantern.agent.session` did not exist.
+- Added `SessionRepository` with explicit injected roots, same-directory atomic replacement, UTF-8/LF policy, transient replace retries, Unicode-safe session names, defensive JSONL caching, session-id extraction and deterministic repair.
+- Routed manager persistence, name metadata, message loading and repair through the injected repository; child managers inherit the root repository. Static manager helpers remain only as compatibility entry points for existing callers.
+- Added regression coverage for CRLF/trailing-newline normalization, malformed JSON, nested/direct message records, cache copy isolation/invalidation and Windows-style transient file locks.
+- Tests: repository unit 10/10; manager/websocket focused 35/35; session/share/WebSocket contracts 77/77; Pi subsystem 130 run, 122 pass, 8 documented opt-in skips, 0 failures/errors.
+- Raw logs: `session_repository_red.log`, `session_repository_unit.log`, `session_repository_focused.log`, `session_repository_sessions.log`, and `session_repository_pi.log`.
