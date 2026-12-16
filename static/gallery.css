@@ -1719,3 +1719,42 @@ body.split-resizing .panel-content-frame{pointer-events:none!important}
   .split-pane-divider{flex-basis:10px}
 }
 
+
+/* Panel bugfixes 2026-12-16 (Duong): A nav, split tree, image-in-panel.
+   Panel = independent browser; shared toolbar acts on focused panel;
+   file content fills its panel edge-to-edge and centers IN the panel. */
+/* Bug 1: Panel A compact nav row, split mode only (no wasted row single). */
+.pane-nav-row{display:none}
+body.split-panes-open .pane-nav-row{display:flex;align-items:center;gap:6px;padding:2px 6px;flex:0 0 auto;min-height:34px}
+.pane-nav-row .pane-a-address{flex:1 1 auto;min-width:0;height:30px}
+.pane-nav-row .btn{height:30px;min-height:30px}
+.pane-a-parent{white-space:nowrap}
+@media (max-width:900px){.pane-a-parent{font-size:11px;padding:0 5px}.pane-nav-row{gap:4px;padding:2px 4px}}
+/* Panel B keeps its nav row when showing a file (like A); listing-only
+   controls (search/sort/view/open-in-A) hide until back in the folder. */
+body.split-panes-open #splitPaneB.panel-showing-file .split-pane-head{grid-template-columns:auto minmax(100px,1fr)}
+body.split-panes-open #splitPaneB.panel-showing-file #splitPaneSearch,
+body.split-panes-open #splitPaneB.panel-showing-file #splitPaneSort,
+body.split-panes-open #splitPaneB.panel-showing-file #splitPaneView,
+body.split-panes-open #splitPaneB.panel-showing-file #splitPaneOpenOtherBtn{display:none!important}
+/* Bug 3: media/frame are pinned to the panel box (absolute inset), so
+   object-fit centers the image within the PANEL, never the screen, and
+   intrinsic size can no longer overflow the panel. */
+.panel-content{position:relative;overflow:hidden;width:100%;max-width:100%}
+.panel-content-frame,.panel-content-media{position:absolute;inset:0;width:100%!important;height:100%!important;max-width:100%;max-height:100%;min-width:0;min-height:0;margin:0;flex:none}
+.panel-content-media{object-fit:contain;object-position:center center;background:#000}
+.panel-content-frame{border:0}
+/* Bug 4: hidden edit groups must really hide (.md-shared-group is
+   inline-flex, which overrides the UA [hidden] rule). */
+.panel-shared-toolbar [hidden],.md-shared-group[hidden]{display:none!important}
+/* Bug 2: Explorer tree shows in split mode (focused panel's tree),
+   space-efficient narrow dock; also in Gallery+split. User collapse
+   (tree-collapsed) still wins. Mobile keeps the overlay drawer. */
+@media (min-width:901px){
+  body.split-panes-open #treePane{width:min(var(--tree-w,240px),200px);flex:0 0 min(var(--tree-w,240px),200px)}
+  body.split-panes-open.mode-gallery:not(.tree-collapsed) #treePane{display:flex!important}
+  body.split-panes-open.mode-gallery:not(.tree-collapsed) #treeResizer{display:block!important}
+  body.split-panes-open .tree-head{padding:4px 6px}
+  body.split-panes-open .tree-row{min-height:26px;font-size:12px}
+  body.split-panes-open .tree-body{padding:4px 2px 12px}
+}

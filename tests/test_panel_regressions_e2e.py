@@ -23,6 +23,11 @@ CASES = [
     {"id": "shared-toolbar-one-row", "bug": "Toolbar duplicated across 4 rows; consolidate ONE compact row with overflow"},
     {"id": "selection-focus-delete", "bug": "Select text in preview/edit focuses line/cell; Delete selection directly without click first"},
     {"id": "panel-width-resize", "bug": "No panel width resize mode: draggable divider, persist ratio, min widths, double-click reset 50/50"},
+    {"id": "panel-a-nav-parent", "bug": "Panel A has no parent/back arrows; Panel B has back/forward/up + Parent folder"},
+    {"id": "split-tree-visible-focused", "bug": "Panel/split mode shows no Explorer tree; focused-panel tree must show, space-efficient"},
+    {"id": "panel-image-centered-in-panel", "bug": "Image in panel centers on screen, not within the panel"},
+    {"id": "md-preview-clean-no-edit-tools", "bug": "MD preview mode contains edit tools; preview clean, edit tools only in edit mode"},
+    {"id": "pane-b-new-tab-repeat", "bug": "Panel B + new-tab works once then no response"},
 ]
 
 @unittest.skipUnless(os.environ.get("LANTERN_E2E") == "1", "set LANTERN_E2E=1")
@@ -280,6 +285,84 @@ class PanelRegressionsE2E(unittest.TestCase):
         p.mouse.dblclick(d["x"] + d["w"] / 2, d["y"] + d["h"] / 2)
         p.wait_for_timeout(350)
         self.assertAlmostEqual(widths()["ratio"], 0.5, delta=0.03)
+
+    def case_panel_a_nav_parent(self):
+        p = self.page(); self.open_split(p)
+        p.evaluate("() => window.navigateToFolder('sub-b')")
+        p.wait_for_function("() => window.currentPath() === 'sub-b'")
+        for sel in ["#paneABackBtn", "#paneAForwardBtn", "#paneAUpBtn",
+                    "#paneAAddress", "#paneAParentBtn",
+                    "#splitPaneBackBtn", "#splitPaneUpBtn"]:
+            self.assertTrue(p.locator(sel).is_visible(), sel)
+        self.assertTrue(p.locator("#paneAParentBtn").is_enabled())
+        p.locator("#paneAParentBtn").click()
+        p.wait_for_function("() => window.currentPath() === ''")
+        p.locator("#paneABackBtn").click()
+        p.wait_for_function("() => window.currentPath() === 'sub-b'")
+
+    def case_split_tree_visible_focused(self):
+        p = self.page(); self.open_split(p)
+        tree = p.locator("#treePane")
+        self.assertTrue(tree.is_visible())
+        box = tree.bounding_box()
+        self.assertLessEqual(box["width"], 215, box)  # narrow dock in split
+        self.assertGreater(p.locator("#treeBody .tree-row").count(), 0)
+        p.locator("#splitPaneAddress").click()
+        p.wait_for_function(
+            "() => document.getElementById('treeHeadTitle').textContent.includes('Panel B')")
+        p.locator("#paneAAddress").click()
+        p.wait_for_function(
+            "() => document.getElementById('treeHeadTitle').textContent.includes('Panel A')")
+        p.get_by_role("button", name="Gallery", exact=True).click()
+        p.wait_for_timeout(600)
+        self.assertTrue(tree.is_visible(), "tree must show in Gallery+split")
+
+    def case_panel_image_centered_in_panel(self):
+        p = self.page(); self.open_split(p)
+        p.evaluate("() => LanternPanes.openInPanel('A','pic.png')")
+        p.wait_for_selector('#paneAContainer .panel-content img:not([hidden])')
+        p.wait_for_timeout(500)
+        geo = p.evaluate("""() => {
+          const r = s => { const b = document.querySelector(s).getBoundingClientRect();
+            return {x: b.x, y: b.y, w: b.width, h: b.height,
+                    cx: b.x + b.width / 2, cy: b.y + b.height / 2}; };
+          return {pane: r('#paneAContainer'),
+                  host: r('#paneAContainer .panel-content'),
+                  img: r('#paneAContainer .panel-content img')};
+        }""")
+        self.assertGreaterEqual(geo["img"]["x"], geo["pane"]["x"] - 2, geo)
+        self.assertLessEqual(geo["img"]["x"] + geo["img"]["w"],
+                             geo["pane"]["x"] + geo["pane"]["w"] + 2, geo)
+        self.assertAlmostEqual(geo["img"]["cx"], geo["host"]["cx"], delta=4)
+        self.assertAlmostEqual(geo["img"]["cy"], geo["host"]["cy"], delta=4)
+
+    def case_md_preview_clean_no_edit_tools(self):
+        p = self.page(); self.open_split(p)
+        p.evaluate("() => LanternPanes.openInPanel('A','alpha.md',{kind:'markdown'})")
+        p.wait_for_selector('#paneAContainer .panel-content:not([hidden]) iframe')
+        edit_groups = p.locator("#panelSharedToolbar .md-edit-only")
+        self.assertGreaterEqual(edit_groups.count(), 2)
+        for i in range(edit_groups.count()):
+            self.assertFalse(edit_groups.nth(i).is_visible(), "preview must be clean")
+        self.assertTrue(p.locator(
+            "#panelSharedToolbar [data-shared-md-mode='visual']").is_visible())
+        p.locator("#panelSharedToolbar [data-shared-md-mode='visual']").click()
+        p.wait_for_function("() => LanternPanes.panelContent().A.mode === 'visual'")
+        for i in range(edit_groups.count()):
+            self.assertTrue(edit_groups.nth(i).is_visible(), "edit tools in Edit")
+        p.locator("#panelSharedToolbar [data-shared-md-mode='preview']").click()
+        p.wait_for_function("() => LanternPanes.panelContent().A.mode === 'preview'")
+        for i in range(edit_groups.count()):
+            self.assertFalse(edit_groups.nth(i).is_visible(), "preview clean again")
+
+    def case_pane_b_new_tab_repeat(self):
+        p = self.page(); self.open_split(p)
+        tabs = lambda: p.locator("#paneBTabStrip .pane-tab:not(.pane-tab-add)").count()
+        before = tabs()
+        for i in range(3):
+            p.locator("#paneBTabStrip .pane-tab-add").click()
+            p.wait_for_timeout(250)
+            self.assertEqual(tabs(), before + i + 1, f"+ click {i + 1} created no tab")
 
     def test_all_duong_bug_cases(self):
         for case in CASES:

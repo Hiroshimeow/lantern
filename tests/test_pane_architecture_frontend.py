@@ -7,8 +7,9 @@ def test_pane_contains_tabs_decision_documented():
     assert 'PANE CONTAINS TABS' in JS and 'paneBTabStrip' in JS
 def test_tree_one_drawer_per_pane_cache():
     assert 'treeDomCache' in JS and 'restoreTreeForPane' in JS
-    assert 'tree-collapsed' in JS  # default closed in split
-    assert 'width:240px' in CSS and 'tree-mobile-open' in CSS
+    # tree SHOWS in split (Duong bug 2026-12-16), narrow dock, never auto-hide
+    assert 'showTreeForSplit' in JS and "classList.add('tree-collapsed')" not in JS
+    assert 'min(var(--tree-w,240px),200px)' in CSS and 'tree-mobile-open' in CSS
 def test_keep_alive_lru_no_polling():
     assert 'class LruCache' in JS and 'content-visibility' in CSS
     assert 'setInterval' not in JS

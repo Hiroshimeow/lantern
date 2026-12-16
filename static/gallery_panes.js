@@ -11,8 +11,9 @@
  *
  * Tree: state is per pane, but there is ONE drawer UI for the active
  * pane only (area is expensive). Switching panes swaps cached tree DOM
- * (keep-alive fragment) + state instantly, no refetch. Default closed in
- * split mode; overlay on narrow/mobile, docked 240px on wide.
+ * (keep-alive fragment) + state instantly, no refetch. The tree SHOWS in
+ * split mode (narrow docked 200px on wide, overlay on narrow/mobile);
+ * opening split never auto-hides it (Duong bug 2026-12-16).
  *
  * Perf rules: keep-alive DOM (hide, never destroy), LRU-bounded caches,
  * no polling (MutationObserver on body attrs + events only), rAF-batched
@@ -123,6 +124,19 @@
     return tab;
   }
 
+  function newBTab() {
+    // Explicit + ALWAYS creates a new tab (duplicate path allowed, like
+    // Explorer new tab). ensureBTab dedupes by path, so reusing it here
+    // made the second + click a silent no-op (Duong bug 2026-12-16).
+    const tab = { id: 'b-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+                  path: cleanPath(panePath('B')) };
+    bTabs.tabs.push(tab);
+    if (bTabs.tabs.length > 12) bTabs.tabs.splice(0, bTabs.tabs.length - 12);
+    bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
+    showFolderInPanel('B');
+    return tab;
+  }
+
   function renderBTabs() {
     const strip = $('paneBTabStrip'); if (!strip) return;
     strip.textContent = '';
@@ -150,7 +164,8 @@
     const add = document.createElement('button');
     add.type = 'button'; add.className = 'pane-tab pane-tab-add'; add.textContent = '+';
     add.title = 'New tab in pane B';
-    add.addEventListener('click', () => ensureBTab(panePath('B')));
+    add.setAttribute('aria-label', 'New tab in pane B');
+    add.addEventListener('click', () => newBTab());
     strip.appendChild(add);
   }
 
@@ -188,8 +203,22 @@
     headA.innerHTML = '<span class="lantern-pane-label">Pane A</span>';
     const tabsBar = $('explorerTabsBar');
     if (tabsBar) headA.appendChild(tabsBar); // A's own tab strip lives in pane A
+    // Panel A is an independent browser like Panel B: in split mode it gets
+    // its own compact nav row (back/forward/up + address + Parent folder),
+    // mirroring Panel B's head. Hidden in single mode (topbar owns nav),
+    // so no row is wasted there (Duong bug 2026-12-16).
+    const navA = document.createElement('div');
+    navA.id = 'paneANav'; navA.className = 'pane-nav-row';
+    navA.innerHTML = '<div class="split-pane-nav" role="group" aria-label="Pane A folder history">'
+      + '<button id="paneABackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Pane A back">&#8592;</button>'
+      + '<button id="paneAForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Pane A forward">&#8594;</button>'
+      + '<button id="paneAUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Pane A parent folder">&#8593;</button>'
+      + '</div>'
+      + '<input id="paneAAddress" class="split-pane-address pane-a-address" type="text" spellcheck="false" autocomplete="off" aria-label="Pane A path" placeholder="Folder path">'
+      + '<button id="paneAParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder in Pane A">&#8593; Parent folder</button>';
     grid.parentNode.insertBefore(paneA, grid);
-    paneA.append(headA, grid);
+    paneA.append(headA, navA, grid);
+    bindPaneANav();
     if (paneB) {
       paneB.classList.add('lantern-pane');
       paneB.dataset.pane = 'B';
@@ -209,6 +238,45 @@
     }
   }
 
+  function syncPaneANav() {
+    const addr = $('paneAAddress');
+    if (addr && document.activeElement !== addr) addr.value = panePath('A');
+    const mirror = (id, topId) => {
+      const btn = $(id), top = $(topId);
+      if (btn && top) btn.disabled = Boolean(top.disabled);
+    };
+    mirror('paneABackBtn', 'navBackBtn');
+    mirror('paneAForwardBtn', 'navFwdBtn');
+    const upOff = !panePath('A');
+    if ($('paneAUpBtn')) $('paneAUpBtn').disabled = upOff;
+    if ($('paneAParentBtn')) $('paneAParentBtn').disabled = upOff;
+  }
+  function bindPaneANav() {
+    const go = fn => () => { showFolderInPanel('A'); fn?.(); syncPaneANav(); };
+    $('paneABackBtn')?.addEventListener('click', go(() => window.navHistoryBack?.()));
+    $('paneAForwardBtn')?.addEventListener('click', go(() => window.navHistoryForward?.()));
+    $('paneAUpBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
+    $('paneAParentBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
+    const addr = $('paneAAddress');
+    addr?.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        showFolderInPanel('A');
+        void window.navigateToFolder?.(cleanPath(addr.value));
+        addr.blur();
+      } else if (ev.key === 'Escape') { syncPaneANav(); addr.blur(); }
+    });
+    // Path/history changes re-render breadcrumbs + topbar buttons; mirror
+    // them into Panel A's row (observer only, no polling).
+    const crumbs = $('crumbsBar');
+    if (crumbs) new MutationObserver(syncPaneANav).observe(crumbs, { childList: true });
+    syncPaneANav();
+  }
+  function syncTreeHead() {
+    const title = $('treeHeadTitle');
+    if (title) title.textContent = 'Folders \u00b7 Panel ' + activePaneId();
+  }
+
   let lastActivePane = 'A';
   const terminalByPane = (() => { try { const v = JSON.parse(sessionStorage.getItem('lantern:terminal-by-pane') || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (_) { return {}; } })();
   function saveTerminalForPane(pane) {
@@ -220,6 +288,7 @@
     if (id && window.__lanternTerminalScm?.selectTerminal?.(id) === false) { delete terminalByPane[pane]; try { sessionStorage.setItem('lantern:terminal-by-pane', JSON.stringify(terminalByPane)); } catch (_) {} }
   }
   function activatePane(pane) {
+    syncTreeHead();
     if (pane === lastActivePane && document.body.dataset.activePane === pane) return;
     const t0 = performance.now();
     const prev = lastActivePane;
@@ -289,6 +358,13 @@
     // Cold pane: lazy sync only this pane's path (children load on expand).
     void window.LanternTree?.syncToPath?.(panePath(pane));
   }
+  function showTreeForSplit() {
+    document.body.classList.remove('tree-collapsed');
+    try { localStorage.setItem('lanDrive:treeCollapsed', '0'); } catch (_) {}
+    $('treeToggleBtn')?.setAttribute('aria-expanded', 'true');
+    restoreTreeForPane(activePaneId());
+    syncTreeHead();
+  }
   function toggleTreeDrawer() {
     const t0 = performance.now();
     window.toggleTreePane?.();
@@ -311,13 +387,14 @@
         ev.preventDefault(); toggleTreeDrawer();
       }
     });
-    // Default closed in split mode (area costly), once per split open.
+    // Tree MUST show in split mode (Duong bug 2026-12-16): opening split
+    // un-collapses the focused panel's tree (narrow docked via CSS on
+    // wide screens; mobile keeps the overlay drawer). The user can still
+    // collapse it afterwards with the hamburger.
     let wasOpen = isSplitOpen();
     new MutationObserver(() => {
       const open = isSplitOpen();
-      if (open && !wasOpen && window.innerWidth > 900) {
-        document.body.classList.add('tree-collapsed');
-      }
+      if (open && !wasOpen && window.innerWidth > 900) showTreeForSplit();
       wasOpen = open;
     }).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-split-active'] });
   }
@@ -521,7 +598,7 @@
     const box = panelContainer(panel);
     if (!box) return;
     const targets = panel === 'B'
-      ? box.querySelectorAll('#splitPaneGrid,.split-pane-head,.split-pane-footer')
+      ? box.querySelectorAll('#splitPaneGrid,.split-pane-footer')
       : box.querySelectorAll('#grid');
     targets.forEach(el => { el.hidden = !visible; });
     box.classList.toggle('panel-showing-file', !visible);
@@ -700,7 +777,7 @@
       mk('↵ Wrap', 'Toggle source wrap', () => {
         clickInFocusedPanel('[data-action="source-wrap"]'); syncSharedToolbar();
       }, { sharedMdWrap: '1' }),
-    ], 'md-only');
+    ], 'md-only md-edit-only');
     const format = group('Formatting (focused panel)', [
       ['undo','↶'],['redo','↷'],['block-p','P'],['block-h1','H1'],['block-h2','H2'],
       ['block-h3','H3'],['block-quote','❝'],['block-code','</>'],['bold','B'],
@@ -711,7 +788,7 @@
     ].map(([cmd, text]) => mk(text, 'Format focused panel: ' + cmd,
       proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
       [['up','↑'],['down','↓'],['dup','⧉'],['del','🗑']].map(([cmd, text]) =>
-        mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only');
+        mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only md-edit-only');
     const panelOps = group('Panel', [
       mk('⇄ Other panel', 'Open this file in the other panel', () => {
         const f = focusedPanelContent(); if (!f) return;
@@ -751,6 +828,13 @@
     }
     const isMd = f.cur.kind === 'markdown';
     sharedToolbar.querySelectorAll('.md-only').forEach(el => { el.hidden = !isMd; });
+    // Preview is clean reading (Duong bug 2026-12-16): Save/Wrap/Version
+    // and all formatting tools appear only in Edit/Source mode. The mode
+    // switch itself stays so the user can enter Edit.
+    const mdPreview = isMd && (f.cur.mode || 'preview') === 'preview';
+    sharedToolbar.querySelectorAll('.md-edit-only').forEach(el => {
+      el.hidden = !isMd || mdPreview;
+    });
     sharedToolbar.querySelectorAll('[data-md-only-btn]').forEach(el => { el.hidden = !isMd; });
     for (const btn of sharedToolbar.querySelectorAll('[data-shared-md-mode]')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.sharedMdMode === (f.cur.mode || 'preview')));
@@ -844,6 +928,8 @@
       if (ev.target.closest?.('[data-tab-switch]')) showFolderInPanel('A');
     });
     bindTreeDrawer();
+    if (isSplitOpen() && window.innerWidth > 900) showTreeForSplit();
+    syncTreeHead(); syncPaneANav();
     bindDragDrop();
     // No ⋯ overflow row: top bar stays one compact row (labels hide
     // on small screens via CSS); nothing is moved into a second row.
@@ -861,7 +947,8 @@
   window.LanternPanes = {
     activePane: activePaneId, activePath: () => panePath(activePaneId()),
     activatePane, toggleTreeDrawer, openMarkdown, invalidateFsCaches,
-    openInPanel, closePanelContent, showFolderInPanel, panelContent: () => JSON.parse(JSON.stringify(panelContent)),
+    openInPanel, closePanelContent, showFolderInPanel, newBTab, syncPaneANav,
+    panelContent: () => JSON.parse(JSON.stringify(panelContent)),
     caches: { treeDomCache, listingDomCache, tabStateCache, mdStateCache },
     timings, _test: { LruCache, dragMode, mdPairPlan },
   };
