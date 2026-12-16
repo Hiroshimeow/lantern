@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,15 +31,24 @@ class ListRefreshE2E(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.shared = Path(cls.temp.name) / "shared"
         cls.shared.mkdir()
+        cls.cache_dir = Path(cls.temp.name) / "cache"
+        cls.work_dir = Path(cls.temp.name) / ".lantern-work"
+        cls.pi_session_dir = Path(cls.temp.name) / ".pi-sessions"
+        cls.child_env = dict(os.environ)
+        cls.child_env["LANTERN_WORK_DIR"] = str(cls.work_dir)
+        cls.child_env["LANTERN_PI_SESSION_DIR"] = str(cls.pi_session_dir)
+        cls.child_env["LANTERN_CACHE_DIR"] = str(cls.cache_dir)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+        cls.child_env["LANTERN_TEST_ROOT"] = str(cls.shared)
+        cls.child_env["LANTERN_TEST_PORT"] = str(port)
         cls.base = f"http://127.0.0.1:{port}"
         config = Path(cls.temp.name) / "config.yaml"
         config.write_text("\n".join([
             f'root: "{cls.shared.as_posix()}"', f'port: {port}',
             'host: "127.0.0.1"', 'title: "R1 isolated E2E"',
-            f'cache_dir: "{(Path(cls.temp.name) / "cache").as_posix()}"',
+            f'cache_dir: "{cls.cache_dir.as_posix()}"',
             'terminal_enabled: false', 'default_view: "list"',
             'page_limit: 100', 'folder_preview_enabled: false',
         ]) + "\n", encoding="utf-8")
@@ -46,7 +56,7 @@ class ListRefreshE2E(unittest.TestCase):
         cls.addClassCleanup(cls.server_log.close)
         cls.server = subprocess.Popen(
             [sys.executable, str(ROOT / "main.py"), "--config", str(config)],
-            cwd=ROOT, stdout=cls.server_log, stderr=subprocess.STDOUT,
+            cwd=ROOT, env=cls.child_env, stdout=cls.server_log, stderr=subprocess.STDOUT,
         )
         cls.addClassCleanup(cls.stop_server)
         deadline = time.monotonic() + 15
@@ -74,6 +84,8 @@ class ListRefreshE2E(unittest.TestCase):
     @classmethod
     def stop_server(cls) -> None:
         server_pid = getattr(cls.server, "pid", None)
+        killed_pi_pids: list[int] = []
+
         def kill_tree() -> None:
             if os.name == "nt" and server_pid:
                 subprocess.run(
@@ -82,6 +94,29 @@ class ListRefreshE2E(unittest.TestCase):
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
+
+        def isolated_pi_pids() -> list[int]:
+            if os.name != "nt":
+                return []
+            needle = str(cls.pi_session_dir).replace("'", "''")
+            script = (
+                f"$needle = '{needle}'; "
+                "Get-CimInstance Win32_Process | "
+                "Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine "
+                "-and $_.CommandLine.Contains($needle) } | "
+                "ForEach-Object { $_.ProcessId }"
+            )
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise RuntimeError("Unable to verify isolated Pi child cleanup: " + result.stderr)
+            return [int(line.strip()) for line in result.stdout.splitlines() if line.strip().isdigit()]
+
         if cls.server.poll() is None:
             # The browser opens Lanbot's WebSocket during each page load, which can
             # start a native Pi child whose working directory is the temporary root.
@@ -94,9 +129,40 @@ class ListRefreshE2E(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 cls.server.kill()
                 cls.server.wait(timeout=5)
-        # The parent can exit before its detached native child; repeat the tree
-        # kill by the recorded PID so descendants cannot retain the temp root.
         kill_tree()
+
+        # Pi is launched with a detached process group. Kill only Node processes
+        # whose command line contains this test's unique temporary session path.
+        deadline = time.monotonic() + 5
+        remaining: list[int] = []
+        while time.monotonic() < deadline:
+            remaining = isolated_pi_pids()
+            if not remaining:
+                break
+            for pid in remaining:
+                killed_pi_pids.append(pid)
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            time.sleep(0.1)
+        remaining = isolated_pi_pids()
+        cleanup = {
+            "server_pid": server_pid,
+            "server_returncode": cls.server.poll(),
+            "pi_session_dir": str(cls.pi_session_dir),
+            "pi_pids_killed": sorted(set(killed_pi_pids)),
+            "remaining_pi_pids": remaining,
+            "cleanup_verified": cls.server.poll() is not None and not remaining,
+        }
+        if hasattr(cls, "artifacts"):
+            (cls.artifacts / "process-cleanup.json").write_text(
+                json.dumps(cleanup, indent=2), encoding="utf-8"
+            )
+        if not cleanup["cleanup_verified"]:
+            raise RuntimeError("Isolated Lantern process cleanup failed: " + json.dumps(cleanup))
 
     def setUp(self) -> None:
         type(self).case_number += 1
@@ -104,8 +170,34 @@ class ListRefreshE2E(unittest.TestCase):
         self.folder = self.shared / self.case
         self.folder.mkdir()
         self.add_files(1, 500)
-        self.context = self.browser.new_context(viewport={"width": 1360, "height": 850})
+        width = int(os.environ.get("LANTERN_E2E_WIDTH", "1360"))
+        height = int(os.environ.get("LANTERN_E2E_HEIGHT", "850"))
+        mobile = os.environ.get("LANTERN_E2E_MOBILE") == "1"
+        self.context = self.browser.new_context(
+            viewport={"width": width, "height": height},
+            is_mobile=mobile,
+            has_touch=mobile,
+        )
         self.addCleanup(self.context.close)
+        self.environment = {
+            "viewport": {"width": width, "height": height},
+            "is_mobile": mobile,
+            "browser_channel": os.environ.get("LANTERN_E2E_CHANNEL", "bundled-chromium"),
+            "source_sha": os.environ.get("LANTERN_TEST_SHA", "UNSET"),
+            "worktree_fingerprint": os.environ.get("LANTERN_TEST_WORKTREE_FINGERPRINT", "UNSET"),
+            "server_base": self.base,
+            "server_port": int(self.base.rsplit(":", 1)[1]),
+            "server_pid": self.server.pid,
+            "temp_root": str(self.temp.name),
+            "file_root": str(self.shared),
+            "cache_dir": str(self.cache_dir),
+            "work_dir": str(self.work_dir),
+            "pi_session_dir": str(self.pi_session_dir),
+        }
+        self.trace_path = None
+        if os.environ.get("LANTERN_E2E_TRACE") == "1":
+            self.trace_path = self.artifacts / f"{self._testMethodName}.trace.zip"
+            self.context.tracing.start(screenshots=True, snapshots=True, sources=True)
         # The app persists preferences to its server config; isolate each case.
         self.context.add_init_script("""try {
             localStorage.setItem('lanDrive:sort', 'name-asc');
@@ -117,14 +209,125 @@ class ListRefreshE2E(unittest.TestCase):
         self.page = self.context.new_page()
         self.page.set_default_timeout(10000)
         self.errors: list[str] = []
+        self.console_errors: list[str] = []
+        self.console_events: list[dict] = []
+        self.failed_requests: list[dict] = []
+        self.expected_failed_requests: list[dict] = []
+        self.expected_request_failure_rules: list[dict] = []
+        self.bad_responses: list[dict] = []
+        self.expected_http_errors: list[dict] = []
+        self.expected_http_responses: list[dict] = []
+        self.expected_console_errors: list[dict] = []
+        self.expected_test_console_error_rules: list[dict] = []
+        self.expected_test_console_errors: list[dict] = []
+        self.unexpected_console_events: list[dict] = []
         self.requests: list[str] = []
         self.responses: list[dict] = []
+        self.diagnostics: dict = {}
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.on("console", self.record_console)
+        self.page.on("requestfailed", self.record_failed_request)
         self.page.on("request", lambda request: self.requests.append(request.url) if "/api/list?" in request.url else None)
         self.page.on("response", self.record_response)
         self.started = time.perf_counter()
 
+    def expect_request_failure(self, url: str, failure: str, method: str = "GET") -> None:
+        self.expected_request_failure_rules.append({
+            "url": str(url),
+            "failure": str(failure),
+            "method": method.upper(),
+            "seen": 0,
+        })
+
+    def record_failed_request(self, request) -> None:
+        record = {"url": request.url, "failure": request.failure, "method": request.method}
+        expected = next((
+            rule for rule in self.expected_request_failure_rules
+            if rule["seen"] == 0
+            and rule["url"] == request.url
+            and rule["failure"] == request.failure
+            and rule["method"] == request.method
+        ), None)
+        if expected:
+            expected["seen"] += 1
+            self.expected_failed_requests.append(record)
+        else:
+            self.failed_requests.append(record)
+
+    def record_console(self, message) -> None:
+        if message.type == "error":
+            self.console_events.append({
+                "text": message.text,
+                "location": dict(message.location),
+            })
+            self.console_errors.append(message.text)
+
+    def expect_http_error(self, status: int, path: str, query: dict[str, str], method: str = "GET") -> None:
+        self.expected_http_errors.append({
+            "status": int(status),
+            "path": path,
+            "query": {str(key): str(value) for key, value in query.items()},
+            "method": method.upper(),
+            "seen": 0,
+        })
+
+    def expect_test_console_error(self, text: str, location_url: str) -> None:
+        self.expected_test_console_error_rules.append({
+            "text": str(text),
+            "location_url": str(location_url),
+        })
+
+    def classify_console_errors(self) -> None:
+        matched = set()
+        self.expected_console_errors = []
+        for response in self.expected_http_responses:
+            if response["status"] != 503:
+                continue
+            index = next((
+                i for i, event in enumerate(self.console_events)
+                if i not in matched
+                and "status of 503 (Service Unavailable)" in event["text"]
+                and event["location"].get("url") == response["url"]
+            ), None)
+            if index is not None:
+                matched.add(index)
+                self.expected_console_errors.append(self.console_events[index])
+
+        self.expected_test_console_errors = []
+        for rule in self.expected_test_console_error_rules:
+            index = next((
+                i for i, event in enumerate(self.console_events)
+                if i not in matched
+                and event["text"] == rule["text"]
+                and event["location"].get("url") == rule["location_url"]
+            ), None)
+            if index is not None:
+                matched.add(index)
+                self.expected_test_console_errors.append(self.console_events[index])
+
+        self.unexpected_console_events = [
+            event for i, event in enumerate(self.console_events) if i not in matched
+        ]
+        self.console_errors = [event["text"] for event in self.unexpected_console_events]
+
     def record_response(self, response) -> None:
+        if response.status >= 400:
+            record = {"url": response.url, "status": response.status, "method": response.request.method}
+            parsed = urlsplit(response.url)
+            query = parse_qs(parsed.query)
+            expected = next((
+                rule for rule in self.expected_http_errors
+                if rule["seen"] == 0
+                and rule["status"] == response.status
+                and rule["path"] == parsed.path
+                and rule["method"] == response.request.method
+                and all(query.get(key) == [value] for key, value in rule["query"].items())
+            ), None)
+            if expected:
+                expected["seen"] += 1
+                self.expected_http_responses.append(record)
+            else:
+                self.bad_responses.append(record)
         if "/api/list?" in response.url:
             self.responses.append({"url": response.url, "status": response.status,
                                    "bytes": int(response.headers.get("content-length", 0))})
@@ -155,18 +358,27 @@ class ListRefreshE2E(unittest.TestCase):
         self.page.wait_for_function("!state.loading")
 
     def focus_file(self, name: str = "file0450.txt") -> dict:
-        self.card(name).evaluate("card => card.scrollIntoView({block:'center'})")
+        self.card(name).evaluate("card => card.scrollIntoView({block:'center', behavior:'instant'})")
         return self.page.evaluate("""() => {
-            const card = [...document.querySelectorAll('#grid .card[data-isdir="0"]')]
+            const grid = document.querySelector('#grid');
+            const card = [...grid.querySelectorAll('.card[data-isdir="0"]')]
               .find(c => c.getBoundingClientRect().top >= 180 && c.getBoundingClientRect().bottom < innerHeight);
-            return {rel:card.dataset.rel, top:card.getBoundingClientRect().top, scroll:scrollY};
+            const split = document.body.classList.contains('split-panes-open');
+            return {
+                rel:card.dataset.rel,
+                top:card.getBoundingClientRect().top,
+                scroll:split ? grid.scrollTop : window.scrollY,
+                scrollY:window.scrollY,
+                gridScrollTop:grid.scrollTop,
+                owner:split ? 'grid' : 'document',
+            };
         }""")
 
     def assert_anchor(self, anchor: dict) -> None:
         current = self.page.locator(f'#grid .card[data-rel="{anchor["rel"]}"]')
         self.assertEqual(current.count(), 1)
         self.assertLessEqual(abs(current.evaluate("c=>c.getBoundingClientRect().top") - anchor["top"]), 2)
-        self.assertGreater(self.page.evaluate("scrollY"), 1000, "refresh must not reset to page one")
+        self.assertGreater(self.root_scroll_top(), 100, "refresh must retain the active Explorer viewport")
 
     def assert_listing(self, count: int | None = None) -> None:
         expected = sorted(f"{self.case}/{p.name}" for p in self.folder.iterdir() if p.is_file())
@@ -180,14 +392,465 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(cached, expected)
         self.assertEqual(self.page.locator('#grid .card[data-name=".."]').count(), 1)
 
+    def grid_hit_point(self) -> tuple[float, float]:
+        point = self.page.evaluate("""() => {
+          const grid = document.querySelector('#grid');
+          if (!grid) return null;
+          const rect = grid.getBoundingClientRect();
+          const left = Math.max(0, rect.left);
+          const right = Math.min(innerWidth, rect.right);
+          const top = Math.max(0, rect.top);
+          const bottom = Math.min(innerHeight, rect.bottom);
+          if (right - left < 8 || bottom - top < 8) return null;
+          const xs = [left + (right - left) / 2, left + 8, right - 8];
+          for (let y = top + 8; y < bottom - 4; y += 12) {
+            for (const x of xs) {
+              if (document.elementFromPoint(x, y)?.closest('#grid')) return {x, y};
+            }
+          }
+          return null;
+        }""")
+        self.assertIsNotNone(point, "a visible point inside #grid must be hit-testable")
+        return point["x"], point["y"]
+
+    def root_scroll_top(self) -> int:
+        return int(self.page.evaluate("""() => document.body.classList.contains('split-panes-open')
+            ? document.querySelector('#grid').scrollTop : window.scrollY"""))
+
+    def set_root_scroll_top(self, value: int) -> None:
+        self.page.evaluate("""value => {
+            if (document.body.classList.contains('split-panes-open')) {
+                document.querySelector('#grid').scrollTop = value;
+            } else {
+                window.scrollTo(0, value);
+            }
+        }""", value)
+
+    def test_real_wheel_and_keyboard_scroll_pane_grid(self) -> None:
+        self.open_listing()
+        self.set_root_scroll_top(0)
+        x, y = self.grid_hit_point()
+        before_wheel = self.root_scroll_top()
+        self.page.mouse.move(x, y)
+        self.page.mouse.wheel(0, 900)
+        self.page.wait_for_function(
+            """before => {
+                const split = document.body.classList.contains('split-panes-open');
+                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                return top > before + 100;
+            }""",
+            arg=before_wheel,
+            timeout=3000,
+        )
+        after_wheel = self.root_scroll_top()
+        self.assertGreater(after_wheel - before_wheel, 100)
+
+        self.page.evaluate("""() => {
+            if (document.body.classList.contains('split-panes-open')) {
+                const grid = document.querySelector('#grid');
+                grid.tabIndex = 0;
+                grid.focus({preventScroll:true});
+            } else {
+                document.body.tabIndex = 0;
+                document.body.focus({preventScroll:true});
+            }
+        }""")
+        before_key = self.root_scroll_top()
+        self.page.keyboard.press("PageDown")
+        self.page.wait_for_function(
+            """before => {
+                const split = document.body.classList.contains('split-panes-open');
+                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                return top > before + 100;
+            }""",
+            arg=before_key,
+            timeout=3000,
+        )
+        self.assertGreater(self.root_scroll_top() - before_key, 100)
+
+        layout = self.page.evaluate("""() => {
+          const rect = selector => {
+            const element = document.querySelector(selector);
+            if (!element) return null;
+            const box = element.getBoundingClientRect();
+            return {top:box.top, bottom:box.bottom, position:getComputedStyle(element).position};
+          };
+          const grid = document.querySelector('#grid');
+          const scrolling = document.scrollingElement;
+          const splitOpen = document.body.classList.contains('split-panes-open');
+          return {
+            width:document.documentElement.scrollWidth,
+            viewport:innerWidth,
+            top:rect('.top'),
+            toolbar:rect('.toolbar'),
+            tree:rect('.tree-pane'),
+            splitOpen,
+            documentScrollTop:scrolling.scrollTop,
+            documentExtent:scrolling.scrollHeight - scrolling.clientHeight,
+            gridScrollTop:grid.scrollTop,
+            gridExtent:grid.scrollHeight - grid.clientHeight,
+            gridOverflowY:getComputedStyle(grid).overflowY,
+          };
+        }""")
+        self.assertLessEqual(layout["width"], layout["viewport"] + 1, layout)
+        if layout["splitOpen"]:
+            self.assertEqual(layout["documentScrollTop"], 0, layout)
+            self.assertGreater(layout["gridExtent"], 100, layout)
+            self.assertEqual(layout["gridOverflowY"], "auto", layout)
+        else:
+            self.assertGreater(layout["documentScrollTop"], 100, layout)
+            self.assertGreater(layout["documentExtent"], 100, layout)
+            self.assertEqual(layout["gridOverflowY"], "visible", layout)
+        self.diagnostics = {
+            "wheel_input": {"x": x, "y": y, "before": before_wheel, "after": after_wheel},
+            "page_down": {"before": before_key, "after": self.root_scroll_top()},
+            "pane_layout": layout,
+        }
+
+    def test_arrow_down_keyboard_scrolls_pane_grid(self) -> None:
+        self.open_listing()
+        self.set_root_scroll_top(0)
+        self.card("file0001.txt").locator(".check").click()
+        before = self.root_scroll_top()
+        presses = 0
+        for _ in range(60):
+            self.page.keyboard.press("ArrowDown")
+            presses += 1
+            if self.root_scroll_top() > before + 100:
+                break
+        after = self.root_scroll_top()
+        self.assertGreater(after - before, 100)
+        self.diagnostics = {"arrow_down_presses": presses, "before": before, "after": after}
+
+    def test_real_touch_scroll_pane_grid(self) -> None:
+        self.open_listing()
+        self.set_root_scroll_top(0)
+        x, y = self.grid_hit_point()
+        before = self.root_scroll_top()
+        cdp = self.context.new_cdp_session(self.page)
+        try:
+            def point(px: float, py: float) -> dict:
+                return {"x": px, "y": py, "radiusX": 4, "radiusY": 4, "force": 1, "id": 1}
+            cdp.send("Input.dispatchTouchEvent", {
+                "type": "touchStart",
+                "touchPoints": [point(x, y)],
+            })
+            for offset in (55, 115, 180, 235):
+                cdp.send("Input.dispatchTouchEvent", {
+                    "type": "touchMove",
+                    "touchPoints": [point(x, y - offset)],
+                })
+            cdp.send("Input.dispatchTouchEvent", {
+                "type": "touchEnd",
+                "touchPoints": [],
+            })
+        finally:
+            cdp.detach()
+        self.page.wait_for_function(
+            """before => {
+                const split = document.body.classList.contains('split-panes-open');
+                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                return top > before + 100;
+            }""",
+            arg=before,
+            timeout=3000,
+        )
+        after = self.root_scroll_top()
+        self.assertGreater(after - before, 100)
+        self.assertLessEqual(
+            self.page.evaluate("document.documentElement.scrollWidth"),
+            self.page.evaluate("innerWidth") + 1,
+        )
+        self.diagnostics = {
+            "touch_input": {"x": x, "y": y, "before": before, "after": after},
+            "horizontal_overflow": {
+                "scroll_width": self.page.evaluate("document.documentElement.scrollWidth"),
+                "viewport_width": self.page.evaluate("innerWidth"),
+            },
+        }
+
+    def test_split_panes_fill_width_and_keep_scroll_offsets_independent(self) -> None:
+        self.open_listing()
+        self.page.locator("#splitPaneBtn").click()
+        self.page.wait_for_function(
+            "document.body.classList.contains('split-panes-open') && "
+            "document.querySelectorAll('#splitPaneGrid .split-item').length >= 100"
+        )
+
+        def geometry():
+            return self.page.evaluate("""() => {
+                const rect = selector => {
+                    const el = document.querySelector(selector);
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return {left:r.left, right:r.right, top:r.top, bottom:r.bottom,
+                            width:r.width, height:r.height};
+                };
+                const extent = selector => {
+                    const el = document.querySelector(selector);
+                    return {top:el.scrollTop, client:el.clientHeight, total:el.scrollHeight};
+                };
+                return {area:rect('#browserArea'), paneA:rect('#paneAContainer'),
+                        paneB:rect('#splitPaneB'), gridA:extent('#grid'),
+                        gridB:extent('#splitPaneGrid')};
+            }""")
+
+        def wheel_scroll(active, inactive):
+            before = self.page.locator(active).evaluate("el=>el.scrollTop")
+            other_before = self.page.locator(inactive).evaluate("el=>el.scrollTop")
+            bounds = self.page.locator(active).bounding_box()
+            self.page.mouse.move(bounds["x"] + bounds["width"] / 2,
+                                 bounds["y"] + bounds["height"] / 2)
+            self.page.mouse.wheel(0, 600)
+            self.page.wait_for_function(
+                "({selector,before}) => document.querySelector(selector).scrollTop > before + 100",
+                arg={"selector":active,"before":before}, timeout=3000,
+            )
+            self.assertEqual(self.page.locator(inactive).evaluate("el=>el.scrollTop"), other_before)
+
+        def touch_scroll(selector):
+            before = self.page.locator(selector).evaluate("el=>el.scrollTop")
+            bounds = self.page.locator(selector).bounding_box()
+            x = bounds["x"] + bounds["width"] / 2
+            y = bounds["y"] + min(bounds["height"] / 2, 220)
+            cdp = self.page.context.new_cdp_session(self.page)
+            point = lambda px, py: {"x":int(px),"y":int(py),"id":1}
+            try:
+                cdp.send("Input.dispatchTouchEvent", {
+                    "type":"touchStart","touchPoints":[point(x,y)],
+                })
+                for offset in (30, 65, 105, 150):
+                    cdp.send("Input.dispatchTouchEvent", {
+                        "type":"touchMove","touchPoints":[point(x,y-offset)],
+                    })
+                cdp.send("Input.dispatchTouchEvent", {"type":"touchEnd","touchPoints":[]})
+            finally:
+                cdp.detach()
+            self.page.wait_for_function(
+                "({selector,before}) => document.querySelector(selector).scrollTop > before + 100",
+                arg={"selector":selector,"before":before}, timeout=3000,
+            )
+            last = self.page.locator(selector).evaluate("el=>el.scrollTop")
+            stable = 0
+            for _ in range(20):
+                self.page.wait_for_timeout(100)
+                current = self.page.locator(selector).evaluate("el=>el.scrollTop")
+                stable = stable + 1 if abs(current - last) <= 1 else 0
+                last = current
+                if stable >= 3:
+                    break
+            self.assertGreaterEqual(stable, 3, f"{selector} touch scroll did not settle")
+            return last
+
+        self.page.set_viewport_size({"width":1360,"height":850})
+        self.page.wait_for_timeout(100)
+        desktop = geometry()
+        self.assertGreater(desktop["paneA"]["width"], desktop["area"]["width"] * 0.35)
+        self.assertGreater(desktop["paneB"]["width"], desktop["area"]["width"] * 0.35)
+        self.assertLessEqual(desktop["area"]["right"] - desktop["paneB"]["right"], 10)
+        self.assertGreater(desktop["gridA"]["total"] - desktop["gridA"]["client"], 100)
+        self.assertGreater(desktop["gridB"]["total"] - desktop["gridB"]["client"], 100)
+        wheel_scroll("#grid", "#splitPaneGrid")
+        wheel_scroll("#splitPaneGrid", "#grid")
+
+        self.page.locator("#grid").focus()
+        before_a = self.page.locator("#grid").evaluate("el=>el.scrollTop")
+        before_b = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollTop")
+        self.page.keyboard.press("PageDown")
+        self.page.wait_for_function(
+            "before => document.querySelector('#grid').scrollTop > before + 50",
+            arg=before_a, timeout=3000,
+        )
+        self.assertEqual(self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollTop"), before_b)
+        self.page.locator("#splitPaneGrid").focus()
+        before_b = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollTop")
+        before_a = self.page.locator("#grid").evaluate("el=>el.scrollTop")
+        self.page.keyboard.press("PageDown")
+        self.page.wait_for_function(
+            "before => document.querySelector('#splitPaneGrid').scrollTop > before + 50",
+            arg=before_b, timeout=3000,
+        )
+        self.assertEqual(self.page.locator("#grid").evaluate("el=>el.scrollTop"), before_a)
+
+        mobile = []
+        for width, height in ((390,844),(320,760)):
+            self.page.set_viewport_size({"width":width,"height":height})
+            self.page.wait_for_timeout(100)
+            self.page.locator("#splitPaneAButton").click()
+            self.page.wait_for_function("getComputedStyle(document.querySelector('#paneAContainer')).display !== 'none'")
+            a_rect = self.page.locator("#paneAContainer").bounding_box()
+            area_rect = self.page.locator("#browserArea").bounding_box()
+            self.assertLessEqual(area_rect["x"] + area_rect["width"] - (a_rect["x"] + a_rect["width"]), 10)
+            a_after = touch_scroll("#grid")
+            a_left_after = self.page.locator("#grid").evaluate("el=>el.scrollLeft")
+            self.page.locator("#splitPaneBButton").click()
+            self.page.wait_for_function("getComputedStyle(document.querySelector('#splitPaneB')).display !== 'none'")
+            b_rect = self.page.locator("#splitPaneB").bounding_box()
+            area_rect = self.page.locator("#browserArea").bounding_box()
+            self.assertLessEqual(area_rect["x"] + area_rect["width"] - (b_rect["x"] + b_rect["width"]), 10)
+            b_after = touch_scroll("#splitPaneGrid")
+            b_left_after = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollLeft")
+            self.page.locator("#splitPaneAButton").click()
+            self.page.wait_for_function("getComputedStyle(document.querySelector('#paneAContainer')).display !== 'none'")
+            a_restored = self.page.locator("#grid").evaluate("el=>el.scrollTop")
+            a_left_restored = self.page.locator("#grid").evaluate("el=>el.scrollLeft")
+            self.assertGreater(a_restored, 100)
+            self.assertLessEqual(abs(a_restored - a_after), 2, {
+                "viewport": [width, height], "pane": "A",
+                "before": a_after, "restored": a_restored,
+            })
+            self.assertLessEqual(abs(a_left_restored - a_left_after), 2)
+            self.page.locator("#splitPaneBButton").click()
+            self.page.wait_for_function("getComputedStyle(document.querySelector('#splitPaneB')).display !== 'none'")
+            b_restored = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollTop")
+            b_left_restored = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollLeft")
+            self.assertGreater(b_restored, 100)
+            self.assertLessEqual(abs(b_restored - b_after), 2, {
+                "viewport": [width, height], "pane": "B",
+                "before": b_after, "restored": b_restored,
+            })
+            self.assertLessEqual(abs(b_left_restored - b_left_after), 2)
+            mobile.append({"viewport":[width,height],"paneA":a_rect,"paneB":b_rect,
+                           "scrollTopABeforeSwitch":a_after,"scrollTopAAfterSwitch":a_restored,
+                           "scrollTopBBeforeSwitch":b_after,"scrollTopBAfterSwitch":b_restored,
+                           "scrollLeftABeforeSwitch":a_left_after,"scrollLeftAAfterSwitch":a_left_restored,
+                           "scrollLeftBBeforeSwitch":b_left_after,"scrollLeftBAfterSwitch":b_left_restored})
+        self.diagnostics = {"split_panes":{"desktop":desktop,"mobile":mobile}}
+
+    def test_quicklook_keeps_background_locked_and_modal_content_scrollable(self) -> None:
+        long_file = self.folder / "long-scroll.txt"
+        long_file.write_text("\n".join(f"line {i:04d} " + ("scroll content " * 8) for i in range(2000)),
+                             encoding="utf-8")
+        self.open_listing(501)
+        self.set_root_scroll_top(600)
+        card = self.card("long-scroll.txt")
+        card.locator(".check").click()
+        preview_button = self.page.locator("#previewBtn")
+        if not preview_button.is_visible():
+            self.page.locator("#topOverflowBtn").click()
+        preview_button.click()
+        self.page.wait_for_selector("#quickLookModal.show .quick-look-text")
+        text_pane = self.page.locator("#quickLookModal .quick-look-text")
+        self.assertGreater(
+            text_pane.evaluate("el => el.scrollHeight"),
+            text_pane.evaluate("el => el.clientHeight"),
+        )
+        locked_scroll = self.root_scroll_top()
+        self.page.mouse.move(8, self.page.evaluate("innerHeight / 2"))
+        self.page.mouse.wheel(0, 700)
+        self.page.wait_for_timeout(100)
+        self.assertEqual(self.root_scroll_top(), locked_scroll)
+
+        bounds = text_pane.bounding_box()
+        self.page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+        before_modal = text_pane.evaluate("el => el.scrollTop")
+        self.page.mouse.wheel(0, 700)
+        self.page.wait_for_function(
+            "before => document.querySelector('#quickLookModal .quick-look-text').scrollTop > before",
+            arg=before_modal,
+            timeout=3000,
+        )
+        modal_scroll = text_pane.evaluate("el => el.scrollTop")
+        self.assertEqual(self.root_scroll_top(), locked_scroll)
+        self.page.locator("#quickLookCloseBtn").click()
+        self.assertFalse(self.page.locator("#quickLookModal").is_visible())
+        self.assertFalse(self.page.evaluate("document.body.classList.contains('quick-look-open')"))
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
+        after_close = self.root_scroll_top()
+        x, y = self.grid_hit_point()
+        self.page.mouse.move(x, y)
+        self.page.mouse.wheel(0, -700)
+        self.page.wait_for_function(
+            """before => {
+                const split = document.body.classList.contains('split-panes-open');
+                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                return top < before - 100;
+            }""",
+            arg=after_close,
+            timeout=3000,
+        )
+        self.diagnostics = {
+            "background_locked_scroll": locked_scroll,
+            "modal_text_scroll": {"before": before_modal, "after": modal_scroll},
+            "scroll_after_close": after_close,
+            "scroll_after_wheel": self.root_scroll_top(),
+            "input_point": {"x": x, "y": y},
+        }
+
+    def test_upload_modal_locks_background_and_close_restores_scroll(self) -> None:
+        self.open_listing()
+        self.set_root_scroll_top(600)
+        self.page.get_by_role("button", name="Upload", exact=True).click()
+        self.page.wait_for_selector("#uploadModal.show")
+        locked_scroll = self.root_scroll_top()
+        self.page.mouse.move(8, self.page.evaluate("innerHeight / 2"))
+        self.page.mouse.wheel(0, 700)
+        self.page.wait_for_timeout(100)
+        self.assertEqual(self.root_scroll_top(), locked_scroll)
+        self.page.locator("#uploadCloseBtn").click()
+        self.page.wait_for_function("!document.querySelector('#uploadModal').classList.contains('show')")
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
+        after_close = self.root_scroll_top()
+        x, y = self.grid_hit_point()
+        self.page.mouse.move(x, y)
+        self.page.mouse.wheel(0, 700)
+        self.page.wait_for_function(
+            """before => {
+                const split = document.body.classList.contains('split-panes-open');
+                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                return top > before + 100;
+            }""",
+            arg=after_close,
+            timeout=3000,
+        )
+        self.diagnostics = {
+            "background_locked_scroll": locked_scroll,
+            "scroll_after_close": after_close,
+            "scroll_after_wheel": self.root_scroll_top(),
+        }
+
     def tearDown(self) -> None:
         name = self._testMethodName
+        if self.trace_path:
+            self.context.tracing.stop(path=str(self.trace_path))
         self.page.screenshot(path=str(self.artifacts / f"{name}.png"))
-        result = {"test": name, "browser": self.browser.version,
-                  "seconds": round(time.perf_counter() - self.started, 3),
-                  "requests": self.requests, "responses": self.responses, "page_errors": self.errors}
+        self.classify_console_errors()
+        expected_503_count = sum(rule["seen"] for rule in self.expected_http_errors if rule["status"] == 503)
+        missing_expected = [dict(rule) for rule in self.expected_http_errors if rule["seen"] != 1]
+        missing_expected_request_failures = [
+            dict(rule) for rule in self.expected_request_failure_rules if rule["seen"] != 1
+        ]
+        result = {
+            "test": name,
+            "browser": self.browser.version,
+            "environment": self.environment,
+            "seconds": round(time.perf_counter() - self.started, 3),
+            "requests": self.requests,
+            "responses": self.responses,
+            "expected_http_errors": self.expected_http_errors,
+            "expected_http_responses": self.expected_http_responses,
+            "expected_console_errors": self.expected_console_errors,
+            "expected_test_console_errors": self.expected_test_console_errors,
+            "unexpected_console_events": self.unexpected_console_events,
+            "console_events": self.console_events,
+            "bad_responses": self.bad_responses,
+            "failed_requests": self.failed_requests,
+            "expected_failed_requests": self.expected_failed_requests,
+            "expected_request_failure_rules": self.expected_request_failure_rules,
+            "console_errors": self.console_errors,
+            "page_errors": self.errors,
+            "trace": str(self.trace_path) if self.trace_path else None,
+            "diagnostics": self.diagnostics,
+        }
         (self.artifacts / f"{name}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        self.assertEqual(missing_expected, [], "expected HTTP errors not observed exactly once")
+        self.assertEqual(len(self.expected_console_errors), expected_503_count, "expected HTTP 503 console signal must match its response URL")
+        self.assertEqual(len(self.expected_test_console_errors), len(self.expected_test_console_error_rules), "declared test console events not observed exactly once")
+        self.assertEqual(missing_expected_request_failures, [], "expected request failures not observed exactly once")
         self.assertEqual(self.errors, [], "uncaught browser errors")
+        self.assertEqual(self.console_errors, [], "browser console errors")
+        self.assertEqual(self.failed_requests, [], "failed browser requests")
+        self.assertEqual(self.bad_responses, [], "HTTP error responses")
 
     def test_external_delete_deep_page_manual_refresh(self) -> None:
         self.open_listing()
@@ -235,12 +898,152 @@ class ListRefreshE2E(unittest.TestCase):
     def test_cache_restoration_revalidates_all_loaded_pages(self) -> None:
         self.open_listing()
         anchor = self.focus_file()
+        sysstats_url = f"{self.base}/api/sysstats"
+        self.expect_request_failure(sysstats_url, "net::ERR_ABORTED")
+        held_sysstats_routes = []
+
+        def hold_sysstats(route) -> None:
+            held_sysstats_routes.append(route)
+
+        self.page.route(sysstats_url, hold_sysstats)
+        with self.page.expect_request(sysstats_url) as pending_sysstats:
+            self.page.evaluate("url => { void fetch(url).catch(() => {}); }", sysstats_url)
+        self.assertEqual(pending_sysstats.value.url, sysstats_url)
+        self.assertEqual(pending_sysstats.value.method, "GET")
+        self.assertEqual(len(held_sysstats_routes), 1)
+        # Keep the request in flight so the deliberate navigation cancels this exact GET.
         self.page.goto("about:blank")
+        self.assertEqual(self.expected_request_failure_rules[-1]["seen"], 1)
+        self.page.unroute(sysstats_url, hold_sysstats)
         (self.folder / "file0450.txt").unlink()
         self.page.goto(f"{self.base}/{self.case}/")
-        self.page.wait_for_function("!state.loading && !state.items.some(x=>x.name==='file0450.txt')")
+        self.page.wait_for_function("!state.loading && state.offset >= 499 && state.items.length >= 499 && !state.items.some(x=>x.name==='file0450.txt')")
         self.assert_listing()
         self.assert_anchor(anchor)
+
+        self.set_root_scroll_top(0)
+        self.page.wait_for_load_state("networkidle")
+        self.page.goto("about:blank")
+        self.page.goto(f"{self.base}/{self.case}/")
+        self.page.wait_for_function("!state.loading && state.offset >= 499 && !state.items.some(x=>x.name==='file0450.txt')")
+        self.assertEqual(self.root_scroll_top(), 0, "an explicit cached zero scroll must be restored")
+        cached_scroll = self.page.evaluate("JSON.parse(sessionStorage.getItem(cacheKey()))")
+        self.assertEqual(cached_scroll["scrollY"], 0)
+        self.assertEqual(cached_scroll["gridScrollTop"], 0)
+
+    def test_duplicate_tabs_keep_visibility_cache_isolated_on_revalidation_failure(self) -> None:
+        hidden_name = ".hidden-visibility-cache-probe.txt"
+        (self.folder / hidden_name).write_text("hidden fixture\n", encoding="utf-8")
+        self.open_listing()
+        self.assertEqual(self.card(hidden_name).count(), 0)
+        original_cache_key = self.page.evaluate("cacheKey()")
+        self.set_root_scroll_top(0)
+        first_tab_id = self.page.locator("#explorerTabsList [role='tab']").first.get_attribute("data-tab-switch")
+        first_anchor_top = self.card("file0001.txt").evaluate("card=>card.getBoundingClientRect().top")
+
+        duplicate_tab = self.page.evaluate(
+            "() => window.LanternExplorerTabs.duplicateActive({focus:false})"
+        )
+        duplicate_tab_id = duplicate_tab["id"]
+        self.assertEqual(self.page.evaluate("document.querySelectorAll('#explorerTabsList [role=tab]').length"), 2)
+        duplicate_anchor = self.focus_file()
+        duplicate_scroll = duplicate_anchor["scroll"]
+        self.assertEqual(duplicate_anchor["owner"], "document")
+        self.assertGreater(duplicate_scroll, 100)
+        self.page.evaluate(
+            "id => window.LanternExplorerTabs.switchTab(id, {focus:false})",
+            first_tab_id,
+        )
+        self.page.wait_for_function(
+            "id => window.LanternExplorerTabs.activeTab()?.id === id && !state.loading",
+            arg=first_tab_id,
+        )
+        self.assertEqual(self.root_scroll_top(), 0)
+        self.assertLessEqual(
+            abs(self.card("file0001.txt").evaluate("card=>card.getBoundingClientRect().top") - first_anchor_top),
+            2,
+        )
+        self.page.evaluate(
+            "id => window.LanternExplorerTabs.switchTab(id, {focus:false})",
+            duplicate_tab_id,
+        )
+        self.page.wait_for_function(
+            "id => window.LanternExplorerTabs.activeTab()?.id === id && !state.loading",
+            arg=duplicate_tab_id,
+        )
+        self.assertLessEqual(abs(self.root_scroll_top() - duplicate_scroll), 2)
+        self.assertLessEqual(
+            abs(self.card(duplicate_anchor["rel"].split("/")[-1]).evaluate("card=>card.getBoundingClientRect().top") - duplicate_anchor["top"]),
+            2,
+        )
+        self.page.locator("#optionsBtn").click()
+        self.page.locator("#showHiddenToggle").check()
+        self.page.wait_for_function("state.showHidden && !state.loading && state.items.some(x=>x.name==='.hidden-visibility-cache-probe.txt')")
+        self.page.locator("#optionsBtn").click()
+        for _ in range(10):
+            if self.page.evaluate("state.offset") >= 501:
+                break
+            self.page.evaluate("() => window.loadMore(false)")
+        self.assertEqual(self.page.evaluate("state.offset"), 501)
+        self.assertEqual(self.card(hidden_name).count(), 1)
+        hidden_cache_key = self.page.evaluate("cacheKey()")
+        self.assertEqual(self.page.evaluate("JSON.parse(sessionStorage.getItem(cacheKey())).offset"), 501)
+
+        revalidation_urls = []
+        def fail_deep_revalidation(route):
+            query = parse_qs(urlsplit(route.request.url).query)
+            if query.get("offset") == ["0"] and int(query.get("limit", ["0"])[0]) > 100:
+                revalidation_urls.append(route.request.url)
+                route.fulfill(status=503, content_type="application/json", body='{"error":"visibility revalidation outage"}')
+            else:
+                route.continue_()
+
+        self.expect_http_error(503, "/api/list", {"offset": "0"})
+        self.page.route("**/api/list?*", fail_deep_revalidation)
+        self.page.locator(f'[data-tab-switch="{first_tab_id}"]').click()
+        self.page.wait_for_function("!state.loading && state.lastError === 'visibility revalidation outage'")
+        self.assertEqual(len(revalidation_urls), 1)
+        self.assertEqual(parse_qs(urlsplit(revalidation_urls[0]).query).get("show_hidden"), ["0"])
+        self.assertFalse(self.page.evaluate("state.showHidden"))
+        self.assertEqual(self.card(hidden_name).count(), 0, "hidden rows from the other tab must not leak")
+        self.assertEqual(self.page.evaluate("state.offset"), 500)
+        actual = self.page.locator('#grid .card[data-isdir="0"]').evaluate_all("cards=>cards.map(c=>c.dataset.rel)")
+        expected = sorted(f"{self.case}/{item.name}" for item in self.folder.iterdir() if item.is_file() and not item.name.startswith("."))
+        self.assertEqual(actual, expected)
+        self.assertNotEqual(original_cache_key, hidden_cache_key)
+        original_cache = self.page.evaluate("key => JSON.parse(sessionStorage.getItem(key))", original_cache_key)
+        self.assertEqual(original_cache["offset"], 500)
+        self.assertFalse(any(item.get("rel", "").endswith("/" + hidden_name) for item in original_cache["items"]))
+
+    def test_expected_503_does_not_mask_unrelated_console_error(self) -> None:
+        self.open_listing(100)
+        expected_text = "Failed to load resource: the server responded to a status of 503 (Service Unavailable)"
+
+        def fail_append(route):
+            route.fulfill(status=503, content_type="application/json", body='{"error":"append outage"}')
+
+        self.expect_http_error(503, "/api/list", {"offset": "100"})
+        self.page.route("**/api/list?*", fail_append)
+        self.page.locator("#loader").scroll_into_view_if_needed()
+        self.page.wait_for_function("document.querySelector('#toast').textContent.includes('append outage')")
+        self.page.wait_for_timeout(100)
+        self.assertEqual(len(self.expected_http_responses), 1)
+        self.page.evaluate("(message) => console.error(message)", expected_text)
+        self.page.wait_for_timeout(100)
+        matching = [
+            event for event in self.console_events
+            if "status of 503 (Service Unavailable)" in event["text"]
+        ]
+        self.assertEqual(len(matching), 2)
+        response_url = self.expected_http_responses[0]["url"]
+        self.assertIn(response_url, [event["location"].get("url") for event in matching])
+        self.assertTrue(any(event["location"].get("url") != response_url for event in matching))
+        self.classify_console_errors()
+        self.assertEqual(len(self.expected_console_errors), 1)
+        self.assertEqual(len(self.console_errors), 1, "unrelated 503-like console error must remain unexpected")
+        unrelated = self.unexpected_console_events[0]
+        self.assertEqual(unrelated["text"], expected_text)
+        self.expect_test_console_error(unrelated["text"], unrelated["location"].get("url", ""))
 
     def test_native_back_restores_deep_loaded_window_and_nav_index(self) -> None:
         """Back from a sibling folder must restore all loaded rows, not page one."""
@@ -289,18 +1092,64 @@ class ListRefreshE2E(unittest.TestCase):
         )
         self.load_until(500)
         anchor = self.focus_file()
+        def snapshot() -> dict:
+            return self.page.evaluate("""path => {
+              const prefix = 'lanDrive:list:/' + path + '/:';
+              const caches = Object.entries(sessionStorage)
+                .filter(([key]) => key.startsWith(prefix))
+                .map(([key, raw]) => {
+                  try {
+                    const value = JSON.parse(raw);
+                    return {key, offset:value.offset, scrollY:value.scrollY,
+                            gridScrollTop:value.gridScrollTop, items:value.items?.length};
+                  } catch (_) { return {key, invalid:true}; }
+                });
+              const grid = document.querySelector('#grid');
+              const split = document.body.classList.contains('split-panes-open');
+              return {
+                path:window.APP.currentPath, navIndex:state.navIndex,
+                navHistory:state.navHistory.slice(), scrollY:window.scrollY,
+                gridScrollTop:grid.scrollTop, activeScrollTop:split ? grid.scrollTop : window.scrollY,
+                caches, anchorTop:grid.querySelector('.card[data-rel="' + path + '/file0450.txt"]')?.getBoundingClientRect().top,
+              };
+            }""", self.case)
+        before_navigation = snapshot()
         self.page.evaluate("path => navigateToFolder(path)", f"{self.case}-b")
         self.page.wait_for_function(
             "path => window.APP.currentPath === path && !state.loading",
             arg=f"{self.case}-b",
         )
-        self.page.locator("#navBackBtn").evaluate("button => button.click()")
+        after_sibling = snapshot()
+        self.assertEqual(after_sibling["scrollY"], 0, "fresh single-pane navigation must reset document scroll")
+        self.page.locator("#navBackBtn").click()
         self.page.wait_for_function(
             "path => window.APP.currentPath === path && !state.loading",
             arg=self.case,
         )
         self.assertEqual(self.page.evaluate("state.items.filter(x=>!x.special).length"), 500)
+        self.page.wait_for_function(
+            """a => {
+              const card = document.querySelector('#grid .card[data-rel="' + a.rel + '"]');
+              const split = document.body.classList.contains('split-panes-open');
+              const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+              return card && top > 100
+                && Math.abs(card.getBoundingClientRect().top - a.top) <= 2;
+            }""",
+            arg=anchor,
+        )
+        after_back = snapshot()
+        self.diagnostics = {
+            "before_navigation": before_navigation,
+            "after_sibling": after_sibling,
+            "after_back": after_back,
+        }
         self.assert_anchor(anchor)
+        self.assertEqual(after_back["path"], self.case)
+        self.assertEqual(after_back["navIndex"], 1)
+        self.assertEqual(after_back["caches"][0]["scrollY"], after_back["scrollY"])
+        self.assertEqual(after_back["caches"][0]["gridScrollTop"], after_back["gridScrollTop"])
+        self.assertEqual(after_back["scrollY"], before_navigation["scrollY"])
+        self.assertEqual(after_back["gridScrollTop"], before_navigation["gridScrollTop"])
 
     def test_native_forward_restores_deep_scroll_after_back(self) -> None:
         sibling = self.shared / f"{self.case}-b"
@@ -333,6 +1182,8 @@ class ListRefreshE2E(unittest.TestCase):
             arg=self.case,
         )
         self.assertEqual(self.page.evaluate("state.items.filter(x=>!x.special).length"), 500)
+        self.assertEqual(self.page.evaluate("window.APP.currentPath"), self.case)
+        self.assertEqual(self.page.evaluate("state.navIndex"), 2)
         self.assert_anchor(anchor)
 
     def test_repeated_history_entries_restore_identity_and_scroll(self) -> None:
@@ -473,6 +1324,7 @@ class ListRefreshE2E(unittest.TestCase):
                 route.fulfill(status=503, content_type="application/json", body='{"error":"test outage"}')
             else:
                 route.continue_()
+        self.expect_http_error(503, "/api/list", {"offset": "1000"})
         self.page.route("**/api/list?*", fail_second)
         self.refresh()
         self.assertEqual(self.page.evaluate("JSON.stringify(state.items)"), old, "partial window must not commit")
@@ -500,6 +1352,7 @@ class ListRefreshE2E(unittest.TestCase):
         def fail_append(route):
             failed.append(route.request.url)
             route.fulfill(status=503, content_type='application/json', body='{"error":"append outage"}')
+        self.expect_http_error(503, "/api/list", {"offset": "100"})
         self.page.route('**/api/list?*', fail_append)
         self.page.locator('#loader').scroll_into_view_if_needed()
         self.page.wait_for_function("document.querySelector('#toast').textContent.includes('append outage')")
@@ -605,5 +1458,101 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(self.page.locator('#grid .card[data-isdir="0"]').count(), 500)
 
 
+    def test_split_open_reload_restores_pane_a_and_b_scroll(self) -> None:
+        self.open_listing()
+        self.page.locator('#splitPaneBtn').click()
+        self.page.wait_for_function(
+            "document.body.classList.contains('split-panes-open') && "
+            "document.querySelectorAll('#splitPaneGrid .split-item').length >= 100"
+        )
+        self.page.wait_for_timeout(100)
+        self.page.locator('#grid').evaluate(
+            "(el) => { el.scrollTop = Math.min(1500, el.scrollHeight - el.clientHeight); }"
+        )
+        pane_b = self.page.locator('#splitPaneGrid')
+        pane_b_before = pane_b.evaluate("el => el.scrollTop")
+        pane_b_bounds = pane_b.bounding_box()
+        self.page.mouse.move(
+            pane_b_bounds["x"] + pane_b_bounds["width"] / 2,
+            pane_b_bounds["y"] + pane_b_bounds["height"] / 2,
+        )
+        self.page.mouse.wheel(0, 900)
+        self.page.wait_for_function(
+            "before => document.querySelector('#splitPaneGrid').scrollTop > before + 100",
+            arg=pane_b_before,
+            timeout=5000,
+        )
+        self.page.wait_for_function("""() => {
+            const paneB = document.querySelector('#splitPaneGrid');
+            const model = window.LanternSplitPanes?.snapshot?.();
+            return model
+                && Math.abs(model.secondary.scrollTop - paneB.scrollTop) <= 2
+                && paneB.scrollTop > 100;
+        }""", timeout=5000)
+        last_pane_b = pane_b.evaluate("el => el.scrollTop")
+        stable_pane_b = 0
+        for _ in range(20):
+            self.page.wait_for_timeout(100)
+            current_pane_b = pane_b.evaluate("el => el.scrollTop")
+            stable_pane_b = stable_pane_b + 1 if abs(current_pane_b - last_pane_b) <= 1 else 0
+            last_pane_b = current_pane_b
+            if stable_pane_b >= 3:
+                break
+        self.assertGreaterEqual(stable_pane_b, 3, "Pane B wheel scroll did not settle")
+        before = self.page.evaluate("""() => {
+            window.LanternExplorerTabs?.syncActive?.({render:false});
+            const paneA = document.querySelector('#grid');
+            const paneB = document.querySelector('#splitPaneGrid');
+            const tab = window.LanternExplorerTabs?.activeTab?.();
+            const split = window.LanternSplitPanes?.snapshot?.();
+            const anchor = [...paneA.querySelectorAll('.card[data-rel]')].find(card => {
+                const rect = card.getBoundingClientRect();
+                return rect.bottom > 0 && rect.top < innerHeight;
+            });
+            return {
+                paneA: paneA.scrollTop,
+                paneB: paneB.scrollTop,
+                tabPaneA: tab?.gridScrollTop,
+                modelPaneB: split?.secondary?.scrollTop,
+                anchorRel: anchor?.dataset.rel || '',
+                anchorTop: anchor?.getBoundingClientRect().top ?? null,
+            };
+        }""")
+        self.diagnostics = {'split_reload': {'before': before}}
+        self.assertGreater(before['paneA'], 100, before)
+        self.assertGreater(before['paneB'], 100, before)
+        self.assertLessEqual(abs(before['tabPaneA'] - before['paneA']), 2, before)
+        self.assertLessEqual(abs(before['modelPaneB'] - before['paneB']), 2, before)
+
+        self.page.reload(wait_until='networkidle')
+        self.page.wait_for_function(
+            "document.body.classList.contains('split-panes-open') && "
+            "!state.loading && document.querySelectorAll('#splitPaneGrid .split-item').length >= 100"
+        )
+        self.page.wait_for_timeout(100)
+        after = self.page.evaluate("""() => {
+            const paneA = document.querySelector('#grid');
+            const paneB = document.querySelector('#splitPaneGrid');
+            const tab = window.LanternExplorerTabs?.activeTab?.();
+            const split = window.LanternSplitPanes?.snapshot?.();
+            return {
+                paneA: paneA.scrollTop,
+                paneB: paneB.scrollTop,
+                tabPaneA: tab?.gridScrollTop,
+                modelPaneB: split?.secondary?.scrollTop,
+                documentY: window.scrollY,
+            };
+        }""")
+        if before['anchorRel']:
+            after['anchorTop'] = self.page.locator(
+                f"#grid .card[data-rel=\"{before['anchorRel']}\"]"
+            ).evaluate('card => card.getBoundingClientRect().top')
+        self.diagnostics['split_reload']['after'] = after
+        self.assertLessEqual(abs(after['paneA'] - before['paneA']), 2, self.diagnostics)
+        self.assertLessEqual(abs(after['paneB'] - before['paneB']), 2, self.diagnostics)
+        self.assertLessEqual(abs(after['tabPaneA'] - before['tabPaneA']), 2, self.diagnostics)
+        self.assertLessEqual(abs(after['modelPaneB'] - before['modelPaneB']), 2, self.diagnostics)
+        if before['anchorTop'] is not None:
+            self.assertLessEqual(abs(after['anchorTop'] - before['anchorTop']), 2, self.diagnostics)
 if __name__ == "__main__":
     unittest.main(verbosity=2)

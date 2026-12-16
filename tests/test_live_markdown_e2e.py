@@ -1,5 +1,6 @@
 """Real Edge checks for original-file live editing and diff checkpoints."""
 from __future__ import annotations
+import json
 import os, socket, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
@@ -40,11 +41,11 @@ class LiveMarkdownE2E(unittest.TestCase):
             "() => window.__lanternMdVisual.state.instance.getMarkdown()"
         )
 
-    def test_edit_source_real_written_before_accept_and_temp_only_after(self):
+    def test_source_edit_is_user_draft_until_explicit_accept(self):
         file=self.root/"live.md"
-        original="# Live\n\nOriginal text.\n"
+        original=b"# Live\n\nOriginal text.\n"
         edited="# Live\n\nEdited in Source.\n"
-        file.write_text(original,encoding="utf-8",newline="")
+        file.write_bytes(original)
         context=self.browser.new_context(viewport={"width":1200,"height":780})
         page=context.new_page(); errors=[]
         page.on("pageerror",lambda err:errors.append(str(err)))
@@ -52,20 +53,46 @@ class LiveMarkdownE2E(unittest.TestCase):
             page.goto(self.base+"/api/plugin/preview?p=live.md")
             page.get_by_role("button",name="Source",exact=True).click()
             area=page.get_by_role("textbox",name="Markdown source")
-            area.wait_for(timeout=12000);area.fill(edited)
-            page.wait_for_function("() => !!window.__lanternMdVisual.state.workHash",timeout=11000)
-            self.assertEqual(file.read_text(encoding="utf-8"),edited)
+            area.wait_for(timeout=12000)
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/work/patch")
+                and response.request.method == "POST"
+                and response.request.post_data_json.get("userDraft") is True,
+                timeout=15000,
+            ) as wrote:
+                area.fill(edited)
+            self.assertTrue(wrote.value.ok)
+            page.wait_for_function(
+                "async () => { const s=await (await fetch('/api/work?p=live.md')).json(); "
+                "return s.userDraft?.content === " + json.dumps(edited) + "; }",
+                timeout=12000,
+            )
             state=page.evaluate("async()=>(await(await fetch('/api/work?p=live.md')).json())")
-            self.assertEqual(state["saved"]["content"],original)
-            self.assertEqual(state["work"]["content"],edited)
+            self.assertEqual(file.read_bytes(),original)
+            self.assertEqual(state["saved"]["content"],original.decode("utf-8"))
+            self.assertEqual(state["userDraft"]["content"],edited)
             self.assertEqual(page.locator(".cm-lantern-deletion").count(),1)
             self.assertEqual(page.locator(".cm-lantern-diff-gutter").count(),1)
-            page.keyboard.press("Control+s")
-            page.wait_for_function("() => document.documentElement.dataset.mdPendingHunks === '0'",timeout=12000)
+            draft=Path(state["tempPath"]).parent / ".user_draft.md"
+            self.assertTrue(draft.is_file())
+            self.assertEqual(draft.read_text(encoding="utf-8"),edited)
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/work/save")
+                and response.request.method == "POST",
+                timeout=15000,
+            ) as saved:
+                page.keyboard.press("Control+s")
+            self.assertTrue(saved.value.ok)
+            page.wait_for_function(
+                "async () => { const s=await (await fetch('/api/work?p=live.md')).json(); "
+                "return !s.userDraft && s.saved?.content === " + json.dumps(edited) + "; }",
+                timeout=12000,
+            )
             state=page.evaluate("async()=>(await(await fetch('/api/work?p=live.md')).json())")
+            self.assertEqual(file.read_bytes(),edited.encode("utf-8"))
             self.assertEqual(state["saved"]["content"],edited)
-            self.assertIsNone(state["work"])
-            self.assertEqual(file.read_text(encoding="utf-8"),edited)
+            self.assertIsNone(state.get("userDraft"))
+            self.assertFalse(draft.exists())
             self.assertEqual(errors,[])
         finally:context.close()
 

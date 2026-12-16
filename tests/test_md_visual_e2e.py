@@ -6,6 +6,7 @@ Both fixtures use an isolated loopback server and temporary Markdown files.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -32,52 +33,57 @@ class DocxVisualEditorE2E(unittest.TestCase):
         document = fixture.root / "docx-hybrid.md"
         original = b"# DOCX fixture\n\nOriginal paragraph.\n"
         document.write_bytes(original)
-        context = fixture.browser.new_context(viewport={"width": 1280, "height": 900})
-        self.addCleanup(context.close)
-        page = context.new_page()
-        errors = []
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(fixture.base + "/api/plugin/preview?p=docx-hybrid.md", wait_until="domcontentloaded")
-        preview = page.locator("article.md-preview")
-        preview.get_by_text("Original paragraph.", exact=True).wait_for()
-        self.assertTrue(preview.locator("p").evaluate(
-            "element => element.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))"
-        ))
-        page.get_by_role("button", name="Edit visually", exact=True).click()
-        studio = page.locator(".md-docx-studio")
-        studio.wait_for()
-        self.assertEqual(page.locator(".ProseMirror, .milkdown").count(), 0)
-        studio.locator(".md-docx-surface").get_by_text("Original paragraph.", exact=True).click()
-        studio.get_by_role("button", name="Hybrid Syntax", exact=False).click()
-        raw_block = studio.locator(".md-docx-raw-block-editor")
-        raw_block.fill("Edited **paragraph**.")
-        with page.expect_response(
-            lambda response: response.url.endswith("/api/work/write")
-            and response.request.method == "POST"
-            and response.request.post_data_json.get("userDraft") is True,
-            timeout=15000,
-        ) as wrote:
-            raw_block.press("Control+Enter")
-        self.assertTrue(wrote.value.ok)
-        self.assertEqual(document.read_bytes(), original)
-        draft = list((fixture.root / ".lantern-work").rglob(".user_draft.md"))
-        self.assertEqual(len(draft), 1)
-        self.assertIn(b"Edited **paragraph**.", draft[0].read_bytes())
-        page.get_by_role("button", name="Source", exact=True).click()
-        source = page.get_by_role("textbox", name="Markdown source")
-        source.wait_for()
-        self.assertIn("Edited **paragraph**.", source.inner_text())
-        self.assertEqual(document.read_bytes(), original)
-        with page.expect_response(
-            lambda response: response.url.endswith("/api/work/save")
-            and response.request.method == "POST",
-            timeout=15000,
-        ) as saved:
-            source.press("Control+s")
-        self.assertTrue(saved.value.ok)
-        self.assertIn(b"Edited **paragraph**.", document.read_bytes())
-        self.assertFalse(draft[0].exists())
-        self.assertEqual(errors, [])
+        test_id = "docx-user-draft"
+        viewport = {"width": 1280, "height": 900}
+        context, page, observations, metadata, trace_path = fixture.start_observation(test_id, viewport)
+        metadata["test_module_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        try:
+            page.goto(fixture.base + "/api/plugin/preview?p=docx-hybrid.md", wait_until="domcontentloaded")
+            preview = page.locator("article.md-preview")
+            preview.get_by_text("Original paragraph.", exact=True).wait_for()
+            self.assertTrue(preview.locator("p").evaluate(
+                "element => element.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))"
+            ))
+            page.get_by_role("button", name="Edit visually", exact=True).click()
+            studio = page.locator(".md-docx-studio")
+            studio.wait_for()
+            self.assertEqual(page.locator(".ProseMirror, .milkdown").count(), 0)
+            studio.locator(".md-docx-surface").get_by_text("Original paragraph.", exact=True).click()
+            studio.get_by_role("button", name="Hybrid Syntax", exact=False).click()
+            raw_block = studio.locator(".md-docx-raw-block-editor")
+            raw_block.fill("Edited **paragraph**.")
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/work/write")
+                and response.request.method == "POST"
+                and response.request.post_data_json.get("userDraft") is True,
+                timeout=15000,
+            ) as wrote:
+                raw_block.press("Control+Enter")
+            self.assertTrue(wrote.value.ok)
+            self.assertEqual(document.read_bytes(), original)
+            work_state = page.evaluate("async () => await (await fetch('/api/work?p=docx-hybrid.md')).json()")
+            draft = Path(work_state["tempPath"]).parent / ".user_draft.md"
+            self.assertTrue(draft.is_file())
+            self.assertIn(b"Edited **paragraph**.", draft.read_bytes())
+            self.assertIn("Edited **paragraph**.", work_state["userDraft"]["content"])
+            page.get_by_role("button", name="Source", exact=True).click()
+            source = page.get_by_role("textbox", name="Markdown source")
+            source.wait_for()
+            self.assertIn("Edited **paragraph**.", source.inner_text())
+            self.assertEqual(document.read_bytes(), original)
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/work/save")
+                and response.request.method == "POST",
+                timeout=15000,
+            ) as saved:
+                source.press("Control+S")
+            self.assertTrue(saved.value.ok)
+            saved_state = page.evaluate("async () => await (await fetch('/api/work?p=docx-hybrid.md')).json()")
+            self.assertIsNone(saved_state.get("userDraft"))
+            self.assertIn(b"Edited **paragraph**.", document.read_bytes())
+            self.assertFalse(draft.exists())
+        finally:
+            fixture.finish_observation(context, page, observations, metadata, trace_path)
 
 
 @unittest.skipUnless(os.environ.get("LANTERN_E2E") == "1", "set LANTERN_E2E=1 for real-browser tests")
