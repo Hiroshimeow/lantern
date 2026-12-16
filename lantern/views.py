@@ -64,6 +64,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     gallery_panes_js = asset_url("gallery_panes.js")
     gallery_favorites_js = asset_url("gallery_favorites.js")
     gallery_settings_js = asset_url("gallery_settings.js")
+    gallery_update_js = asset_url("gallery_update.js")
     gallery_app_js = asset_url("gallery_app.js")
     xterm_js = asset_url("vendor/xterm.js")
     fit_js = asset_url("vendor/addon-fit.js")
@@ -131,6 +132,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <script src="{gallery_panes_js}"></script>
 <script src="{gallery_favorites_js}"></script>
 <script src="{gallery_settings_js}"></script>
+<script src="{gallery_update_js}"></script>
 <script src="{gallery_app_js}"></script>
 <script src="{xterm_js}"></script>
 <script src="{fit_js}"></script>

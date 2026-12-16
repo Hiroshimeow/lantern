@@ -215,6 +215,8 @@ class Handler(
                 return self.api_info()
             if parsed.path == "/api/sysstats":
                 return self.api_sysstats()
+            if parsed.path == "/api/update/status":
+                return self.api_update_status()
             if parsed.path == "/api/config":
                 return self.api_config_get()
             if parsed.path == "/api/lan-settings":
@@ -331,6 +333,8 @@ class Handler(
             if route == "/api/delete": return self.api_delete()
             if route == "/api/archive": return self.api_archive()
             if route == "/api/zip": return self.api_zip()
+            if route == "/api/update/check": return self.api_update_check()
+            if route == "/api/update/apply": return self.api_update_apply()
             if route == "/api/config": return self.api_config_post()
             if route == "/api/lan-settings": return self.api_lan_settings_post()
             if route == "/api/plugin/extensions": return self.api_plugin_extensions()

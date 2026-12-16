@@ -1381,6 +1381,15 @@ class FilesRoutes:
     <label class="opt-row"><span data-i18n="optPreviewAnim">Mosaic animation</span><select id="previewAnim" class="select compact" onchange="changePreviewAnimation(this)"><option value="none">None</option><option value="fade">Fade</option><option value="flip">Flip</option><option value="slide">Slide</option></select></label>
     <label class="opt-row"><span data-i18n="optPageLimit">Items per page</span><select id="limitSelect" class="select compact" onchange="changeLimit(this)"><option value="100">100</option><option value="220">220</option><option value="500">500</option><option value="1000">1000</option></select></label>
     <label class="opt-row"><span data-i18n="optLanguage">Language</span><select id="langSelect" class="select compact" onchange="setLanguage(this.value)"><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>
+    <label class="opt-row"><span>Density / icon size</span><select id="densitySelect" class="select compact" onchange="changeDensity(this)"><option value="compact">Compact (small icons)</option><option value="comfortable">Comfortable</option></select></label>
+    <div id="updateSection" class="opt-update">
+      <div class="opt-row"><span><strong>Software update</strong> <span id="updateBadge" class="badge" hidden></span></span>
+        <span><button id="updateCheckBtn" class="btn small" type="button">Check for updates</button>
+        <button id="updateApplyBtn" class="btn small primary" type="button" hidden>Update &amp; restart</button></span></div>
+      <div id="updateCurrent" class="sub">Version…</div>
+      <div id="updateStatus" class="sub" role="status" aria-live="polite"></div>
+      <div id="updateCommits"></div>
+    </div>
     <div id="settingsStatus" class="sub" role="status" aria-live="polite">Browser preferences are device-local; server configuration is separate.</div>
     <div class="opt-actions">
       <button class="btn small" onclick="mkdir(); closeOptionsMenu()">➕ <span data-i18n="newFolder">New Folder</span></button>
@@ -1401,12 +1410,13 @@ class FilesRoutes:
         <div class="tree-head-actions">
           <button class="btn small icon-only ghost" onclick="window.LanternTree?.refresh()" title="Refresh folder tree" aria-label="Refresh folder tree">↻</button>
           <button class="btn small icon-only ghost" onclick="window.LanternTree?.collapseAll()" title="Collapse all branches" aria-label="Collapse all folders">⊟</button>
-          <button id="treeCloseBtn" class="btn small icon-only ghost mobile-only" onclick="closeMobileTree(true)" title="Close folder tree" aria-label="Close folder tree">✕</button>
+          <button id="treeCloseBtn" class="btn small icon-only ghost" onclick="toggleTreePane()" title="Close folder tree" aria-label="Close folder tree">✕</button>
         </div>
       </div>
       <div id="treeBody" class="tree-body" role="tree" aria-label="Folder navigation"></div>
       <div id="treeLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
     </aside>
+    <button id="treeReopenHint" class="tree-reopen-hint" type="button" onclick="toggleTreePane()" title="Show folder tree (Ctrl+B)" aria-label="Show folder tree">› Folders</button>
     <div id="treeResizer" class="tree-resizer" title="Drag to resize folder tree" role="separator" aria-orientation="vertical" aria-label="Resize folder tree"></div>
     <div id="browserArea" class="browser-area">
       <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="Pane A file list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
