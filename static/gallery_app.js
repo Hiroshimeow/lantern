@@ -26,6 +26,7 @@
     foldersFirst: pref('folders_first', String(defaults.folders_first ?? true)) !== 'false',
     recursiveDepth: pref('recursive_depth', '0'),
     thumbFit: pref('thumb_fit', 'contain'),
+    density: pref('density', 'compact'),
     folderPreview: pref('folder_preview', String(defaults.folder_preview_enabled ?? true)) !== 'false',
     previewAnimation: pref('preview_animation', defaults.folder_preview_animation || 'fade'),
     previewPane: !isMobileViewport() && pref('preview_pane_enabled', 'false') === 'true',
@@ -159,7 +160,22 @@
       applyAppMode();
       applyView();
       updateNavButtons();
-      const ok = await navigateToFolder(snapshot.path || '', {
+      // REG-URL-SESSION-OVERRIDE: a deep link / edited URL wins over the
+      // restored session tab. Only the initial restore may be overridden;
+      // explicit tab switches keep their stored path.
+      let targetPath = snapshot.path || '';
+      if (meta.initial) {
+        let urlPath = '';
+        try { urlPath = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, ''); } catch (_) {}
+        if (urlPath !== String(targetPath).replace(/^\/+|\/+$/g, '')) {
+          targetPath = urlPath;
+          state.navHistory = state.navHistory.slice(0, state.navIndex + 1);
+          if (state.navHistory[state.navHistory.length - 1] !== urlPath) state.navHistory.push(urlPath);
+          state.navIndex = state.navHistory.length - 1;
+          if (q) q.value = '';
+        }
+      }
+      const ok = await navigateToFolder(targetPath, {
         skipHistory: true,
         commitNavIndex: state.navIndex,
         keepSearch: true,
@@ -675,6 +691,12 @@
   }
 
   function setView(v) { state.view = v; applyView(); savePrefs({ default_view: v }); syncExplorerTab({ render: false }); }
+  function applyDensity() {
+    document.body.classList.toggle('density-comfortable', state.density === 'comfortable');
+    document.body.classList.toggle('density-compact', state.density !== 'comfortable');
+    const sel = $('#densitySelect'); if (sel) sel.value = state.density;
+  }
+  window.changeDensity = (el) => { state.density = el.value === 'comfortable' ? 'comfortable' : 'compact'; setPref('density', state.density); applyDensity(); };
   function togglePreviewPane() {
     state.previewPane = !state.previewPane;
     setPref('preview_pane_enabled', state.previewPane);
@@ -2489,6 +2511,7 @@
       applyLanguage();
       applyAppMode();
       applyView();
+      applyDensity();
       initAddressBar();
       updateNavButtons();
       window.LanternUpload?.init?.();

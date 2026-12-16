@@ -5760,6 +5760,12 @@
       }
     }
 
+    if (event.key === 'Escape' && prefs.open && !IS_STANDALONE_CHAT
+        && els.slashPopover.hidden && !hasOpenOverlayModalInsideDrawer()) {
+      event.preventDefault();
+      prefs.open = false; applyLayout();
+      return;
+    }
     if (event.key !== 'Enter') return;
     if (event.shiftKey || event.ctrlKey) return;
     event.preventDefault();
@@ -6207,6 +6213,14 @@
     if (e.key === 'Enter' && els.sessionModal && !els.sessionModal.hidden && sessionDeleteSelectMode && selectedDeleteSessionIds.size > 0) {
       e.preventDefault();
       executeBulkSessionDelete();
+      return;
+    }
+    if (e.key === 'Escape' && prefs.open && !IS_STANDALONE_CHAT
+        && !hasOpenOverlayModalInsideDrawer()
+        && (drawer.contains(document.activeElement) || document.activeElement === document.body)) {
+      e.preventDefault();
+      prefs.open = false;
+      applyLayout();
       return;
     }
     if (e.altKey && e.key.toLowerCase() === 'l') {

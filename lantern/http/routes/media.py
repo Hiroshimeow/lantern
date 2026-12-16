@@ -56,6 +56,14 @@ class MediaRoutes:
                     cc_orig = "public, max-age=31536000, immutable" if qs.get("v") else "no-cache"
                     self.serve_static_file(target, download=False, cache_control=cc_orig)
                     return
-                self.send_error(404, "thumbnail unavailable"); return
+                # REG-VIDEO-THUMB-404: a missing ffmpeg/frame must not spam
+                # 404s on every listing. Serve a cacheable placeholder.
+                placeholder = (b'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200">'
+                               b'<rect width="100%" height="100%" fill="#101521"/>'
+                               b'<text x="50%" y="54%" fill="#9fb1c5" font-size="42" '
+                               b'text-anchor="middle">&#9654;</text></svg>')
+                self.send_bytes(200, placeholder, "image/svg+xml",
+                                {"Cache-Control": "public, max-age=3600"})
+                return
         cc = "public, max-age=31536000, immutable" if qs.get("v") else "no-cache"
         self.serve_static_file(dst, download=False, ctype="image/jpeg", cache_control=cc)

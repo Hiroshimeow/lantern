@@ -15,12 +15,13 @@
     upload_conflict: ['ask','overwrite','rename','skip'],
     app_mode: ['explorer','gallery'],
     lang: ['en','vi'],
+    density: ['compact','comfortable'],
   };
   const LEGACY = {
     view:'view', sort:'sort', page_limit:'page_limit', folders_first:'folders_first',
     recursive_depth:'recursive_depth', thumb_fit:'thumb_fit', folder_preview:'folder_preview',
     preview_animation:'preview_animation', preview_pane_enabled:'preview_pane_enabled',
-    upload_conflict:'upload_conflict', app_mode:'app_mode', lang:'lang',
+    upload_conflict:'upload_conflict', app_mode:'app_mode', lang:'lang', density:'density',
   };
   function parse(key, value) {
     const spec = SCHEMA[key];
