@@ -19,3 +19,9 @@ def test_terminal_by_pane_guards():
 def test_lru_disposes_replaced():
     t=read('static/gallery_perf_cache.js')
     assert 'replaced.value?.dispose?.()' in t
+def test_split_pane_a_grid_not_width_collapsed():
+    # Legacy split rule sets #grid width:0 (flex-row era); inside the
+    # column-direction Pane A container it must be overridden or Pane A
+    # collapses to padding width and renders blank.
+    t=read('static/gallery.css')
+    assert 'body.split-panes-open #paneAContainer #grid{width:auto;align-self:stretch' in t

@@ -1584,7 +1584,7 @@ body[data-active-pane="A"] #paneAContainer,body[data-active-pane="B"] #splitPane
 .pane-tab.active{background:var(--accent,#4da3ff);color:#fff}
 .pane-tab-close{margin-left:6px;opacity:.7}
 #paneAContainer #grid{flex:1;min-height:0;overflow:visible;overscroll-behavior:auto}
-body.split-panes-open #paneAContainer #grid{overflow-y:auto;overscroll-behavior:contain}
+body.split-panes-open #paneAContainer #grid{width:auto;align-self:stretch;overflow-y:auto;overscroll-behavior:contain}
 #splitPaneB .split-pane-grid,#splitPaneGrid{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 .grid:not(.list):not(.view-details) .card,.split-pane-grid:not(.list):not(.view-details) .split-item{content-visibility:auto;contain-intrinsic-size:auto 153px}
 .grid.view-large .card,.split-pane-grid.view-large .split-item{contain-intrinsic-size:auto 260px}
