@@ -672,26 +672,35 @@ class ListRefreshE2E(unittest.TestCase):
         )
         self.assertEqual(self.page.locator("#grid").evaluate("el=>el.scrollTop"), before_a)
 
+        def activate_pane(selector, pane):
+            # The panel-is-panel UI intentionally removed the legacy A/B
+            # switch buttons. A pane receives focus when its surface is tapped.
+            self.page.locator(selector).click(position={"x":1,"y":1})
+            self.page.wait_for_function(
+                "pane => document.body.dataset.activePane === pane",
+                arg=pane,
+            )
+
         mobile = []
         for width, height in ((390,844),(320,760)):
             self.page.set_viewport_size({"width":width,"height":height})
             self.page.wait_for_timeout(100)
-            self.page.locator("#splitPaneAButton").click()
-            self.page.wait_for_function("getComputedStyle(document.querySelector('#paneAContainer')).display !== 'none'")
+            activate_pane("#paneAContainer", "A")
             a_rect = self.page.locator("#paneAContainer").bounding_box()
-            area_rect = self.page.locator("#browserArea").bounding_box()
-            self.assertLessEqual(area_rect["x"] + area_rect["width"] - (a_rect["x"] + a_rect["width"]), 10)
-            a_after = touch_scroll("#grid")
-            a_left_after = self.page.locator("#grid").evaluate("el=>el.scrollLeft")
-            self.page.locator("#splitPaneBButton").click()
-            self.page.wait_for_function("getComputedStyle(document.querySelector('#splitPaneB')).display !== 'none'")
             b_rect = self.page.locator("#splitPaneB").bounding_box()
             area_rect = self.page.locator("#browserArea").bounding_box()
+            self.assertGreater(a_rect["width"], area_rect["width"] * 0.35)
+            self.assertGreater(b_rect["width"], area_rect["width"] * 0.35)
+            self.assertLessEqual(abs(a_rect["x"] - area_rect["x"]), 8)
             self.assertLessEqual(area_rect["x"] + area_rect["width"] - (b_rect["x"] + b_rect["width"]), 10)
+            self.assertNotEqual(self.page.locator("#paneAContainer").evaluate("el=>getComputedStyle(el).display"), "none")
+            self.assertNotEqual(self.page.locator("#splitPaneB").evaluate("el=>getComputedStyle(el).display"), "none")
+            a_after = touch_scroll("#grid")
+            a_left_after = self.page.locator("#grid").evaluate("el=>el.scrollLeft")
+            activate_pane("#splitPaneB", "B")
             b_after = touch_scroll("#splitPaneGrid")
             b_left_after = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollLeft")
-            self.page.locator("#splitPaneAButton").click()
-            self.page.wait_for_function("getComputedStyle(document.querySelector('#paneAContainer')).display !== 'none'")
+            activate_pane("#paneAContainer", "A")
             a_restored = self.page.locator("#grid").evaluate("el=>el.scrollTop")
             a_left_restored = self.page.locator("#grid").evaluate("el=>el.scrollLeft")
             self.assertGreater(a_restored, 100)
@@ -700,8 +709,7 @@ class ListRefreshE2E(unittest.TestCase):
                 "before": a_after, "restored": a_restored,
             })
             self.assertLessEqual(abs(a_left_restored - a_left_after), 2)
-            self.page.locator("#splitPaneBButton").click()
-            self.page.wait_for_function("getComputedStyle(document.querySelector('#splitPaneB')).display !== 'none'")
+            activate_pane("#splitPaneB", "B")
             b_restored = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollTop")
             b_left_restored = self.page.locator("#splitPaneGrid").evaluate("el=>el.scrollLeft")
             self.assertGreater(b_restored, 100)
@@ -717,64 +725,57 @@ class ListRefreshE2E(unittest.TestCase):
                            "scrollLeftBBeforeSwitch":b_left_after,"scrollLeftBAfterSwitch":b_left_restored})
         self.diagnostics = {"split_panes":{"desktop":desktop,"mobile":mobile}}
 
-    def test_quicklook_keeps_background_locked_and_modal_content_scrollable(self) -> None:
+    def test_quicklook_opens_readonly_panel_preview_and_keeps_scroll_independent(self) -> None:
         long_file = self.folder / "long-scroll.txt"
         long_file.write_text("\n".join(f"line {i:04d} " + ("scroll content " * 8) for i in range(2000)),
                              encoding="utf-8")
         self.open_listing(501)
-        self.set_root_scroll_top(600)
         card = self.card("long-scroll.txt")
         card.locator(".check").click()
         preview_button = self.page.locator("#previewBtn")
         if not preview_button.is_visible():
             self.page.locator("#topOverflowBtn").click()
         preview_button.click()
-        self.page.wait_for_selector("#quickLookModal.show .quick-look-text")
-        text_pane = self.page.locator("#quickLookModal .quick-look-text")
-        self.assertGreater(
-            text_pane.evaluate("el => el.scrollHeight"),
-            text_pane.evaluate("el => el.clientHeight"),
-        )
-        locked_scroll = self.root_scroll_top()
-        self.page.mouse.move(8, self.page.evaluate("innerHeight / 2"))
-        self.page.mouse.wheel(0, 700)
-        self.page.wait_for_timeout(100)
-        self.assertEqual(self.root_scroll_top(), locked_scroll)
 
-        bounds = text_pane.bounding_box()
-        self.page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
-        before_modal = text_pane.evaluate("el => el.scrollTop")
-        self.page.mouse.wheel(0, 700)
-        self.page.wait_for_function(
-            "before => document.querySelector('#quickLookModal .quick-look-text').scrollTop > before",
-            arg=before_modal,
-            timeout=3000,
+        iframe = self.page.locator("#paneAContainer .panel-content iframe:not([hidden])")
+        iframe.wait_for(state="visible")
+        panel_frame = iframe.element_handle().content_frame()
+        self.assertIsNotNone(panel_frame)
+        panel_frame.wait_for_selector(".text-preview", state="visible", timeout=15000)
+        self.assertGreater(
+            panel_frame.evaluate("() => document.scrollingElement.scrollHeight"),
+            panel_frame.evaluate("() => document.scrollingElement.clientHeight"),
         )
-        modal_scroll = text_pane.evaluate("el => el.scrollTop")
-        self.assertEqual(self.root_scroll_top(), locked_scroll)
-        self.page.locator("#quickLookCloseBtn").click()
-        self.assertFalse(self.page.locator("#quickLookModal").is_visible())
+        self.assertFalse(self.page.locator("#quickLookModal.show").count())
         self.assertFalse(self.page.evaluate("document.body.classList.contains('quick-look-open')"))
         self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
-        after_close = self.root_scroll_top()
-        x, y = self.grid_hit_point()
-        self.page.mouse.move(x, y)
-        self.page.mouse.wheel(0, -700)
+
+        outer_scroll = self.page.evaluate("window.scrollY")
+        bounds = iframe.bounding_box()
+        self.page.mouse.move(bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2)
+        before_preview = panel_frame.evaluate("() => document.scrollingElement.scrollTop")
+        self.page.mouse.wheel(0, 700)
         self.page.wait_for_function(
-            """before => {
-                const split = document.body.classList.contains('split-panes-open');
-                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
-                return top < before - 100;
+            """() => {
+                const frame = document.querySelector('#paneAContainer .panel-content iframe');
+                return frame?.contentDocument?.scrollingElement?.scrollTop > 0;
             }""",
-            arg=after_close,
             timeout=3000,
         )
+        after_preview = panel_frame.evaluate("() => document.scrollingElement.scrollTop")
+        self.assertGreater(after_preview, before_preview)
+        self.assertEqual(self.page.evaluate("window.scrollY"), outer_scroll)
+
+        self.page.evaluate("() => window.LanternPanes.closePanelContent('A')")
+        self.page.wait_for_function(
+            "() => document.querySelector('#paneAContainer .panel-content')?.hidden === true"
+        )
+        self.assertTrue(self.page.locator("#grid").is_visible())
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
         self.diagnostics = {
-            "background_locked_scroll": locked_scroll,
-            "modal_text_scroll": {"before": before_modal, "after": modal_scroll},
-            "scroll_after_close": after_close,
-            "scroll_after_wheel": self.root_scroll_top(),
-            "input_point": {"x": x, "y": y},
+            "preview_scroll": {"before": before_preview, "after": after_preview},
+            "outer_scroll_unchanged": outer_scroll == self.page.evaluate("window.scrollY"),
+            "panel_closed": True,
         }
 
     def test_upload_modal_locks_background_and_close_restores_scroll(self) -> None:

@@ -111,8 +111,12 @@ class NativePiTerminalManagerE2E(unittest.TestCase):
                 self.assertNotIn("/C", argv)
                 self.assertNotIn("-lc", argv)
 
-                # Allow startup/extensions to settle before opening local UI.
-                time.sleep(8.0)
+                # Pi keeps a startup-only submit handler until managed tools and
+                # session extensions finish initializing. Its [Skills] resource
+                # section is rendered only after the normal submit handler is
+                # installed; wait for that native readiness signal, not a fixed
+                # delay that can expire before startup completes.
+                wait_for("[Skills]", timeout=30.0)
 
                 manager.input(term_id, "/settings\r")
                 settings = wait_for("Auto-resize images")

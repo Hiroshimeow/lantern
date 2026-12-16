@@ -456,7 +456,7 @@ class TerminalUiParityTests(unittest.TestCase):
             }}
             class El {{
               constructor(id='') {{
-                this.id=id; this.classList=new ClassList(); this.style={{setProperty:()=>{{}}}};
+                this.id=id; this.classList=new ClassList(); this.style={{height:id==='termDrawer'?'380px':'',setProperty:()=>{{}}}};
                 this.dataset={{}}; this.children=[]; this.offsetWidth=1200; this.offsetHeight=360;
                 this.clientWidth=1200; this.value=''; this.innerHTML=''; this.textContent='';
               }}
@@ -464,7 +464,7 @@ class TerminalUiParityTests(unittest.TestCase):
               appendChild(x) {{ this.children.push(x); return x; }}
               insertAdjacentElement() {{}}
               remove() {{}}
-              getBoundingClientRect() {{ return {{width:1200,height:360}}; }}
+              getBoundingClientRect() {{ return {{width:1200,height:parseFloat(this.style.height)||360}}; }}
               closest() {{ return null; }}
             }}
             const ids = ['termDrawer','lxResize','lxViewTerm','lxViewGit','lxNewTerm','lxKillTerm',
@@ -476,8 +476,9 @@ class TerminalUiParityTests(unittest.TestCase):
             global.document = {{
               hidden:false,
               querySelector:(s)=>els.get(s)||null,
+              querySelectorAll:()=>[],
               createElement:()=>new El(),
-              addEventListener:()=>{{}},
+              addEventListener:(type,handler)=>{{ (global.documentListeners ||= {{}})[type]=handler; }},
             }};
             global.location = {{protocol:'http:',host:'lantern.test'}};
             global.addEventListener=()=>{{}};
@@ -540,9 +541,22 @@ class TerminalUiParityTests(unittest.TestCase):
                 'keydowns owned by xterm must not emit parallel key messages');
               const before=t.term.focusCount;
               assert(before>0, 'new terminal should initially focus xterm');
+              assert.equal(els.get('#termDrawer').style.height,'380px', 'opening without a saved height must preserve the configured inline height');
+              const keydown=global.documentListeners.keydown;
+              let prevented=false;
+              keydown({{key:'Escape',target:{{closest:()=>null}},preventDefault:()=>{{prevented=true}}}});
+              assert(prevented, 'Escape from drawer chrome must be consumed');
+              assert.equal(els.get('#termDrawer').classList.contains('show'),false, 'Escape from non-xterm focus must close the drawer');
               global.openTerminal();
               await sleep(60);
               assert(t.term.focusCount>before, 'reopening an existing live terminal must refocus xterm');
+              prevented=false;
+              keydown({{key:'Escape',target:{{closest:selector=>selector==='.xterm'?{{}}:null}},preventDefault:()=>{{prevented=true}}}});
+              assert.equal(prevented,false, 'Escape from xterm must not be intercepted by drawer chrome');
+              assert.equal(els.get('#termDrawer').classList.contains('show'),true, 'xterm Escape must leave the drawer open');
+              assert.equal(t.term.keyHandler({{type:'keydown',key:'Escape'}}),true, 'xterm must retain ownership of Escape');
+              t.term.dataHandler('\\x1b');
+              assert.equal(state.ws.sent.filter(m=>m.type==='terminal_input').at(-1).data,'\\x1b', 'xterm Escape payload must reach the shell unchanged');
             }})().catch(e=>{{console.error(e);process.exit(1)}});
         """)
         result = subprocess.run(

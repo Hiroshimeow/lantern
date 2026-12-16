@@ -724,7 +724,9 @@
     }
     // Quick Look also displays inside the panel in panel mode.
     if (window.LanternPanes?.openInPanel) {
-      return window.LanternPanes.openInPanel('A', item.rel, { kind: item.kind });
+      // Text Quick Look is read-only; ordinary panel navigation may open the editor.
+      const panelKind = item.kind === 'text' ? 'preview' : item.kind;
+      return window.LanternPanes.openInPanel('A', item.rel, { kind: panelKind });
     }
     return Boolean(await window.LanternQuickLook.open(item));
   }

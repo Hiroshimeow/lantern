@@ -15,6 +15,9 @@ CASES = [
     {"id": "centered-floating-card", "bug": "MD content floats centered with margins wasting space"},
     {"id": "panel-ab-and-overflow-rows", "bug": "Panel A/B row and ... row waste vertical space"},
     {"id": "small-screen-two-panels", "bug": "Small screen 2 panels must stay side by side edge-to-edge"},
+    {"id": "right-side-space-used", "bug": "Dual panels must use available browser width without a large unused right gap"},
+    {"id": "split-pane-independent-scroll", "bug": "Wheel, touch and keyboard scrolling must remain isolated to the targeted pane"},
+    {"id": "git-button-removed-terminal-git-available", "bug": "Remove the top Git button while keeping Git available inside Terminal"},
     {"id": "file-types-inside-panel", "bug": "Image/video/edit/file must display inside that panel"},
     {"id": "pane-b-folder-becomes-tab", "bug": "Panel B opening a folder turns folder into tab"},
     {"id": "shared-toolbar-focused-panel", "bug": "Shared toolbar must act on focused panel only"},
@@ -110,8 +113,10 @@ class PanelRegressionsE2E(unittest.TestCase):
         self.assertEqual(p.locator("#panelSharedToolbar button", has_text="Version").count(), 1)
         for sel in ['#paneAContainer .panel-content iframe', '#splitPaneB .panel-content iframe']:
             fr = p.frame_locator(sel)
-            fr.locator("article.md-preview").wait_for(timeout=15000)
-            self.assertFalse(fr.locator(".bar").is_visible(), sel)
+            visible_preview = fr.locator("article.md-preview:visible")
+            visible_preview.wait_for(timeout=15000)
+            self.assertEqual(visible_preview.count(), 1, sel)
+            self.assertFalse(visible_preview.locator(".bar").is_visible(), sel)
 
     def case_centered_floating_card(self):
         p = self.page()
@@ -137,6 +142,112 @@ class PanelRegressionsE2E(unittest.TestCase):
         self.assertGreater(b["x"], a["x"] + 100)
         self.assertAlmostEqual(a["width"], b["width"], delta=40)
         self.assertLessEqual(a["width"] + b["width"], 810)
+
+    def case_right_side_space_used(self):
+        p = self.page(1360, 850); self.open_split(p)
+        geo = p.evaluate("""() => {
+          const r = s => { const b = document.querySelector(s).getBoundingClientRect();
+            return {x:b.x, right:b.right, width:b.width}; };
+          return {viewport:innerWidth, browser:r('#browserArea'),
+                  a:r('#paneAContainer'), b:r('#splitPaneB')};
+        }""")
+        self.assertLessEqual(geo["browser"]["right"] - geo["b"]["right"], 12, geo)
+        self.assertGreaterEqual(geo["b"]["width"], geo["a"]["width"] * 0.85, geo)
+
+    def case_split_pane_independent_scroll(self):
+        for i in range(200):
+            (self.root / f"scroll-item-{i:03}.txt").write_text(("row %d\\n" % i) * 4)
+        p = self.page(1360, 850); self.open_split(p)
+        p.wait_for_selector('.card[data-rel="scroll-item-000.txt"]')
+        scroll = lambda page: page.evaluate("""() => [
+          document.querySelector('#paneAContainer #grid').scrollTop,
+          document.querySelector('#splitPaneB .split-pane-grid').scrollTop]""")
+        a_sel = "#paneAContainer #grid"
+        b_sel = "#splitPaneB .split-pane-grid"
+        for sel, target_index, other_index in ((a_sel, 0, 1), (b_sel, 1, 0)):
+            before = scroll(p)
+            box = p.locator(sel).bounding_box()
+            p.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            p.mouse.wheel(0, 650)
+            p.wait_for_timeout(250)
+            values = scroll(p)
+            self.assertGreater(values[target_index], before[target_index], (sel, before, values))
+            self.assertEqual(values[other_index], before[other_index], (sel, before, values))
+        for sel, target_index, other_index in ((a_sel, 0, 1), (b_sel, 1, 0)):
+            p.locator(sel).focus()
+            before = scroll(p)
+            p.keyboard.press("PageDown")
+            p.wait_for_timeout(250)
+            after = scroll(p)
+            self.assertGreater(after[target_index], before[target_index], (sel, before, after))
+            self.assertEqual(after[other_index], before[other_index], (sel, before, after))
+        before = scroll(p)
+        p.locator(b_sel).focus()
+        p.keyboard.press("PageUp")
+        p.wait_for_timeout(250)
+        after = scroll(p)
+        self.assertLess(after[1], before[1], ("PageUp B", before, after))
+        self.assertEqual(after[0], before[0], ("PageUp B", before, after))
+        p.close()
+
+        ctx = self.browser.new_context(
+            viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        self.addCleanup(ctx.close)
+        touch_page = ctx.new_page()
+        touch_page.goto(self.base + "/", wait_until="domcontentloaded")
+        touch_page.wait_for_function(
+            "() => Boolean(window.LanternPanes?.openInPanel && window.LanternSplitPanes?.snapshot)")
+        touch_page.wait_for_selector('.card[data-rel="scroll-item-000.txt"]')
+        touch_page.locator("#splitPaneBtn").click()
+        touch_page.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        cdp = ctx.new_cdp_session(touch_page)
+
+        def swipe(selector):
+            box = touch_page.locator(selector).bounding_box()
+            x = box["x"] + box["width"] / 2
+            y = box["y"] + box["height"] * 0.75
+            cdp.send("Input.dispatchTouchEvent", {
+                "type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+            for step in range(1, 9):
+                cdp.send("Input.dispatchTouchEvent", {
+                    "type": "touchMove", "touchPoints": [{"x": x, "y": y - step * 25}]})
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            touch_page.wait_for_timeout(1400)  # let native scroll inertia settle
+
+        touch_values = lambda: touch_page.evaluate("""() => [
+          document.querySelector('#paneAContainer #grid').scrollTop,
+          document.querySelector('#splitPaneB .split-pane-grid').scrollTop]""")
+        swipe(a_sel)
+        a_after = touch_values()
+        self.assertGreater(a_after[0], 0, a_after)
+        self.assertEqual(a_after[1], 0, a_after)
+        touch_page.evaluate("() => document.querySelector('#paneAContainer #grid').scrollTop = 0")
+        touch_page.wait_for_timeout(250)
+        swipe(b_sel)
+        b_after = touch_values()
+        self.assertEqual(b_after[0], 0, b_after)
+        self.assertGreater(b_after[1], 0, b_after)
+
+    def case_git_button_removed_terminal_git_available(self):
+        p = self.page()
+        self.assertEqual(p.locator(".git-btn").count(), 0, "top Git button must be absent")
+        p.evaluate("() => window.toggleTerminal?.()")
+        git_tab = p.locator("#lxViewGit")
+        git_tab.wait_for(state="visible", timeout=10000)
+        git_tab.click()
+        p.wait_for_function(
+            "() => document.querySelector('#lxScmView')?.classList.contains('hidden') === false")
+        self.assertEqual(p.locator(".git-btn").count(), 0, "opening Terminal must not restore top Git UI")
+        self.assertTrue(git_tab.is_visible(), "Terminal Git view remains available")
+        p.locator("#lxViewTerm").click()
+        terminal_input = p.locator("#lxTermStack .xterm-helper-textarea")
+        terminal_input.wait_for(state="visible", timeout=10000)
+        terminal_input.click()
+        p.keyboard.type("git --version")
+        p.keyboard.press("Enter")
+        p.wait_for_function(
+            "() => document.querySelector('#lxTermStack')?.innerText.includes('git version')",
+            timeout=15000)
 
     def case_file_types_inside_panel(self):
         p = self.page(); url0 = p.url

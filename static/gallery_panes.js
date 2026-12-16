@@ -289,7 +289,7 @@
   }
   function activatePane(pane) {
     syncTreeHead();
-    if (pane === lastActivePane && document.body.dataset.activePane === pane) return;
+    if (pane === lastActivePane && document.body.dataset.activePane === pane && activePaneId() === pane) return;
     const t0 = performance.now();
     const prev = lastActivePane;
     saveTreeForPane(prev);
@@ -535,6 +535,7 @@
     if (['mp4','webm','mov','m4v','ogv'].includes(e)) return 'video';
     if (['mp3','wav','ogg','m4a','flac'].includes(e)) return 'audio';
     if (['pdf','docx','xlsx','xlsm','csv','tsv'].includes(e)) return 'preview';
+    if (hint === 'preview') return 'preview';
     if (hint === 'text' || ['txt','py','js','ts','json','html','css','log','yml','yaml','toml','ini','cfg','sh','ps1','java','go','rs','c','cpp','h','xml','env'].includes(e)) return 'text';
     return hint && hint !== 'folder' ? hint : 'file';
   }

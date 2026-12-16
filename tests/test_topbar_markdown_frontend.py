@@ -14,3 +14,12 @@ def test_markdown_pane_selector_no_duplicate():
     assert "Editor + Preview" in js
     assert "bindMarkdownSync" in js
     assert "mode:'preview'" in js
+
+def test_markdown_workspace_keeps_editor_preview_pair_without_third_pane():
+    js=read("static/gallery_split.js")
+    handler=js.split("const add = document.createElement('button');",1)[1].split("const close = document.createElement('button');",1)[0]
+    assert "add.textContent = 'Editor + Preview'" in handler
+    assert "if (editor && preview) { tabs.setActivePane(preview.paneInstanceId); return; }" in handler
+    assert "if (!editor && preview) tabs.setPaneState(preview.paneInstanceId, {mode:'visual'});" in handler
+    assert "const created = tabs.openPane({path});" in handler
+    assert "Add pane" not in handler

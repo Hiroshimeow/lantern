@@ -906,6 +906,16 @@
       }, 100);
     }, { passive: true });
     grid.addEventListener('keydown', event => {
+      // Page keys must scroll only this pane. Letting the browser's native
+      // PageDown default escape the split grid can advance both sibling grids.
+      if (event.key === 'PageDown' || event.key === 'PageUp') {
+        event.preventDefault();
+        const distance = Math.max(1, Math.floor(grid.clientHeight * 0.9));
+        const maxScroll = Math.max(0, grid.scrollHeight - grid.clientHeight);
+        const delta = event.key === 'PageDown' ? distance : -distance;
+        grid.scrollTop = Math.max(0, Math.min(maxScroll, grid.scrollTop + delta));
+        return;
+      }
       if (event.key === 'a' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         selection.replace(runtime.items.filter(item => !item.special).map(item => item.rel), { reason: 'select-all' });

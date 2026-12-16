@@ -16,7 +16,9 @@ def test_split_panes_own_independent_scroll():
     assert "touch-action: pan-y" in block
     primary_grid = CSS.split("#paneAContainer #grid{", 1)[1].split("}", 1)[0]
     assert "overflow:visible" in primary_grid
-    assert "body.split-panes-open #paneAContainer #grid{overflow-y:auto" in CSS
+    primary_split_grid = CSS.split("body.split-panes-open #paneAContainer #grid{", 1)[1].split("}", 1)[0]
+    assert "overflow-y:auto" in primary_split_grid
+    assert "overscroll-behavior:contain" in primary_split_grid
 
 def test_no_top_git_button_terminal_contains_git():
     assert "createElement('button');g.className='btn git-btn'" not in JS
