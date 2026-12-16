@@ -9,7 +9,15 @@
   const isMobileViewport = () => Number(window.innerWidth || 1200) <= 900;
 
   function prefKey(k) { return 'lanDrive:' + k; }
-  function pref(k, fallback) { const v = localStorage.getItem(prefKey(k)); return v === null ? fallback : v; }
+  function pref(k, fallback) {
+    if (window.LanternSettings) return window.LanternSettings?.get?.(k, fallback) ?? fallback;
+    try { const v = localStorage.getItem(prefKey(k)); return v === null ? fallback : v; }
+    catch (_) { return fallback; }
+  }
+  function setPref(k, value) {
+    if (window.LanternSettings) { window.LanternSettings?.set?.(k, value); return; }
+    try { localStorage.setItem(prefKey(k), String(value)); } catch (_) {}
+  }
 
   const state = {
     view: pref('view', defaults.default_view || 'grid'),
@@ -70,6 +78,32 @@
   function currentPath() { return String(window.APP?.currentPath || '').replace(/^\/+|\/+$/g, ''); }
   let explorerTabRestoreInProgress = false;
   let explorerTabScrollTimer = 0;
+  let pendingExplorerScrollRestore = null;
+
+  function explorerUsesPaneScroll() {
+    return Boolean(document.body?.classList.contains('split-panes-open'));
+  }
+
+  function captureExplorerScroll() {
+    return {
+      scrollY: Math.max(0, Number(window.scrollY || 0)),
+      gridScrollTop: Math.max(0, Number(grid?.scrollTop || 0)),
+    };
+  }
+
+  function restoreExplorerScroll(snapshot = {}) {
+    // Preserve both adaptive viewport owners. The grid is not scrollable in
+    // single-pane mode; document scrolling is disabled in split mode. Keeping
+    // both offsets warm also survives split initialization after tab restore.
+    if (grid) grid.scrollTop = Math.max(0, Number(snapshot.gridScrollTop || 0));
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo(0, Math.max(0, Number(snapshot.scrollY || 0)));
+    }
+  }
+
+  function resetExplorerScroll() {
+    restoreExplorerScroll({ scrollY: 0, gridScrollTop: 0 });
+  }
 
   function explorerTabTitle(path) {
     const clean = String(path || '').replace(/^\/+|\/+$/g, '');
@@ -92,12 +126,11 @@
       mediaFilter: state.mediaFilter || 'all',
       appMode: state.appMode || 'explorer',
       showHidden: Boolean(state.showHidden),
-      scrollY: Number(window.scrollY || 0),
-      gridScrollTop: Number(grid?.scrollTop || 0),
+      ...captureExplorerScroll(),
     };
   }
 
-  async function restoreExplorerTabState(snapshot) {
+  async function restoreExplorerTabState(snapshot, meta = {}) {
     if (!snapshot) return false;
     explorerTabRestoreInProgress = true;
     try {
@@ -134,8 +167,17 @@
       });
       if (!ok) return false;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      if (grid) grid.scrollTop = Number(snapshot.gridScrollTop || 0);
-      if (typeof window.scrollTo === 'function') window.scrollTo(0, Number(snapshot.scrollY || 0));
+      if (meta.initial && meta.reason === 'reload') {
+        // The primary grid is not scrollable until split-pane initialization
+        // applies its shell. Keep the persisted tab offset out of the early
+        // captureActive() pass, which would otherwise overwrite it with zero.
+        pendingExplorerScrollRestore = {
+          scrollY: Math.max(0, Number(snapshot.scrollY || 0)),
+          gridScrollTop: Math.max(0, Number(snapshot.gridScrollTop || 0)),
+        };
+      } else {
+        restoreExplorerScroll(snapshot);
+      }
       return true;
     } finally {
       explorerTabRestoreInProgress = false;
@@ -282,13 +324,12 @@
     const clean = String(path || '').replace(/^\/+|\/+$/g, '');
     return clean ? '/' + enc(clean) + '/' : '/';
   }
-  function scrollKey(path = currentPath()) { return 'lanDrive:scroll:' + pathHref(path); }
   function cachePrefixForPath(path) { return 'lanDrive:list:' + pathHref(path) + ':'; }
   function cachePrefix() { return cachePrefixForPath(currentPath()); }
   function cacheKeyForPath(path, queryOverride = null) {
     const mf = activeMediaFilterParam();
     const query = queryOverride === null ? (q?.value || '') : String(queryOverride);
-    return cachePrefixForPath(path) + state.sort + ':' + state.limit + ':' + state.recursiveDepth + ':' + String(state.foldersFirst) + ':' + query + (mf ? ':' + mf : '');
+    return cachePrefixForPath(path) + state.sort + ':' + state.limit + ':' + state.recursiveDepth + ':' + String(state.foldersFirst) + ':' + String(state.showHidden) + ':' + query + (mf ? ':' + mf : '');
   }
   function cacheKey() { return cacheKeyForPath(currentPath()); }
   function readListCacheForPath(path, queryOverride = null) {
@@ -308,21 +349,17 @@
   }
 
   function savePrefs(patch) {
-    try {
-      if (patch.default_view !== undefined) localStorage.setItem(prefKey('view'), String(patch.default_view));
-      if (patch.default_sort !== undefined) localStorage.setItem(prefKey('sort'), String(patch.default_sort));
-      if (patch.page_limit !== undefined) { localStorage.setItem(prefKey('limit'), String(patch.page_limit)); localStorage.setItem(prefKey('page_limit'), String(patch.page_limit)); }
-      if (patch.folders_first !== undefined) localStorage.setItem(prefKey('folders_first'), String(patch.folders_first));
-      if (patch.thumb_fit !== undefined) localStorage.setItem(prefKey('thumb_fit'), String(patch.thumb_fit));
-      if (patch.folder_preview_enabled !== undefined) localStorage.setItem(prefKey('folder_preview'), String(patch.folder_preview_enabled));
-      if (patch.folder_preview_animation !== undefined) localStorage.setItem(prefKey('preview_animation'), String(patch.folder_preview_animation));
-      if (patch.upload_conflict !== undefined) localStorage.setItem(prefKey('upload_conflict'), String(patch.upload_conflict));
-    } catch (_) {}
-    fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    }).catch(() => {});
+    // UI preferences are browser-owned; host YAML and LAN access remain separate APIs.
+    const keys = {
+      default_view: 'view', default_sort: 'sort', page_limit: 'page_limit',
+      folders_first: 'folders_first', thumb_fit: 'thumb_fit',
+      folder_preview_enabled: 'folder_preview',
+      folder_preview_animation: 'preview_animation',
+      upload_conflict: 'upload_conflict',
+    };
+    for (const [key, value] of Object.entries(patch)) {
+      if (Object.prototype.hasOwnProperty.call(keys, key)) setPref(keys[key], value);
+    }
   }
 
   async function api(path, data) {
@@ -386,10 +423,9 @@
     // Persist the outgoing entry before changing path. This is required for
     // both native and in-app Back/Forward so a deep scroll position survives
     // the round trip; the target cache is read independently below.
-    try { sessionStorage.setItem(scrollKey(), String(window.scrollY)); } catch (_) {}
     saveListCache({ preserveDeep: true });
-    const historyCache = !opts.fromExplorerTab && (opts.fromPopstate || typeof opts.commitNavIndex === 'number')
-      ? readListCacheForPath(clean, '')
+    const historyCache = (opts.fromPopstate || typeof opts.commitNavIndex === 'number')
+      ? readListCacheForPath(clean, opts.keepSearch ? (q?.value || '') : '')
       : null;
     const searchVal = opts.keepSearch ? (q?.value || '') : '';
     const myNavGen = ++navGen;
@@ -407,6 +443,8 @@
       folders_first: String(state.foldersFirst),
       show_hidden: state.showHidden ? '1' : '0',
       show_system: state.showHidden ? '1' : '0',
+      listing_meta: '1',
+      fresh: '1',
     });
     const mf = activeMediaFilterParam();
     if (mf) params.set('media_filter', mf);
@@ -486,25 +524,36 @@
       state.total = Number(historyCache.total || state.offset);
       listDataKey = listContextKey();
       render({ settled: true });
-      if (historyCache.gridScrollTop && grid) grid.scrollTop = Number(historyCache.gridScrollTop);
-      const cachedScroll = historyCache.scrollY ?? Number(sessionStorage.getItem(scrollKey(clean)) || 0);
-      if (cachedScroll) window.scrollTo(0, cachedScroll);
+      restoreExplorerScroll(historyCache);
       await softRefresh();
       if (myNavGen !== navGen || currentPath() !== clean) return false;
+      // Updating the active Explorer tab can re-render its tab button and
+      // scroll that button into view. Capture the restored path first, then
+      // reapply this path's viewport after the tab UI has settled.
+      syncExplorerTab({ render: true });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       if (myNavGen !== navGen || currentPath() !== clean) return false;
-      if (historyCache.gridScrollTop && grid) grid.scrollTop = Number(historyCache.gridScrollTop);
-      if (cachedScroll) window.scrollTo(0, cachedScroll);
-      syncExplorerTab({ render: true });
+      restoreExplorerScroll(historyCache);
+      saveListCache({ preserveDeep: true });
+      syncExplorerTab({ render: false });
       return true;
     }
     render({ settled: true });
-    saveListCache({ preserveDeep: true });
-    if (typeof window.scrollTo === 'function') window.scrollTo(0, 0);
+    if (!historyCache) {
+      resetExplorerScroll();
+      saveListCache({ preserveDeep: true });
+    }
     if (!getVisibleItems().length && state.hasMore) {
       await loadMore(false);
     }
     syncExplorerTab({ render: true });
+    if (historyCache) {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (myNavGen !== navGen || currentPath() !== clean) return false;
+      restoreExplorerScroll(historyCache);
+      saveListCache({ preserveDeep: true });
+      syncExplorerTab({ render: false });
+    }
     return true;
   }
 
@@ -620,7 +669,7 @@
       pb.setAttribute('aria-pressed', state.previewPane ? 'true' : 'false');
       pb.textContent = state.previewPane ? `👁 ${t('preview')} ✓` : `👁 ${t('preview')}`;
     }
-    localStorage.setItem(prefKey('view'), v);
+    setPref('view', v);
     if (state.previewPane) ensureSidePreview();
     else clearSidePreview();
   }
@@ -628,7 +677,7 @@
   function setView(v) { state.view = v; applyView(); savePrefs({ default_view: v }); syncExplorerTab({ render: false }); }
   function togglePreviewPane() {
     state.previewPane = !state.previewPane;
-    localStorage.setItem(prefKey('preview_pane_enabled'), String(state.previewPane));
+    setPref('preview_pane_enabled', state.previewPane);
     applyView();
   }
 
@@ -821,7 +870,7 @@
       thumbHtml = `<div class="folder-mosaic" data-folder-preview="${escHtml(rel)}"><span class="fileicon" aria-hidden="true">📁</span></div>`;
     } else if (it.thumb) {
       const fallbackUrl = it.kind === 'image' ? escHtml(it.url || fileUrl(rel)) : '';
-      thumbHtml = `<img class="thumb" loading="lazy" decoding="async" src="${escHtml(it.thumb)}" data-fallback="${fallbackUrl}" alt="${escHtml(it.name)}" onerror="if(this.dataset.fallback&&this.src.indexOf(this.dataset.fallback)<0){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'fileicon',textContent:'${it.kind === 'video' ? '🎬' : '🖼️'}'}));}">`;
+      thumbHtml = `<img class="thumb lazy-thumb-pending" loading="lazy" decoding="async" data-thumb-src="${escHtml(it.thumb)}" data-fallback="${fallbackUrl}" alt="${escHtml(it.name)}" onerror="if(this.dataset.fallback&&this.src.indexOf(this.dataset.fallback)<0){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'fileicon',textContent:'${it.kind === 'video' ? '🎬' : '🖼️'}'}));}">`;
     }
     const subText = it.is_dir ? (mtimeText || 'Folder') : [sizeText, mtimeText].filter(Boolean).join(' · ');
     return `<article class="card" role="option" aria-selected="false" tabindex="-1" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${escHtml(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(it.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
@@ -847,6 +896,12 @@
     observeLoader();
   }
 
+  let lastRenderSignature = '';
+  function renderSignature(visibleList) {
+    return [state.view, state.appMode, state.mediaFilter, state.folderPreview ? 1 : 0,
+      visibleList.map(it => [it.rel || '', it.mtimeText || it.mtime_text || '',
+        it.sizeText || it.size_text || '', it.thumb || ''].join(':')).join('|')].join('#');
+  }
   function render(opts = {}) {
     if (!grid) return;
     const visibleList = getVisibleItems();
@@ -870,7 +925,11 @@
       updateSelectionUI();
       return;
     }
-    grid.innerHTML = listHeaderHTML() + visibleList.map(cardHTML).join('');
+    const signature = renderSignature(visibleList);
+    if (signature !== lastRenderSignature || !grid.querySelector('.card')) {
+      grid.innerHTML = listHeaderHTML() + visibleList.map(cardHTML).join('');
+      lastRenderSignature = signature;
+    }
     ensureLoader();
     applyView();
     updateSelectionUI();
@@ -885,6 +944,7 @@
     const filtered = (newItems || []).filter(isItemVisible);
     if (!grid.querySelector('.list-head')) grid.innerHTML = listHeaderHTML();
     if (filtered.length) grid.insertAdjacentHTML('beforeend', filtered.map(cardHTML).join(''));
+    lastRenderSignature = renderSignature(getVisibleItems());
     ensureLoader();
     applyView();
     updateSelectionUI();
@@ -945,8 +1005,7 @@
         offset: state.offset,
         hasMore: state.hasMore,
         total: state.total,
-        scrollY: window.scrollY,
-        gridScrollTop: grid ? grid.scrollTop : 0,
+        ...captureExplorerScroll(),
         ts: Date.now(),
       }));
     } catch (_) {}
@@ -964,11 +1023,8 @@
       state.total = Number(c.total || state.offset);
       listDataKey = listContextKey();
       render({ settled: true });
-      requestAnimationFrame(() => {
-        if (grid && c.gridScrollTop) grid.scrollTop = Number(c.gridScrollTop);
-        const wy = c.scrollY ?? Number(sessionStorage.getItem(scrollKey()) || 0);
-        if (wy) window.scrollTo(0, wy);
-      });
+      restoreExplorerScroll(c);
+      requestAnimationFrame(() => requestAnimationFrame(() => restoreExplorerScroll(c)));
       return true;
     } catch (_) {
       return false;
@@ -985,23 +1041,21 @@
         }
       }
     }
-    return { y: window.scrollY, gridY: grid ? grid.scrollTop : 0, visible };
+    return { ...captureExplorerScroll(), visible };
   }
 
   function restoreListViewport(viewport) {
     if (!viewport || !grid) return;
-    const gridScrolls = grid.scrollHeight > grid.clientHeight + 2;
     for (const anchor of viewport.visible) {
       const card = grid.querySelector(`.card[data-rel="${CSS.escape(anchor.rel)}"]`);
       if (card) {
         const delta = card.getBoundingClientRect().top - anchor.top;
-        if (gridScrolls) grid.scrollTop += delta;
+        if (explorerUsesPaneScroll()) grid.scrollTop += delta;
         else window.scrollBy(0, delta);
         return;
       }
     }
-    if (gridScrolls) grid.scrollTop = viewport.gridY;
-    else window.scrollTo(0, viewport.y);
+    restoreExplorerScroll(viewport);
   }
 
   function canLazyRefresh() {
@@ -1023,7 +1077,6 @@
 
   window.addEventListener('pagehide', () => {
     if (grid) {
-      try { sessionStorage.setItem(scrollKey(), String(window.scrollY)); } catch (_) {}
       saveListCache();
     }
   });
@@ -1047,6 +1100,7 @@
     let next = append ? state.items.slice() : [];
     let more = true;
     let total = null;
+    let listingGeneration = null;
     const appended = [];
 
     if (reset && autoDepth === 0) {
@@ -1057,7 +1111,13 @@
     try {
       do {
         const limit = append ? state.limit : Math.min(1000, Math.max(20, target - offset));
-        const params = new URLSearchParams({ ...query, offset: String(offset), limit: String(limit) });
+        const params = new URLSearchParams({
+          ...query,
+          offset: String(offset),
+          limit: String(limit),
+          listing_meta: '1',
+        });
+        if (offset === 0 && (kind === 'reset' || kind === 'refresh')) params.set('fresh', '1');
         const r = await fetch('/api/list?' + params.toString(), { cache: 'no-store' });
         const j = await r.json().catch(() => ({}));
         if (!isCurrent()) return;
@@ -1071,6 +1131,11 @@
           throw new Error('Directory changed during refresh; refresh again');
         }
         total = Number(j.total ?? cursor);
+        const responseGeneration = Number(j.listing?.generation || 0) || null;
+        if (listingGeneration !== null && responseGeneration !== null && responseGeneration !== listingGeneration) {
+          throw new Error('Directory changed during pagination; refresh again');
+        }
+        if (listingGeneration === null && responseGeneration !== null) listingGeneration = responseGeneration;
         next.push(...j.items);
         appended.push(...j.items);
         offset = cursor;
@@ -1131,7 +1196,6 @@
       if (viewport) restoreListViewport(viewport);
       if (reset) {
         if (grid) grid.scrollTop = 0;
-        window.scrollTo(0, 0);
       }
       lastListFetchAt = Date.now();
       saveListCache();
@@ -1351,6 +1415,7 @@
     if (!name || name === old) return;
     try {
       await api('/api/rename', { path: rel, name });
+      window.LanternFavorites?.updatePath?.(rel, rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) + name : name);
       clearFolderCache();
       clearSelection('rename-completed');
       await softRefresh();
@@ -1465,6 +1530,7 @@
     if (!confirm(`${t('confirmDelete')} (${arr.length}):\n\n${previewList}${extra}`)) return;
     try {
       await api('/api/delete', { paths: arr });
+      window.LanternFavorites?.markMissing?.(arr);
       clearFolderCache();
       clearSelection('delete-completed');
       await softRefresh();
@@ -1483,7 +1549,9 @@
   }
 
   let propsReturnFocus = null;
+  let propertiesRequestGeneration = 0;
   function closePropsModal() {
+    propertiesRequestGeneration++;
     const modal = $('#propsModal');
     if (modal) modal.classList.remove('show');
     const ret = propsReturnFocus;
@@ -1492,6 +1560,7 @@
   }
   async function openPropertiesModal(relPath = null) {
     propsReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const requestGeneration = ++propertiesRequestGeneration;
     const target = relPath != null ? relPath : (selectedArray()[0] ?? currentPath());
     const modal = $('#propsModal');
     const title = $('#propsTitle');
@@ -1504,6 +1573,7 @@
     try {
       const r = await fetch('/api/properties?p=' + encodeURIComponent(target), { cache: 'no-store' });
       const p = await r.json();
+      if (requestGeneration !== propertiesRequestGeneration || !modal.classList.contains('show')) return;
       if (!r.ok || !p.ok) throw new Error(p.error || 'Failed');
       const rows = [
         ['Name', p.name],
@@ -1511,11 +1581,15 @@
         ['Type', p.isDir ? 'Folder' : `${p.kind}${p.mime ? ` (${p.mime})` : ''}`],
         ['Size', p.sizeText],
       ];
-      if (p.isDir) rows.push(['Contains', `${p.files} files, ${p.folders} folders${p.truncated ? ' (scan cap)' : ''}`]);
+      if (p.isDir) rows.push(['Contains', `${p.files} files, ${p.folders} folders${p.countsExact === false ? ' (partial, ' + (p.partialReason || 'scan incomplete') + ')' : ''}`]);
       if (p.width && p.height) rows.push(['Dimensions', `${p.width} × ${p.height} px${p.format ? ` (${p.format})` : ''}`]);
-      rows.push(['Modified', p.mtimeText], ['Created', p.ctimeText]);
+      rows.push(['Modified', p.mtimeText]);
+      if (p.birthTimeAvailable && p.birthTimeText) rows.push(['Created', p.birthTimeText]);
+      if (p.changeTimeAvailable && p.changeTimeText) rows.push(['Metadata changed', p.changeTimeText]);
+      if (!p.birthTimeAvailable && !p.changeTimeAvailable) rows.push(['Timestamp', 'Creation and change times unavailable']);
       body.innerHTML = rows.map(([k, v]) => `<div class="props-row"><div class="k">${escHtml(k)}</div><div class="v">${escHtml(v)}</div></div>`).join('');
     } catch (err) {
+      if (requestGeneration !== propertiesRequestGeneration) return;
       body.textContent = t('propsError') + ': ' + err.message;
     }
   }
@@ -1524,7 +1598,7 @@
   function closeSidePreview() {
     state.previewPane = false;
     state.listPreview = null;
-    if (!isMobileViewport()) localStorage.setItem(prefKey('preview_pane_enabled'), 'false');
+    if (!isMobileViewport()) setPref('preview_pane_enabled', false);
     applyView();
   }
   function clearSidePreview() {
@@ -1683,6 +1757,7 @@
     show('extract', isArchiveCard(one));
     show('share', n === 1);
     show('properties', n <= 1);
+    show('favorite', n === 1);
     show('delete', n >= 1);
     m.classList.remove('hidden');
     positionMenuInViewport(m, ev.clientX, ev.clientY);
@@ -1706,6 +1781,7 @@
     m.querySelector('[data-act="openOtherPane"]')?.classList.remove('hidden');
     m.querySelector('[data-act="paste"]')?.classList.toggle('hidden', !(state.clipboard && state.clipboard.paths.length));
     m.querySelector('[data-act="properties"]')?.classList.remove('hidden');
+    m.querySelector('[data-act="favorite"]')?.classList.remove('hidden');
     m.classList.remove('hidden');
     positionMenuInViewport(m, ev.clientX, ev.clientY);
     focusFirstMenuItem(m);
@@ -1749,6 +1825,7 @@
       else if (act === 'openOtherPane') void window.LanternSplitPanes?.openInOtherPane?.(treeTarget);
       else if (act === 'paste') void pasteClipboard(treeTarget);
       else if (act === 'properties') void openPropertiesModal(treeTarget);
+      else if (act === 'favorite') window.LanternFavorites?.toggle?.(treeTarget, {kind:'folder'});
       return;
     }
     const rel = selectedArray()[0];
@@ -1770,6 +1847,7 @@
     else if (act === 'extract') void extractSelected();
     else if (act === 'share') void shareOne();
     else if (act === 'properties') void openPropertiesModal();
+    else if (act === 'favorite' && rel) window.LanternFavorites?.toggle?.(rel, {kind: card?.dataset.isdir === '1' ? 'folder' : 'file'});
     else if (act === 'delete') void deleteSel();
   }
 
@@ -2051,7 +2129,7 @@
   window.sortByHeader = sortByHeader;
   window.changeLimit = sel => { state.limit = Number(sel.value || 220); savePrefs({ page_limit: state.limit }); clearFolderCache(); void loadMore(true); };
   window.changeFoldersFirst = el => { state.foldersFirst = Boolean(el.checked); savePrefs({ folders_first: state.foldersFirst }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
-  window.changeRecursiveDepth = sel => { state.recursiveDepth = String(sel.value || '0'); localStorage.setItem(prefKey('recursive_depth'), state.recursiveDepth); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
+  window.changeRecursiveDepth = sel => { state.recursiveDepth = String(sel.value || '0'); setPref('recursive_depth', state.recursiveDepth); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
   window.changeThumbFit = sel => { state.thumbFit = sel.value === 'cover' ? 'cover' : 'contain'; savePrefs({ thumb_fit: state.thumbFit, folder_preview_fit: state.thumbFit }); applyView(); };
   window.toggleFolderPreview = el => { state.folderPreview = Boolean(el.checked); savePrefs({ folder_preview_enabled: state.folderPreview }); refreshFolder(); };
   window.changePreviewAnimation = sel => { state.previewAnimation = sel.value || 'fade'; savePrefs({ folder_preview_animation: state.previewAnimation }); setupFolderPreviews(); };
@@ -2109,7 +2187,7 @@
 
   function setLanguage(lang) {
     state.lang = lang === 'vi' ? 'vi' : 'en';
-    localStorage.setItem(prefKey('lang'), state.lang);
+    setPref('lang', state.lang);
     applyLanguage();
     render();
   }
@@ -2148,7 +2226,7 @@
     const next = mode === 'gallery' ? 'gallery' : 'explorer';
     const changed = state.appMode !== next;
     state.appMode = next;
-    localStorage.setItem(prefKey('app_mode'), state.appMode);
+    setPref('app_mode', state.appMode);
     if (state.appMode === 'gallery' && state.view !== 'large' && state.view !== 'grid') {
       state.view = 'large';
     }
@@ -2213,7 +2291,6 @@
     state.showHidden = on;
     window.LanternTabState?.setShowHidden?.(on);
     syncExplorerTab({ render: false });
-    clearFolderCache();
     void softRefresh();
     if (window.LanternTree?.refresh) void window.LanternTree.refresh();
   }
@@ -2354,6 +2431,18 @@
   window.addEventListener('lantern:operation-completed', (event) => {
     const operation = event?.detail?.operation;
     if (!['copy', 'move'].includes(operation?.command?.kind)) return;
+    if (operation.command.kind === 'move') {
+      const destination = String(operation.command.destination || '').replace(/^\/+|\/+$/g, '');
+      const moved = new Set(operation.result?.moved || []);
+      const skipped = new Set(operation.result?.skipped || []);
+      for (const source of operation.command.sources || []) {
+        if (skipped.has(source)) continue;
+        const name = String(source).split('/').pop();
+        const target = destination ? destination + '/' + name : name;
+        if (name && moved.has(target)) window.LanternFavorites?.updatePath?.(source, target);
+        else window.LanternFavorites?.markMissing?.([source]); // Conflict rename: never guess a target.
+      }
+    }
     clearFolderCache();
     clearSelection('operation-completed');
     updateSelectionUI();
@@ -2395,6 +2484,7 @@
       window.LanternUpload?.init?.();
       window.LanternTree?.init?.();
       window.LanternOperations?.initialize?.();
+      window.LanternFavorites?.initialize?.({navigate: (path, kind) => { if (kind === 'folder') void navigateToFolder(path); else location.href = fileUrl(path); }});
       window.addEventListener('scroll', scheduleExplorerTabSync, { passive: true });
       grid.addEventListener('scroll', scheduleExplorerTabSync, { passive: true });
 
@@ -2417,6 +2507,13 @@
         await window.LanternSplitPanes?.initialize?.();
       } catch (error) {
         toast(`${t('error')}: ${error?.message || error}`);
+      }
+      if (pendingExplorerScrollRestore) {
+        const restoredScroll = pendingExplorerScrollRestore;
+        pendingExplorerScrollRestore = null;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        restoreExplorerScroll(restoredScroll);
+        syncExplorerTab({ render: false });
       }
       void refreshSysTelemetry();
       setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 15000);

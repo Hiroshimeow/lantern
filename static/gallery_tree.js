@@ -545,9 +545,23 @@
     });
   }
 
+  let lastTreeSignature = '';
+  function treeSignature() {
+    const nodes = [...treeState.nodes.entries()].map(([rel, node]) =>
+      rel + ':' + (node.children || []).map(ch => ch.rel).join(',')).join('|');
+    return [treeState.activePath, treeState.focusedPath, treeState.rootName || '',
+      [...treeState.expanded].sort().join(','), [...treeState.loading].join(','),
+      [...treeState.errors.keys()].join(','), nodes].join('#');
+  }
   function renderTree(scrollActive = false, restoreFocus = false) {
     const body = document.getElementById('treeBody');
     if (!body) return;
+    const signature = treeSignature();
+    if (signature === lastTreeSignature && body.childNodes.length) {
+      if (scrollActive) body.querySelector('.tree-row.active')?.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    lastTreeSignature = signature;
     body.setAttribute('aria-label', window.LanternI18n.t('foldersNav', 'Folder navigation'));
     const wasTreeFocused = restoreFocus || Boolean(document.activeElement && body.contains(document.activeElement));
 

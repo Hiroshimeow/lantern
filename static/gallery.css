@@ -1067,7 +1067,7 @@ select:focus-visible,
   height: auto;
   overflow: visible;
 }
-.topbar {
+.top {
   position: sticky;
   top: 0;
   z-index: 50;
@@ -1093,6 +1093,13 @@ select:focus-visible,
 .dropzone {
   overflow: visible;
   min-height: calc(100dvh - 160px);
+}
+body {
+  overflow: visible;
+}
+body:has(.modal.show),
+body:has(.upload-backdrop.show) {
+  overflow: hidden;
 }
 .side-preview {
   position: sticky;
@@ -1404,7 +1411,7 @@ body.split-panes-open #splitPaneB.split-pane-active {
     flex-basis: 100%;
   }
   body[data-split-active="A"] #splitPaneB { display: none !important; }
-  body[data-split-active="B"] #grid { display: none !important; }
+  body[data-split-active="B"] #paneAContainer { display: none !important; }
   body[data-split-active="B"] #splitPaneB { display: flex !important; }
   .split-pane {
     min-height: calc(100dvh - 185px);
@@ -1425,3 +1432,179 @@ body.split-panes-open #splitPaneB.split-pane-active {
   .split-check { width: 44px; height: 44px; }
   .split-thumbwrap { height: 118px; }
 }
+/* Browser-owned favorites drawer. */
+.favorites-backdrop { display:none; position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:1090; }
+.favorites-panel { display:none; position:fixed; right:0; top:0; bottom:0; width:min(410px,100vw); background:var(--panel, var(--bg)); color:var(--text); z-index:1091; padding:16px; overflow:auto; box-shadow:0 0 28px rgba(0,0,0,.22); }
+.favorites-panel.show, .favorites-backdrop.show { display:block; }
+.favorites-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; }
+#favoritesStatus { color:var(--muted); margin-bottom:12px; }
+.favorite-row { display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--border); }
+.favorite-row button { min-height:40px; overflow-wrap:anywhere; }
+.favorite-row button:first-child { flex:1; min-width:0; text-align:left; }
+@media (max-width: 900px) {
+  .favorites-panel { width:100vw; max-width:100vw; }
+  .favorite-row button { min-height:44px; min-width:44px; }
+  #favoritesCloseBtn, #favoritesBtn { min-height:44px; }
+}
+
+/* Independent 1-3-pane Markdown editor workspace: real isolated documents. */
+.md-workspace {
+  position: fixed;
+  inset: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom));
+  z-index: 1400;
+  display: flex;
+  flex-direction: column;
+  color: var(--text, #e5e7eb);
+  background: var(--bg, #121722);
+  border: 1px solid var(--border, #364052);
+  border-radius: 12px;
+  box-shadow: 0 10px 36px rgba(0,0,0,.45);
+  overflow: hidden;
+}
+.md-workspace[hidden], .md-workspace-pane[hidden] { display: none !important; }
+body.md-workspace-open { overflow: hidden !important; }
+.md-workspace-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border, #364052);
+}
+.md-workspace-toolbar strong { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+.md-workspace-swipe {
+  padding: 8px 12px;
+  min-height: 36px;
+  font-size: 12px;
+  color: var(--muted, #a5b3c7);
+  background: var(--panel, #1d2733);
+  border-bottom: 1px solid var(--border, #364052);
+  touch-action: none;
+  user-select: none;
+  cursor: ew-resize;
+}
+.md-workspace-swipe:focus-visible { outline: 2px solid var(--accent2, #4e9fff); }
+.md-workspace-toolbar .btn, .md-workspace-pane-header .btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.md-workspace-columns {
+  display: flex;
+  flex: 1;
+  gap: 5px;
+  padding: 6px;
+  min-height: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.md-workspace-pane {
+  flex: 1 0 300px;
+  min-width: 300px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border, #364052);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.md-workspace-pane.active { border-color: var(--accent2, #4e9fff); }
+.md-workspace-pane-header {
+  touch-action: pan-x;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px;
+  background: var(--panel, #1d2733);
+}
+.md-workspace-pane-label { flex: 0 0 auto; font-size: 12px; font-weight: bold; }
+.md-workspace-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  color: inherit;
+  border: 1px solid var(--border, #364052);
+  background: var(--bg, #121722);
+  padding: 0 6px;
+}
+.md-workspace-frame {
+  display: block;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+@media (max-width: 900px) {
+  #openMarkdownWorkspaceBtn { min-width: 44px; min-height: 44px; }
+  .md-workspace { inset: max(4px, env(safe-area-inset-top)) 0 max(4px, env(safe-area-inset-bottom)); border-radius: 0; }
+  .md-workspace-pane { flex-basis: max(320px, 100vw); min-width: 320px; }
+  .md-workspace-pane-header .btn { padding-left: 7px; padding-right: 7px; }
+  .md-workspace-columns { scroll-snap-type: x mandatory; }
+  .md-workspace-pane { scroll-snap-align: start; }
+}
+
+/* Lane B: independent split-pane scroll (2026-12-16) */
+/* Document-scroll layout (above) makes Pane A grow the page and stretches
+   Pane B to that height, so Pane B's inner scroller never engages and the
+   right side looks fixed/empty. In split mode restore a fixed-height shell:
+   each pane owns its overflow, body does not scroll. */
+body.split-panes-open { overflow: hidden; }
+body.split-panes-open .app.explorer-app { height: 100dvh; min-height: 0; overflow: hidden; }
+body.split-panes-open .explorer-shell { flex: 1 1 0%; min-height: 0; overflow: hidden; align-items: stretch; }
+body.split-panes-open .browser-area { flex: 1 1 0%; min-width: 0; min-height: 0; overflow: hidden; align-items: stretch; }
+body.split-panes-open #grid {
+  flex: 1 1 0%; width: 0; min-width: 0; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+}
+body.split-panes-open #splitPaneB { flex: 1 1 0%; width: 0; min-width: 0; min-height: 0; }
+body.split-panes-open .split-pane { min-height: 0; height: auto; max-height: 100%; }
+body.split-panes-open .split-pane-grid {
+  flex: 1 1 0%; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+}
+body.split-panes-open .split-pane-head { flex: 0 0 auto; min-width: 0; }
+body.split-panes-open .split-pane-footer { flex: 0 0 auto; }
+@media (max-width: 900px) {
+  body.split-panes-open .split-pane { min-height: 0; }
+  body.split-panes-open .split-pane-grid { min-height: 0; }
+  body.split-panes-open #grid, body.split-panes-open #splitPaneB { width: auto; }
+}
+
+/* === Pane architecture: pane contains tabs, two independent Lanterns === */
+#browserArea{display:flex;gap:6px;min-height:0}
+.lantern-pane{display:flex;flex-direction:column;flex:1 1 0%;min-width:0;min-height:0;overflow:hidden;border:1px solid transparent;border-radius:8px}
+body.split-panes-open .lantern-pane{border-color:var(--border,#333)}
+body[data-active-pane="A"] #paneAContainer,body[data-active-pane="B"] #splitPaneB{border-color:var(--accent,#4da3ff)}
+.lantern-pane-head{display:flex;align-items:center;gap:6px;padding:2px 6px;min-height:30px;flex:0 0 auto}
+.lantern-pane-label{font-size:11px;opacity:.65;font-weight:600}
+.pane-tab-strip{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;flex:1}
+.pane-tab{white-space:nowrap;padding:3px 8px;border-radius:6px;background:transparent;color:inherit;border:1px solid var(--border,#333);cursor:pointer;font-size:12px}
+.pane-tab.active{background:var(--accent,#4da3ff);color:#fff}
+.pane-tab-close{margin-left:6px;opacity:.7}
+#paneAContainer #grid{flex:1;min-height:0;overflow:visible;overscroll-behavior:auto}
+body.split-panes-open #paneAContainer #grid{overflow-y:auto;overscroll-behavior:contain}
+#splitPaneB .split-pane-grid,#splitPaneGrid{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.grid:not(.list):not(.view-details) .card,.split-pane-grid:not(.list):not(.view-details) .split-item{content-visibility:auto;contain-intrinsic-size:auto 153px}
+.grid.view-large .card,.split-pane-grid.view-large .split-item{contain-intrinsic-size:auto 260px}
+@media (max-width:900px){.grid:not(.list):not(.view-details):not(.view-large) .card,.split-pane-grid:not(.list):not(.view-details):not(.view-large) .split-item{contain-intrinsic-size:auto 167px}}
+/* Document-flow list rows keep real geometry so refresh anchoring remains stable. */
+.split-pane-grid.list .split-item,.split-pane-grid.view-details .split-item{content-visibility:auto;contain-intrinsic-size:auto 44px}
+.lazy-thumb-pending{background:rgba(255,255,255,.04)}
+.pane-drop-target{outline:2px dashed var(--accent,#4da3ff);outline-offset:-2px}
+.pane-drag-ghost{position:fixed;z-index:9999;pointer-events:none;background:var(--accent,#4da3ff);color:#fff;padding:4px 10px;border-radius:12px;transform:translate(-50%,-140%)}
+.pane-undo-toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:9999;background:#222;color:#fff;padding:8px 14px;border-radius:8px;display:flex;gap:10px;align-items:center}
+.top-overflow-menu{position:absolute;top:48px;right:8px;z-index:9000;display:flex;flex-direction:column;gap:4px;background:var(--panel,#1c1c1c);border:1px solid var(--border,#333);border-radius:8px;padding:8px}
+.top-overflow-menu[hidden]{display:none}
+.md-open-selector{position:fixed;z-index:9999;display:flex;flex-direction:column;gap:4px;background:var(--panel,#1c1c1c);border:1px solid var(--border,#333);border-radius:8px;padding:10px}
+.md-open-selector button{text-align:left;padding:6px 10px;cursor:pointer}
+/* Tree drawer: one UI for active pane; docked narrow wide, overlay narrow */
+@media (min-width:901px){#treePane{width:240px;flex:0 0 240px}body.tree-collapsed #treePane{display:none}}
+@media (max-width:900px){#treePane{position:fixed;inset:0 auto 0 0;width:min(82vw,300px);z-index:9500;transform:translateX(-105%);transition:transform .16s ease}body.tree-mobile-open #treePane{transform:none}}
+@media (max-width:900px){#browserArea{flex-direction:column}.lantern-pane{flex:1 1 50%}}
+
+/* Consolidated sprint: daily topbar only; infrequent actions live in Options. */
+.top .topbar-overflow{display:none!important}
+.md-workspace-target{max-width:180px}
+.md-workspace-pane-label{white-space:nowrap}

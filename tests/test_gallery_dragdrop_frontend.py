@@ -144,3 +144,103 @@ console.log('dragdrop-ok');
 
 if __name__ == "__main__":
     unittest.main()
+
+class GalleryDragDropPaneTransferContracts(unittest.TestCase):
+    def test_pane_folder_tab_touch_conflict_and_undo_contracts(self) -> None:
+        dragdrop = (ROOT / "static" / "gallery_dragdrop.js").read_text(encoding="utf-8")
+        # Pane B folder cards and explorer tabs are claimed in capture phase
+        # before the pane-grid handler can retarget the drop.
+        self.assertIn(".split-item[data-isdir=\"1\"][data-rel]", dragdrop)
+        self.assertIn("target.closest('.explorer-tab')", dragdrop)
+        self.assertIn("document.addEventListener('dragover'", dragdrop)
+        self.assertIn("document.addEventListener('drop'", dragdrop)
+        # Conflict decisions stay with the operations panel.
+        self.assertIn("'ask'", dragdrop)
+        # Undo toast + cache purge + touch long-press fallback.
+        self.assertIn("lantern:operation-completed", dragdrop)
+        self.assertIn("buildUndoPlan", dragdrop)
+        self.assertIn("purgeListingCaches", dragdrop)
+        self.assertIn("installTouchDrag", dragdrop)
+        self.assertIn("'touch', 'pen'", dragdrop)
+
+    def test_undo_plan_and_destination_resolution_in_node(self) -> None:
+        script = r'''
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const sandbox = { window: {}, console };
+sandbox.window.window = sandbox.window;
+vm.createContext(sandbox);
+vm.runInContext(
+  fs.readFileSync('static/gallery_dragdrop.js', 'utf8'),
+  sandbox,
+  { filename: 'static/gallery_dragdrop.js' },
+);
+const api = sandbox.window.LanternDragDrop;
+
+// Move undo groups by original parent, skips skipped sources, and uses the
+// actual (possibly conflict-renamed) result targets.
+let plan = api.buildUndoPlan({
+  command: {
+    kind: 'move',
+    sources: ['A/one.txt', 'B/two.txt', 'A/three.txt', 'C/skip.txt'],
+    destination: 'Target',
+  },
+  result: {
+    moved: ['Target/one.txt', 'Target/two (1).txt', 'Target/three.txt'],
+    skipped: ['C/skip.txt'],
+  },
+});
+assert.strictEqual(plan.count, 3);
+assert.strictEqual(
+  JSON.stringify(plan.actions),
+  JSON.stringify([
+    { kind: 'move', paths: ['Target/one.txt', 'Target/three.txt'], destination: 'A' },
+    { kind: 'move', paths: ['Target/two (1).txt'], destination: 'B' },
+  ]),
+);
+
+// Copy undo deletes exactly the copied result targets.
+plan = api.buildUndoPlan({
+  command: { kind: 'copy', sources: ['A/one.txt'], destination: 'Target' },
+  result: { copied: ['Target/one (1).txt'], skipped: [] },
+});
+assert.strictEqual(
+  JSON.stringify(plan.actions),
+  JSON.stringify([{ kind: 'delete', paths: ['Target/one (1).txt'], destination: '' }]),
+);
+assert.strictEqual(api.buildUndoPlan({ command: { kind: 'move', sources: [] }, result: {} }).count, 0);
+
+// Destination resolution: pane B folder card, then explorer tab title path.
+function fakeElement(map) {
+  return {
+    dataset: map.dataset || {},
+    title: map.title || '',
+    closest(selector) { return map.closest?.[selector] || null; },
+    querySelector(selector) { return map.query?.[selector] || null; },
+  };
+}
+const splitFolder = fakeElement({ dataset: { rel: 'Docs/Sub', isdir: '1' } });
+let target = fakeElement({ closest: { '.split-item[data-isdir="1"][data-rel]': splitFolder } });
+let destination = api.destinationForElement(target);
+assert.strictEqual(destination.path, 'Docs/Sub');
+assert.strictEqual(destination.kind, 'folder');
+
+const tabMain = fakeElement({ title: '/Projects/Alpha' });
+const tab = fakeElement({ query: { '.explorer-tab-main': tabMain } });
+target = fakeElement({ closest: { '.explorer-tab': tab } });
+destination = api.destinationForElement(target);
+assert.strictEqual(destination.path, 'Projects/Alpha');
+assert.strictEqual(destination.kind, 'tab');
+console.log('dragdrop-pane-ok');
+'''
+        completed = subprocess.run(
+            ["node", "-e", script],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("dragdrop-pane-ok", completed.stdout)

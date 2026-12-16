@@ -543,6 +543,13 @@
   const trigger = document.querySelector('[data-action="visual-edit"]') || (typeof document.createElement === 'function' ? document.createElement('button') : { disabled: false, textContent: '', setAttribute: () => {}, addEventListener: () => {}, getAttribute: () => null });
 
   const path = sourceTrigger.getAttribute('data-path') || previewTrigger.getAttribute('data-path') || trigger.getAttribute('data-path');
+  const paneParam = new URLSearchParams(location.search || '').get('paneInstanceId');
+  // An invalid pane identity may NEVER fall back to the legacy direct-disk editor.
+  if (paneParam !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(paneParam)) {
+    for (const button of [trigger, sourceTrigger, previewTrigger]) button.disabled = true;
+    return;
+  }
+  const paneInstanceId = paneParam ? paneParam.toLowerCase() : null;
   const nonce = document.currentScript?.nonce || document.querySelector('script[nonce]')?.nonce || document.querySelector('script[nonce]')?.getAttribute('nonce') || '';
   // Files near 41 KiB fit in one editor; retain paged editing for larger
   // documents to cap ProseMirror work and preserve byte-exact page boundaries.
@@ -562,7 +569,7 @@
     try { new ResizeObserver(syncMdBarHeightVar).observe(mdBarEl); } catch {}
   }
   const anchorBridge = globalThis.LanternAnchorBridge;
-  const anchorKey = 'lantern-md-anchor:' + path;
+  const anchorKey = 'lantern-md-anchor:' + path + (paneInstanceId ? ':' + paneInstanceId : '');
   const capturePosition = () => anchorBridge?.capture(view.mode, preview) || null;
   let pointerBookmark = null;
   let pointerScrollY = null;
@@ -624,7 +631,7 @@
     workHash: null, workState: 'clean', ackedText: '', realText: '', realVersion: null, userDraftText: null, piTurn: null, applyingPi: false,
     savedSincePreview: false, switchingFromPaged: false,
     botUndoStack: [], undoHistoryStack: [], activeConflicts: [], currentHunkIdx: 0, curtainOpen: false,
-    botWatchdogTimer: 0,
+    botWatchdogTimer: 0, paneBaseVersion: null,
   };
   const pushUndoSnapshot = (textToSave) => {
     const snap = typeof textToSave === 'string' ? textToSave : (view.active ? getEditorText() : (view.ackedText || view.baseline || ''));
@@ -635,7 +642,7 @@
       if (view.undoHistoryStack.length > 30) view.undoHistoryStack.shift();
     }
   };
-  const key = location.origin + ':' + path;
+  const key = location.origin + ':' + path + (paneInstanceId ? ':pane:' + paneInstanceId : '');
   const escapeCss = s => s.replace(/[^A-Za-z0-9_-]/g, '-');
   const cleanLineEndings = text => String(text || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
   const status = (message, kind = 'info') => {
@@ -652,6 +659,27 @@
     topStatus.classList.toggle('md-visual-status', view.active);
   };
   const api = async (url, options = {}) => {
+    const workGet = url.startsWith('/api/work?');
+    if (paneInstanceId && url === '/api/md/versions/restore') {
+      throw Error('Version restore is document-wide; leave the pane and resolve its revision first');
+    }
+    if (paneInstanceId && workGet) {
+      url += '&paneInstanceId=' + encodeURIComponent(paneInstanceId);
+    } else if (paneInstanceId && url.startsWith('/api/work/')) {
+      // Bind the document and pane at the network boundary, never implicitly
+      // to a later active pane or to the legacy no-pane write-through slot.
+      if (typeof options.body !== 'string') throw Error('Pane write needs JSON');
+      const payload = JSON.parse(options.body);
+      if (payload.path !== path) throw Error('Pane target document changed');
+      payload.paneInstanceId = paneInstanceId;
+      if (Object.prototype.hasOwnProperty.call(payload, 'baseVersion')) {
+        payload.baseVersion = view.paneBaseVersion || view.realVersion;
+      }
+      if ((url === '/api/work/save' || url === '/api/work/accept-hunk') && !payload.expectHash) {
+        payload.expectHash = view.workHash || null;
+      }
+      options = { ...options, body: JSON.stringify(payload) };
+    }
     const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin', ...options });
     let data;
     try { data = await res.json(); } catch { throw new Error('Invalid server response'); }
@@ -661,8 +689,19 @@
       error.data = data;
       throw error;
     }
+    if (paneInstanceId) {
+      if (workGet && data.realVersion) {
+        view.paneBaseVersion = data.userDraft?.baseVersion || data.realVersion;
+      } else if (url === '/api/work/save' && data.version) {
+        view.paneBaseVersion = data.version;
+      } else if (url === '/api/work/accept-hunk' && data.realVersion) {
+        view.paneBaseVersion = data.userDraft?.baseVersion || data.realVersion;
+      }
+    }
     return data;
   };
+  const paneDraftHash = state =>
+    state?.work?.hash || (paneInstanceId ? state?.userDraft?.hash : null) || null;
 
   // Browser-local crash recovery: retain the unsaved revision even if FJP/LAN disconnects.
   const draftWrites = new Set();
@@ -1332,7 +1371,7 @@
         view.version = fresh.saved.version;
         view.currentVersion = fresh.currentVersion;
         view.realVersion = fresh.realVersion || fresh.currentVersion;
-        view.workHash = fresh.work?.hash || null;
+        view.workHash = paneDraftHash(fresh);
         view.workState = fresh.state || (view.workHash ? 'pending' : 'clean');
         view.userDraftText = fresh.userDraft?.content ?? nextUser;
       } else if (fresh?.version) {
@@ -2363,7 +2402,7 @@
           view.version = state.saved.version;
           view.currentVersion = currentVersion;
           view.realVersion = realVersion;
-          view.workHash = state.work?.hash || null;
+          view.workHash = paneDraftHash(state);
           view.workState = state.state || (view.workHash ? 'pending' : 'clean');
           return false;
         }
@@ -2372,6 +2411,12 @@
       const local = view.active && view.instance ? getEditorText() : prevReal;
       const locallyEdited = view.active && view.instance && !matchesLastSaved(local);
       if (locallyEdited && currentVersion !== view.currentVersion) {
+        if (paneInstanceId) {
+          view.conflict = true;
+          status('Pane source changed while typing. Your draft remains recoverable; resolve the version conflict.', 'warn');
+          await drafts.write(local).catch(() => {});
+          return false;
+        }
         // No blind overwrite. Conflicting human/bot/VS Code hunks remain in
         // the browser recovery copy until the user resolves them.
         const merge = diffApi()?.merge3(prevReal, local, realText);
@@ -2384,7 +2429,7 @@
         adoptSavedBaseline(state);
         view.currentVersion = currentVersion;
         view.realVersion = realVersion;
-        view.workHash = state.work?.hash || null;
+        view.workHash = paneDraftHash(state);
         view.lastSaved = realText;
         view.ackedText = realText;
         await applyWorkingText(merge.text, view.workHash, {backed: false});
@@ -2394,7 +2439,7 @@
       syncStatusVisibility();
       view.currentVersion = currentVersion;
       view.realVersion = realVersion;
-      view.workHash = state.work?.hash || null;
+      view.workHash = paneDraftHash(state);
       view.lastSaved = realText;
       view.ackedText = realText;
       if (view.active && view.instance) {
@@ -2491,7 +2536,7 @@
             view.version = st.saved.version;
             view.currentVersion = st.currentVersion;
             view.baseline = st.saved.content;
-            view.workHash = st.work?.hash || null;
+            view.workHash = paneDraftHash(st);
           }
         }
         if (!options?.skipDraftFlush) {
@@ -2510,7 +2555,7 @@
       view.realText = state.realContent ?? state.work?.realContent ?? state.saved.content;
       view.userDraftText = state.userDraft?.content ?? null;
       view.lastSaved = base;
-      view.workHash = state.work?.hash || null;
+      view.workHash = paneDraftHash(state);
       view.workState = state.state || (view.workHash ? 'pending' : 'clean');
       view.ackedText = base;
       view.conflict = state.state === 'missing';
@@ -2736,13 +2781,18 @@
           const local = getEditorText();
           await drafts.write(local).catch(() => {});
           if (error.status === 409) {
+            if (paneInstanceId) {
+              view.conflict = true;
+              status('Pane draft revision changed; local Source edits retained. Resolve without an automatic merge.', 'error');
+              return false;
+            }
             try {
               const state = await fetchWorkState();
               if (state?.saved) {
                 const actual = state.work?.content ?? state.saved.content;
                 const merge = diffApi()?.merge3(view.ackedText, local, actual);
                 view.currentVersion = state.currentVersion;
-                view.workHash = state.work?.hash || null;
+                view.workHash = paneDraftHash(state);
                 view.workState = state.state || (view.workHash ? 'pending' : 'clean');
                 if (merge && !merge.conflicts?.length) {
                   // Rebase only against the freshly fetched CAS version. Reset
@@ -2811,6 +2861,12 @@
           result = await put(text, view.workHash || null, view.version);
         } catch (error) {
           if (error.status !== 409) throw error;
+          if (paneInstanceId) {
+            view.conflict = true;
+            status('Pane draft revision conflict; local edits retained without a speculative merge.', 'error');
+            await drafts.write(text).catch(() => {});
+            return false;
+          }
           const state = await fetchWorkState();
           if (!state.saved) throw error;
           const actual = state.work?.content ?? state.saved.content;
@@ -2823,7 +2879,7 @@
           }
           adoptSavedBaseline(state);
           view.currentVersion = state.currentVersion;
-          view.workHash = state.work?.hash || null;
+          view.workHash = paneDraftHash(state);
           view.ackedText = actual;
           persistedText = merge.text;
           result = await put(persistedText, view.workHash, view.version);
@@ -3881,6 +3937,12 @@
     try {
       const state = await fetchWorkState();
       if (!state.saved) throw new Error('Project Markdown file is unavailable');
+      if (paneInstanceId && !state.work && state.userDraft?.hash === state.realVersion
+          && state.saved.version === state.realVersion) {
+        view.dirty = false;
+        if (manual) status('Pane draft already matches the saved source.', 'info');
+        return;
+      }
       const curCheck = state.work?.content ?? state.userDraft?.content ?? state.realContent ?? state.saved.content;
       if (!state.work && !state.userDraft && cleanLineEndings(curCheck) === cleanLineEndings(state.saved.content)) {
         view.dirty = false;
@@ -3890,7 +3952,7 @@
       const result = await api('/api/work/save', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
-          path, expectHash:state.work?.hash || null,
+          path, expectHash: paneDraftHash(state),
           expectSavedVersion:state.saved.version,
         }),
       });
@@ -4355,7 +4417,7 @@
       view.realText = state.realContent ?? state.work?.realContent ?? state.saved.content;
       view.userDraftText = state.userDraft?.content ?? null;
       view.lastSaved = state.work?.content ?? state.saved.content;
-      view.workHash = state.work?.hash || null;
+      view.workHash = paneDraftHash(state);
       view.workState = state.state || (view.workHash ? 'pending' : 'clean');
       view.ackedText = state.work?.content ?? state.saved.content;
       view.conflict = state.state === 'missing';
@@ -4435,7 +4497,7 @@
       view.baseline = baselineDoc.content;
       view.realText = workState.realContent ?? serverWork?.realContent ?? baselineDoc.content;
       view.userDraftText = workState.userDraft?.content ?? null;
-      view.workHash = serverWork?.hash || null;
+      view.workHash = paneDraftHash(workState);
       view.workState = workState.state || (view.workHash ? 'pending' : 'clean');
       view.ackedText = contents;
       view.conflict = workState.state === 'missing';
@@ -4570,16 +4632,22 @@
     try {
       const state = await fetchWorkState();
       if (!state?.saved) return;
-      if (state.work?.hash) {
+      if (paneDraftHash(state)) {
         await api('/api/work/discard', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path, expectHash: state.work.hash }),
+          body: JSON.stringify({ path, expectHash: paneDraftHash(state) }),
         });
       }
-      const baseline = state.saved.content;
+      const refreshed = paneInstanceId ? await fetchWorkState() : state;
+      const baseline = paneInstanceId ? (refreshed.realContent ?? refreshed.saved.content)
+        : state.saved.content;
       view.version = state.saved.version;
-      view.currentVersion = state.saved.version;
+      view.currentVersion = paneInstanceId ? refreshed.currentVersion : state.saved.version;
+      if (paneInstanceId) {
+        view.paneBaseVersion = refreshed.realVersion;
+        view.realVersion = refreshed.realVersion;
+      }
       view.baseline = baseline;
       view.workHash = null;
       view.workState = 'clean';
@@ -6512,7 +6580,7 @@
         view.realVersion = st.realVersion || st.currentVersion;
         view.baseline = st.saved.content;
         view.realText = st.realContent ?? st.work?.realContent ?? st.saved.content;
-        view.workHash = st.work?.hash || null;
+        view.workHash = paneDraftHash(st);
       }
     }
     view.userDraftText = nextMd;
@@ -7276,7 +7344,7 @@
                   view.baseline = res.saved.content;
                 }
                 view.currentVersion = res.currentVersion || prevVer.version;
-                view.workHash = res.work?.hash || null;
+                view.workHash = paneDraftHash(res);
                 view.workState = res.state || (view.workHash ? 'pending' : 'clean');
                 view.ackedText = nextText;
                 view.lastSaved = nextText;

@@ -46,6 +46,8 @@ class GallerySplitPaneContracts(unittest.TestCase):
         self.assertIn("LanternSplitPanes?.openInOtherPane", app)
         self.assertIn("LanternSplitPanes?.syncPrimarySelection", app)
         self.assertIn("syncPrimarySelection", split)
+        self.assertIn("runtime.scrollTop = grid.scrollTop", split)
+        self.assertIn("runtime?.scrollTop", split)
         self.assertIn("body.split-panes-open", css)
         self.assertRegex(
             css,
@@ -53,7 +55,7 @@ class GallerySplitPaneContracts(unittest.TestCase):
         )
         self.assertRegex(
             css,
-            r"body\[data-split-active=.?B.?\][\s\S]*?#grid[\s\S]*?display:\s*none",
+            r"body\[data-split-active=.?B.?\][\s\S]*?#paneAContainer[\s\S]*?display:\s*none",
         )
 
     def test_split_pane_model_state_history_swap_and_reload_in_node(self) -> None:

@@ -42,6 +42,8 @@ class GalleryExplorerTabsContracts(unittest.TestCase):
         self.assertIn("LanternExplorerTabs?.initialize", app)
         self.assertIn("LanternExplorerTabs?.syncActive", app)
         self.assertIn("LanternExplorerTabs?.openPath", app)
+        self.assertNotIn("activeButton?.scrollIntoView", tabs)
+        self.assertIn("list.scrollLeft", tabs)
         self.assertIn(".explorer-tabs-bar", css)
         self.assertRegex(
             css,
@@ -85,7 +87,7 @@ function makeContext(currentRef, restores, failPaths = new Set()) {
     removeEventListener() {},
     setTimeout,
     clearTimeout,
-    crypto: { randomUUID: () => 'uuid-' + Math.random().toString(16).slice(2) },
+    crypto: { randomUUID: () => '00000000-0000-4000-8000-' + Math.random().toString(16).slice(2).padEnd(12, '0').slice(0,12) },
   };
   const sandbox = {
     window,

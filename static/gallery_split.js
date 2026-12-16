@@ -450,9 +450,17 @@
   }
 
   function setActivePane(pane, options = {}) {
-    if (!model?.snapshot().open) return 'A';
+    const current = model?.snapshot();
+    if (!current?.open) return 'A';
+    // Flush the active secondary viewport before hiding Pane B; its scroll event is debounced.
+    if (current.activePane === 'B' && elements?.grid) {
+      model.setSecondaryOptions({ scrollTop: runtime?.scrollTop ?? elements.grid.scrollTop });
+    }
     const active = model.setActivePane(pane);
     applyShell();
+    if (active === 'B' && elements?.grid) {
+      elements.grid.scrollTop = model.snapshot().secondary.scrollTop;
+    }
     if (options.focus !== false) {
       const target = active === 'B' ? elements.grid : elements.primaryGrid;
       target?.focus?.({ preventScroll: true });
@@ -493,7 +501,7 @@
   function renderThumb(item) {
     if (item.is_dir) return '<span class="split-fileicon" aria-hidden="true">&#128193;</span>';
     if (item.thumb) {
-      return `<img class="split-thumb" src="${esc(item.thumb)}" alt="" loading="lazy" decoding="async">`;
+      return `<img class="split-thumb lazy-thumb-pending" data-thumb-src="${esc(item.thumb)}" alt="" loading="lazy" decoding="async">`;
     }
     const icon = item.icon || (item.kind === 'text' ? '&#128196;' : '&#128462;');
     return `<span class="split-fileicon" aria-hidden="true">${esc(icon)}</span>`;
@@ -512,6 +520,7 @@
     return `<article class="split-item" role="option" tabindex="-1" draggable="true" aria-selected="${selected ? 'true' : 'false'}" data-rel="${esc(rel)}" data-isdir="${item.is_dir ? '1' : '0'}" data-kind="${esc(kind)}"><button type="button" class="split-check" aria-label="Select ${esc(item.name)}" aria-pressed="${selected ? 'true' : 'false'}"></button><div class="split-item-main"><div class="split-thumbwrap">${renderThumb(item)}</div><div class="split-meta"><div class="split-name" title="${esc(item.name)}">${esc(item.name)}</div><div class="split-sub">${esc(sub)}</div></div></div></article>`;
   }
 
+  let lastRenderSignature = '';
   function render() {
     if (!elements?.grid || !runtime) return;
     applyView();
@@ -520,7 +529,14 @@
     } else if (!runtime.items.length && !runtime.loading) {
       elements.grid.innerHTML = '<div class="split-empty">This folder is empty</div>';
     } else {
-      elements.grid.innerHTML = runtime.items.map(renderItem).join('');
+      const signature = [secondary().view, secondary().path,
+        runtime.items.map(item => [item.rel || '', item.mtimeText || item.mtime_text || '',
+          item.sizeText || item.size_text || '', item.thumb || ''].join(':')).join('|')].join('#');
+      if (signature !== lastRenderSignature || !elements.grid.querySelector('.split-item')) {
+        elements.grid.innerHTML = runtime.items.map(renderItem).join('');
+        lastRenderSignature = signature;
+      }
+      elements.grid.dataset.cacheKey = 'B:' + secondary().path;
     }
     elements.loadMoreButton?.classList?.toggle('hidden', !runtime.hasMore);
     if (elements.loadMoreButton) elements.loadMoreButton.disabled = runtime.loading;
@@ -528,14 +544,31 @@
     requestAnimationFrame?.(() => {
       if (elements.grid && runtime.restoreScroll) {
         elements.grid.scrollTop = secondary().scrollTop;
+        runtime.scrollTop = elements.grid.scrollTop;
         runtime.restoreScroll = false;
       }
     });
   }
 
-  async function fetchList(reset = true) {
+  function listingCacheKey(state) {
+    return 'B:' + [state.path, state.sort, state.query, state.view].join('|');
+  }
+  async function fetchList(reset = true, options = {}) {
     if (!model?.snapshot().open || !adapter?.fetch) return false;
     const state = secondary();
+    const perfCache = window.LanternPerfCache?.caches?.listingState;
+    if (reset && !options.fresh && perfCache) {
+      const cached = perfCache.get(listingCacheKey(state));
+      if (cached) {
+        runtime.items = cached.items; runtime.offset = cached.offset;
+        runtime.total = cached.total; runtime.hasMore = cached.hasMore;
+        runtime.error = ''; runtime.loading = false; runtime.restoreScroll = true;
+        selection?.replace?.(state.selection, { notify: false });
+        render();
+        window.LanternPerfCache.timings.record('pane-b-cached-listing', 0);
+        return true;
+      }
+    }
     const generation = ++loadGeneration;
     loadController?.abort?.();
     loadController = new AbortController();
@@ -557,7 +590,9 @@
       q: state.query,
       recursive_depth: '0',
       folders_first: 'true',
+      listing_meta: '1',
     });
+    if (reset) params.set('fresh', '1');
     try {
       const response = await adapter.fetch('/api/list?' + params.toString(), {
         cache: 'no-store',
@@ -581,6 +616,10 @@
       runtime.hasMore = Boolean(data.hasMore);
       runtime.error = '';
       selection?.replace?.(state.selection, { notify: false });
+      perfCache?.set(listingCacheKey(state), {
+        items: runtime.items, offset: runtime.offset, total: runtime.total,
+        hasMore: runtime.hasMore,
+      });
       render();
       return true;
     } catch (error) {
@@ -766,9 +805,10 @@
     });
     grid.addEventListener('focusin', () => setActivePane('B', { focus: false }));
     grid.addEventListener('scroll', () => {
+      runtime.scrollTop = grid.scrollTop;
       clearTimeout(runtime.scrollTimer);
       runtime.scrollTimer = setTimeout(() => {
-        model.setSecondaryOptions({ scrollTop: grid.scrollTop });
+        model.setSecondaryOptions({ scrollTop: runtime.scrollTop });
       }, 100);
     }, { passive: true });
     grid.addEventListener('keydown', event => {
@@ -928,7 +968,7 @@
     });
     runtime = {
       items: [], offset: 0, total: 0, hasMore: false,
-      loading: false, error: '', restoreScroll: true, scrollTimer: 0,
+      loading: false, error: '', restoreScroll: true, scrollTop: 0, scrollTimer: 0,
     };
     selection = createSelection();
     selection.replace(model.snapshot().secondary.selection, { notify: false });
@@ -941,6 +981,7 @@
     bindControls();
     bindGridEvents();
     initialized = true;
+    initializeMarkdownWorkspace();
     applyShell();
     if (model.snapshot().open) await fetchList(true);
     return { available: true, ...model.snapshot() };
@@ -957,6 +998,463 @@
     return paths;
   }
 
+  // Each Markdown iframe is a real independent editor document. The existing
+  // Explorer tab model owns pane identity; this module owns presentation only.
+  let markdownWorkspace = null;
+  let markdownPaneContainer = null;
+  let markdownWorkspaceOpen = false;
+  let markdownRenderQueued = false;
+  const markdownFrames = new Map();
+  const MARKDOWN_WORKSPACE_KEY = 'lantern:markdown-workspace-open';
+
+  function isMarkdownDocument(path) {
+    const clean = cleanPath(path);
+    return /\.(?:md|markdown)$/i.test(clean) &&
+      clean.split('/').every(part => part && part !== '.' && part !== '..');
+  }
+
+  function markdownDocumentUrl(path, paneId) {
+    return '/api/plugin/preview?p=' + encodeURIComponent(path)
+      + '&paneInstanceId=' + encodeURIComponent(paneId);
+  }
+
+  function rememberMarkdownFrame(record) {
+    const tabs = window.LanternExplorerTabs;
+    const tab = tabs?.snapshot?.()?.tabs?.find(item => item.id === record.tabId);
+    if (!tab) return;
+    const modelPane = tab.panes.find(
+      pane => pane.paneInstanceId === record.paneInstanceId
+    );
+    if (!modelPane || modelPane.path !== record.path) return;
+    try {
+      const win = record.frame.contentWindow;
+      const editor = win?.__lanternMdVisual?.state;
+      const mode = ['preview', 'visual', 'source'].includes(editor?.mode)
+        ? editor.mode : modelPane.mode;
+      const container = mode === 'visual' ? win.document.querySelector('.md-visual-host')
+        : mode === 'source' ? win.document.querySelector('.cm-scroller') : null;
+      const offsets = {
+        top: win.scrollY || 0, left: win.scrollX || 0,
+        nestedTop: container?.scrollTop || 0, nestedLeft: container?.scrollLeft || 0,
+      };
+      tabs.setPaneState(record.paneInstanceId, {
+        mode,
+        sourceRevision: editor?.paneBaseVersion || editor?.realVersion || modelPane.sourceRevision,
+        scroll: {[mode]:offsets},
+      }, record.tabId);
+    } catch (_) {
+      // A frame that is navigating may not have readable editor state yet.
+    }
+  }
+
+  let markdownSyncGuard = 0;
+  function markdownScrollBox(record) {
+    try {
+      const win = record.frame.contentWindow;
+      return win?.document?.querySelector('.md-visual-host,.cm-scroller') || win?.document?.scrollingElement || null;
+    } catch (_) { return null; }
+  }
+  function bindMarkdownSync(record) {
+    const box = markdownScrollBox(record);
+    if (!box || box.dataset?.lanternMdSync) return;
+    if (box.dataset) box.dataset.lanternMdSync = '1';
+    box.addEventListener('scroll', () => {
+      if (Date.now() < markdownSyncGuard) return;
+      const ratio = box.scrollHeight > box.clientHeight
+        ? box.scrollTop / (box.scrollHeight - box.clientHeight) : 0;
+      for (const other of markdownFrames.values()) {
+        if (other === record || other.path !== record.path || other.role === record.role) continue;
+        const target = markdownScrollBox(other);
+        if (!target) continue;
+        markdownSyncGuard = Date.now() + 80;
+        target.scrollTop = ratio * Math.max(0, target.scrollHeight - target.clientHeight);
+      }
+    }, { passive: true });
+  }
+  function createMarkdownFrame(tabId, pane) {
+    const section = document.createElement('section');
+    section.className = 'md-workspace-pane';
+    section.dataset.paneInstanceId = pane.paneInstanceId;
+    section.setAttribute('aria-label', 'Markdown pane');
+    const header = document.createElement('div');
+    header.className = 'md-workspace-pane-header';
+    const label = document.createElement('span');
+    label.className = 'md-workspace-pane-label';
+    const back = document.createElement('button');
+    const forward = document.createElement('button');
+    const filename = document.createElement('input');
+    const close = document.createElement('button');
+    for (const button of [back, forward, close]) {
+      button.type = 'button';
+      button.className = 'btn small';
+    }
+    back.textContent = '←'; back.setAttribute('aria-label','Pane history back');
+    forward.textContent = '→'; forward.setAttribute('aria-label','Pane history forward');
+    close.textContent = '×'; close.setAttribute('aria-label','Close Markdown pane');
+    filename.type = 'text';
+    filename.className = 'md-workspace-path';
+    filename.setAttribute('aria-label', 'Markdown file path');
+    filename.spellcheck = false;
+    const frame = document.createElement('iframe');
+    frame.className = 'md-workspace-frame';
+    frame.title = 'Markdown editor';
+    frame.setAttribute('loading','eager');
+    header.append(label, back, forward, filename, close);
+    section.append(header, frame);
+    const record = {tabId, paneInstanceId:pane.paneInstanceId, section, frame,
+      label, back, forward, filename, close, path:null};
+    const navigate = index => {
+      rememberMarkdownFrame(record);
+      window.LanternExplorerTabs?.navigatePane?.(record.paneInstanceId, '', {historyIndex:index});
+    };
+    back.addEventListener('click', () => {
+      const active = window.LanternExplorerTabs?.activeTab?.()?.panes.find(
+        p => p.paneInstanceId === record.paneInstanceId);
+      if (active && active.historyIndex > 0) navigate(active.historyIndex - 1);
+    });
+    forward.addEventListener('click', () => {
+      const active = window.LanternExplorerTabs?.activeTab?.()?.panes.find(
+        p => p.paneInstanceId === record.paneInstanceId);
+      if (active && active.historyIndex < active.history.length-1) navigate(active.historyIndex+1);
+    });
+    filename.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      const path = cleanPath(filename.value);
+      if (!isMarkdownDocument(path)) {
+        event.preventDefault();
+        adapter?.toast?.('Choose a relative .md or .markdown path inside the project');
+        return;
+      }
+      rememberMarkdownFrame(record);
+      window.LanternExplorerTabs?.navigatePane?.(record.paneInstanceId, path);
+    });
+    close.addEventListener('click', () => {
+      rememberMarkdownFrame(record);
+      window.LanternExplorerTabs?.closePane?.(record.paneInstanceId);
+    });
+    section.addEventListener('focusin', () => {
+      window.LanternExplorerTabs?.setActivePane?.(record.paneInstanceId);
+    });
+    frame.addEventListener('load', () => {
+      const paneNow = window.LanternExplorerTabs?.activeTab?.()?.panes.find(
+        p => p.paneInstanceId === record.paneInstanceId
+      );
+      if (!paneNow) return;
+      const offsets = paneNow.scroll?.[paneNow.mode];
+      try {
+        frame.contentWindow?.requestAnimationFrame(() => {
+          if (offsets) {
+            frame.contentWindow.scrollTo(offsets.left || 0, offsets.top || 0);
+            const container = paneNow.mode === 'visual'
+              ? frame.contentDocument.querySelector('.md-visual-host')
+              : paneNow.mode === 'source' ? frame.contentDocument.querySelector('.cm-scroller') : null;
+            if (container) {
+              container.scrollTop = offsets.nestedTop || 0;
+              container.scrollLeft = offsets.nestedLeft || 0;
+            }
+          }
+        });
+        frame.contentWindow?.addEventListener('pagehide', () => rememberMarkdownFrame(record));
+        bindMarkdownSync(record);
+        if (paneNow.mode !== 'preview') {
+          // Restore the stored mode in this one iframe; never move another
+          // pane's editor or keyboard focus across tab/workspace reloads.
+          const action = paneNow.mode === 'visual' ? 'visual-edit' : 'mode-source';
+          frame.contentDocument?.querySelector('[data-action="' + action + '"]')?.click();
+        }
+      } catch (_) {}
+    });
+    return record;
+  }
+
+  function renderMarkdownWorkspace() {
+    if (!markdownWorkspace || !markdownWorkspaceOpen) return;
+    const tabs = window.LanternExplorerTabs;
+    const snapshot = tabs?.snapshot?.();
+    const active = tabs?.activeTab?.();
+    if (!snapshot || !active) return;
+    const valid = new Set(snapshot.tabs.flatMap(tab =>
+      tab.panes.map(pane => tab.id + ':' + pane.paneInstanceId)
+    ));
+    for (const [key, record] of markdownFrames) {
+      if (valid.has(key)) continue;
+      record.section.remove();
+      markdownFrames.delete(key);
+    }
+    // LRU bound: keep-alive editor iframes are heavy; cap at 9, evicting
+    // oldest frames that are not in the active tab (state already saved
+    // by rememberMarkdownFrame on hide/pagehide).
+    const activeKeys = new Set(active.panes.map(p => active.id + ':' + p.paneInstanceId));
+    while (markdownFrames.size > 9) {
+      const oldest = [...markdownFrames.keys()].find(k => !activeKeys.has(k));
+      if (!oldest) break;
+      const record = markdownFrames.get(oldest);
+      rememberMarkdownFrame(record);
+      record.section.remove();
+      markdownFrames.delete(oldest);
+    }
+    const add = markdownWorkspace.querySelector('#mdWorkspaceAdd');
+    if (add) add.disabled = active.panes.length >= 3;
+    const targetSelect = markdownWorkspace.querySelector('#mdWorkspaceTarget');
+    if (targetSelect) {
+      const wanted = targetSelect.value || 'active';
+      targetSelect.innerHTML = '<option value="active">Active pane</option><option value="new">New pane</option>'
+        + active.panes.map((p,i) => '<option value="' + p.paneInstanceId + '">Pane ' + (i+1) + '</option>').join('');
+      targetSelect.value = [...targetSelect.options].some(o => o.value === wanted) ? wanted : 'active';
+    }
+    const title = markdownWorkspace.querySelector('#mdWorkspaceTabLabel');
+    if (title) title.textContent = 'Tab: ' + (active.title || active.path || 'Root')
+      + ' · ' + active.panes.length + '/3 panes';
+    for (const [index, pane] of active.panes.entries()) {
+      const key = active.id + ':' + pane.paneInstanceId;
+      let record = markdownFrames.get(key);
+      if (!record) {
+        record = createMarkdownFrame(active.id, pane);
+        markdownFrames.set(key, record);
+        markdownPaneContainer.appendChild(record.section);
+      }
+      record.section.hidden = false;
+      record.section.style.order = String(index);
+      record.section.classList.toggle('active', active.activePaneId === pane.paneInstanceId);
+      record.label.textContent = 'Pane ' + (index + 1) + ' \u00b7 ' + (pane.mode === 'preview' ? 'Preview' : 'Editor');
+      record.role = pane.mode === 'preview' ? 'preview' : 'editor';
+      if (document.activeElement !== record.filename) record.filename.value = pane.path;
+      record.back.disabled = pane.historyIndex <= 0;
+      record.forward.disabled = pane.historyIndex >= pane.history.length-1;
+      record.close.disabled = active.panes.length <= 1;
+      if (pane.path !== record.path) {
+        record.path = pane.path;
+        if (isMarkdownDocument(pane.path)) {
+          record.frame.hidden = false;
+          record.frame.src = markdownDocumentUrl(pane.path, pane.paneInstanceId);
+        } else {
+          record.frame.hidden = true;
+        }
+      }
+    }
+    for (const [key, record] of markdownFrames) {
+      if (!key.startsWith(active.id + ':')) record.section.hidden = true;
+      else if (!active.panes.some(p => p.paneInstanceId === record.paneInstanceId)) {
+        record.section.hidden = true;
+      }
+    }
+  }
+
+  function scheduleMarkdownWorkspaceRender() {
+    if (markdownRenderQueued || !markdownWorkspaceOpen) return;
+    markdownRenderQueued = true;
+    window.requestAnimationFrame(() => {
+      markdownRenderQueued = false;
+      renderMarkdownWorkspace();
+    });
+  }
+
+  function showMarkdownWorkspace(path, options = {}) {
+    const tabs = window.LanternExplorerTabs;
+    if (!markdownWorkspace || !tabs?.activeTab?.()) return false;
+    let target = cleanPath(path || '');
+    if (!target) {
+      target = uniquePaths(adapter?.selectedPrimary?.() || [])
+        .find(isMarkdownDocument) || '';
+    }
+    if (!target) {
+      target = tabs.activeTab().panes.find(p => isMarkdownDocument(p.path))?.path || '';
+    }
+    if (!isMarkdownDocument(target)) {
+      adapter?.toast?.('Select a Markdown file in Explorer, then open Markdown panes');
+      return false;
+    }
+    const active = tabs.activeTab();
+    const selector = markdownWorkspace.querySelector('#mdWorkspaceTarget');
+    const wanted = options.targetPaneId || selector?.value || 'active';
+    const existing = active.panes.find(p => p.path === target);
+    let pane;
+    if (wanted === 'new') {
+      pane = existing || tabs.openPane({path: target}) || active.panes[0];
+    } else if (wanted !== 'active') {
+      pane = active.panes.find(p => p.paneInstanceId === wanted) || existing || active.panes[0];
+      if (!existing && pane.path !== target) tabs.navigatePane(pane.paneInstanceId, target);
+    } else {
+      // Markdown opens as a tab in the active pane; never duplicate the same
+      // document identically in another pane.
+      pane = existing || active.panes.find(p => p.paneInstanceId === active.activePaneId) || active.panes[0];
+      if (!existing && pane.path !== target) tabs.navigatePane(pane.paneInstanceId, target);
+    }
+    tabs.setActivePane(pane.paneInstanceId);
+    markdownWorkspaceOpen = true;
+    markdownWorkspace.hidden = false;
+    document.body?.classList.add('md-workspace-open');
+    try { window.sessionStorage?.setItem(MARKDOWN_WORKSPACE_KEY, '1'); } catch (_) {}
+    renderMarkdownWorkspace();
+    markdownWorkspace.querySelector('#mdWorkspaceClose')?.focus();
+    return true;
+  }
+
+  function hideMarkdownWorkspace() {
+    for (const record of markdownFrames.values()) rememberMarkdownFrame(record);
+    markdownWorkspaceOpen = false;
+    if (markdownWorkspace) markdownWorkspace.hidden = true;
+    document.body?.classList.remove('md-workspace-open');
+    try { window.sessionStorage?.setItem(MARKDOWN_WORKSPACE_KEY, '0'); } catch (_) {}
+    elements?.openButton?.focus?.();
+  }
+
+  function initializeMarkdownWorkspace() {
+    if (markdownWorkspace || !elements?.openButton) return;
+    const button = document.createElement('button');
+    button.id = 'openMarkdownWorkspaceBtn';
+    button.type = 'button';
+    button.className = 'btn small';
+    button.textContent = 'Markdown panes';
+    button.setAttribute('aria-label', 'Open one to three Markdown editor panes');
+    button.addEventListener('click', () => showMarkdownWorkspace());
+    elements.openButton.insertAdjacentElement('afterend', button);
+    markdownWorkspace = document.createElement('section');
+    markdownWorkspace.id = 'markdownPaneWorkspace';
+    markdownWorkspace.className = 'md-workspace';
+    markdownWorkspace.setAttribute('role', 'dialog');
+    markdownWorkspace.setAttribute('aria-modal', 'true');
+    markdownWorkspace.setAttribute('aria-label', 'Independent Markdown panes');
+    markdownWorkspace.hidden = true;
+    const toolbar = document.createElement('div');
+    toolbar.className = 'md-workspace-toolbar';
+    const title = document.createElement('strong');
+    title.id = 'mdWorkspaceTabLabel';
+    const scrollToPane = change => {
+      const tabs = window.LanternExplorerTabs;
+      const state = tabs?.activeTab?.();
+      if (!state) return;
+      const paneWidth = markdownPaneContainer?.querySelector('.md-workspace-pane:not([hidden])')?.offsetWidth;
+      const index = paneWidth
+        ? Math.round(markdownPaneContainer.scrollLeft / (paneWidth + 5))
+        : state.panes.findIndex(item => item.paneInstanceId === state.activePaneId);
+      const target = state.panes[Math.max(0, Math.min(state.panes.length - 1, index + change))];
+      if (!target) return;
+      tabs.setActivePane(target.paneInstanceId);
+      markdownFrames.get(state.id + ':' + target.paneInstanceId)?.section?.scrollIntoView?.({
+        block: 'nearest', inline: 'start', behavior: 'smooth',
+      });
+    };
+    const prevPane = document.createElement('button');
+    prevPane.id = 'mdWorkspacePrev';
+    prevPane.type = 'button';
+    prevPane.className = 'btn small';
+    prevPane.textContent = 'Previous pane';
+    prevPane.addEventListener('click', () => scrollToPane(-1));
+    const nextPane = document.createElement('button');
+    nextPane.id = 'mdWorkspaceNext';
+    nextPane.type = 'button';
+    nextPane.className = 'btn small';
+    nextPane.textContent = 'Next pane';
+    nextPane.addEventListener('click', () => scrollToPane(1));
+    const add = document.createElement('button');
+    add.id = 'mdWorkspaceAdd'; add.type = 'button';
+    add.className = 'btn small';
+    add.textContent = 'Editor + Preview';
+    add.addEventListener('click', () => {
+      const tabs = window.LanternExplorerTabs;
+      const current = tabs?.activeTab?.();
+      const existing = current?.panes.find(p => p.paneInstanceId === current.activePaneId);
+      const path = isMarkdownDocument(existing?.path) ? existing.path :
+        current?.panes.find(p => isMarkdownDocument(p.path))?.path;
+      if (!path || !current) return;
+      const same = current.panes.filter(p => p.path === path);
+      const editor = same.find(p => p.mode !== 'preview');
+      const preview = same.find(p => p.mode === 'preview');
+      if (editor && preview) { tabs.setActivePane(preview.paneInstanceId); return; }
+      if (!editor && preview) tabs.setPaneState(preview.paneInstanceId, {mode:'visual'});
+      const created = tabs.openPane({path});
+      if (created) {
+        tabs.setPaneState(created.paneInstanceId, {mode:'preview'});
+        window.requestAnimationFrame(() => {
+          markdownFrames.get(current.id + ':' + created.paneInstanceId)?.section?.scrollIntoView?.({
+            block:'nearest', inline:'start', behavior:'auto',
+          });
+        });
+      }
+    });
+    const close = document.createElement('button');
+    close.id = 'mdWorkspaceClose'; close.type = 'button';
+    close.className = 'btn small'; close.textContent = 'Close workspace';
+    close.addEventListener('click', hideMarkdownWorkspace);
+    const targetSelect = document.createElement('select');
+    targetSelect.id = 'mdWorkspaceTarget';
+    targetSelect.className = 'select compact md-workspace-target';
+    targetSelect.setAttribute('aria-label', 'Open Markdown in pane');
+    targetSelect.innerHTML = '<option value="active">Active pane</option><option value="new">New pane</option>';
+    toolbar.append(title, targetSelect, prevPane, nextPane, add, close);
+    markdownPaneContainer = document.createElement('div');
+    markdownPaneContainer.className = 'md-workspace-columns';
+    const swipeStrip = document.createElement('div');
+    swipeStrip.id = 'mdWorkspaceSwipe';
+    swipeStrip.className = 'md-workspace-swipe';
+    swipeStrip.textContent = 'Swipe left or right to move between panes';
+    swipeStrip.tabIndex = 0;
+    swipeStrip.setAttribute('role','group');
+    swipeStrip.setAttribute('aria-label','Swipe or use arrow keys to navigate Markdown panes');
+    let touchOrigin = null;
+    swipeStrip.addEventListener('touchstart', event => {
+      if (event.touches.length !== 1) return;
+      const current = window.LanternExplorerTabs?.activeTab?.();
+      touchOrigin = {
+        x:event.touches[0].clientX, y:event.touches[0].clientY,
+        left:markdownPaneContainer.scrollLeft,
+        index:Math.max(0, (() => {
+          const width = markdownPaneContainer.querySelector('.md-workspace-pane:not([hidden])')?.offsetWidth;
+          return width ? Math.round(markdownPaneContainer.scrollLeft / (width + 5))
+            : (current?.panes.findIndex(pane => pane.paneInstanceId === current.activePaneId) ?? 0);
+        })()),
+      };
+      // Mandatory scroll snap must not quantize every intermediate touchmove.
+      markdownPaneContainer.style.scrollSnapType = 'none';
+    }, {passive:true});
+    swipeStrip.addEventListener('touchmove', event => {
+      if (!touchOrigin || event.touches.length !== 1) return;
+      const dx = touchOrigin.x - event.touches[0].clientX;
+      const dy = touchOrigin.y - event.touches[0].clientY;
+      if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return;
+      markdownPaneContainer.scrollLeft = touchOrigin.left + dx;
+      event.preventDefault();
+    }, {passive:false});
+    swipeStrip.addEventListener('touchend', event => {
+      const start = touchOrigin;
+      touchOrigin = null;
+      markdownPaneContainer.style.scrollSnapType = '';
+      const tabs = window.LanternExplorerTabs;
+      const state = tabs?.activeTab?.();
+      const paneWidth = markdownPaneContainer.querySelector('.md-workspace-pane:not([hidden])')?.offsetWidth;
+      if (!state || !paneWidth) return;
+      const dx = start ? start.x - (event.changedTouches[0]?.clientX ?? start.x) : 0;
+      const dy = start ? start.y - (event.changedTouches[0]?.clientY ?? start.y) : 0;
+      const deliberateSwipe = Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy);
+      const index = Math.max(0, Math.min(state.panes.length - 1,
+        deliberateSwipe ? start.index + (dx > 0 ? 1 : -1)
+          : Math.round(markdownPaneContainer.scrollLeft / (paneWidth + 5)),
+      ));
+      tabs.setActivePane(state.panes[index].paneInstanceId);
+      markdownPaneContainer.scrollLeft = index * (paneWidth + 5);
+    }, {passive:true});
+    swipeStrip.addEventListener('touchcancel', () => {
+      touchOrigin = null;
+      markdownPaneContainer.style.scrollSnapType = '';
+    }, {passive:true});
+    swipeStrip.addEventListener('keydown', event => {
+      if (event.key === 'ArrowRight') { event.preventDefault(); scrollToPane(1); }
+      if (event.key === 'ArrowLeft') { event.preventDefault(); scrollToPane(-1); }
+    });
+    markdownWorkspace.append(toolbar, swipeStrip, markdownPaneContainer);
+    document.body.appendChild(markdownWorkspace);
+    window.addEventListener('lantern:explorer-tabs-updated', scheduleMarkdownWorkspaceRender);
+    window.addEventListener('pagehide', () => {
+      for (const record of markdownFrames.values()) rememberMarkdownFrame(record);
+    });
+    try {
+      if (window.sessionStorage?.getItem(MARKDOWN_WORKSPACE_KEY) === '1') {
+        showMarkdownWorkspace();
+      }
+    } catch (_) {}
+  }
+
   window.LanternSplitPanes = {
     STORAGE_VERSION,
     storageKey: STORAGE_KEY,
@@ -969,7 +1467,9 @@
     swap,
     setActivePane,
     openInOtherPane,
-    refreshSecondary: () => fetchList(true),
+    openMarkdownWorkspace: showMarkdownWorkspace,
+    closeMarkdownWorkspace: hideMarkdownWorkspace,
+    refreshSecondary: () => fetchList(true, { fresh: true }),
     copyToOther: () => transferToOther('copy'),
     moveToOther: () => transferToOther('move'),
   };

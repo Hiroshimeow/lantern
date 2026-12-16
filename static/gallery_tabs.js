@@ -83,6 +83,61 @@
     return output;
   }
 
+  const PANE_MODES = new Set(['preview', 'visual', 'source']);
+  const PANE_LIMIT = 3;
+
+  const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  function makePaneId() {
+    const native = window.crypto?.randomUUID?.();
+    if (UUID_V4.test(native)) return native.toLowerCase();
+    if (!window.crypto?.getRandomValues) {
+      throw new Error('Markdown panes require secure UUID generation');
+    }
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  }
+
+  function normalizePane(raw = {}, fallback = {}) {
+    const path = normalizePath(raw.path, fallback.path || '');
+    const history = normalizeHistory(raw.history, path);
+    const index = Number.isInteger(raw.historyIndex)
+      ? Math.max(0, Math.min(history.length - 1, raw.historyIndex))
+      : history.length - 1;
+    const locations = raw.locations && typeof raw.locations === 'object' ? clone(raw.locations) : {};
+    return {
+      paneInstanceId: UUID_V4.test(raw.paneInstanceId)
+        ? raw.paneInstanceId.toLowerCase() : makePaneId(),
+      path, documentId: path, history, historyIndex: index,
+      mode: PANE_MODES.has(raw.mode) ? raw.mode : 'preview',
+      sourceRevision: boundedText(raw.sourceRevision, '', 256),
+      draft: raw.draft && typeof raw.draft === 'object' ? clone(raw.draft) : null,
+      selection: raw.selection && typeof raw.selection === 'object' ? clone(raw.selection) : null,
+      caret: raw.caret && typeof raw.caret === 'object' ? clone(raw.caret) : null,
+      focus: boundedText(raw.focus, '', 128),
+      scroll: raw.scroll && typeof raw.scroll === 'object' ? clone(raw.scroll) : {},
+      sort: SORTS.has(raw.sort) ? raw.sort : 'name-asc',
+      generation: Number.isSafeInteger(raw.generation) && raw.generation >= 0 ? raw.generation : 0,
+      locations,
+    };
+  }
+
+  function normalizePanes(raw, fallbackPath) {
+    const result = [];
+    const ids = new Set();
+    const supplied = Array.isArray(raw) && raw.length ? raw.slice(0, PANE_LIMIT) : [{path:fallbackPath}];
+    for (const value of supplied) {
+      const pane = normalizePane(value);
+      if (ids.has(pane.paneInstanceId)) pane.paneInstanceId = makePaneId();
+      ids.add(pane.paneInstanceId);
+      result.push(pane);
+    }
+    return result;
+  }
+
   function normalizeTab(raw, fallback = {}) {
     const safeFallback = fallback && typeof fallback === 'object' ? fallback : {};
     const path = normalizePath(raw?.path, normalizePath(safeFallback.path, ''));
@@ -112,8 +167,13 @@
     const appMode = APP_MODES.has(raw?.appMode)
       ? raw.appMode
       : (APP_MODES.has(safeFallback.appMode) ? safeFallback.appMode : 'explorer');
+    const panes = normalizePanes(raw?.panes ?? safeFallback.panes, path);
+    const activePaneId = panes.some(pane => pane.paneInstanceId === raw?.activePaneId)
+      ? raw.activePaneId : (panes.some(pane => pane.paneInstanceId === safeFallback.activePaneId)
+        ? safeFallback.activePaneId : panes[0].paneInstanceId);
     return {
-      id,
+      id, tabId: id, panes, activePaneId,
+      closedPanes: Array.isArray(raw?.closedPanes) ? clone(raw.closedPanes).slice(-8) : [],
       path,
       title: requestedTitle || titleForPath(path),
       navHistory,
@@ -165,6 +225,9 @@
     try {
       window.sessionStorage?.setItem(STORAGE_KEY, JSON.stringify(model));
     } catch (_) {}
+    if (typeof window.CustomEvent === 'function' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new window.CustomEvent('lantern:explorer-tabs-updated'));
+    }
   }
 
   function activeIndex() {
@@ -229,7 +292,12 @@
           + `</div>`;
       }).join('');
       const activeButton = list.querySelector?.('[role="tab"][aria-selected="true"]');
-      activeButton?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      if (activeButton) {
+        const listRect = list.getBoundingClientRect();
+        const activeRect = activeButton.getBoundingClientRect();
+        if (activeRect.left < listRect.left) list.scrollLeft -= listRect.left - activeRect.left;
+        else if (activeRect.right > listRect.right) list.scrollLeft += activeRect.right - listRect.right;
+      }
     }
     if (select) {
       select.innerHTML = model.tabs.map(tab => {
@@ -390,6 +458,13 @@
       const tab = normalizeTab({
         ...current,
         id: createId(),
+        panes: duplicate ? current.panes.map(pane => ({
+          ...clone(pane), paneInstanceId: makePaneId(), generation: 0,
+          draft: null, sourceRevision: '', selection: null, caret: null,
+          focus: '', locations: {},
+        })) : [{path:cleanPath}],
+        activePaneId: '',
+        closedPanes: [],
         path: cleanPath,
         title: titleForPath(cleanPath),
         navHistory: duplicate ? current.navHistory : [cleanPath],
@@ -468,6 +543,129 @@
     });
   }
 
+  function findTab(tabId = null) {
+    if (!model) return null;
+    return tabId ? model.tabs.find(tab => tab.id === tabId) || null : activeTabInternal();
+  }
+
+  function findPane(paneId, tabId = null) {
+    const tab = findTab(tabId);
+    return tab?.panes.find(pane => pane.paneInstanceId === paneId) || null;
+  }
+
+  function openPane(options = {}) {
+    const tab = activeTabInternal();
+    if (!tab || tab.panes.length >= PANE_LIMIT) return null;
+    const pane = normalizePane({path: options.path ?? tab.path});
+    tab.panes.push(pane);
+    tab.activePaneId = pane.paneInstanceId;
+    persist();
+    return clone(pane);
+  }
+
+  function setActivePane(paneId) {
+    const tab = activeTabInternal();
+    if (!findPane(paneId) || !tab) return false;
+    tab.activePaneId = paneId;
+    persist();
+    return true;
+  }
+
+  function setPaneState(paneId, changes = {}, tabId = null) {
+    const pane = findPane(paneId, tabId);
+    if (!pane || typeof changes !== 'object' || changes === null) return null;
+    const {paneInstanceId, documentId, path, history, historyIndex, generation, ...local} = changes;
+    const changesRender = (local.mode && local.mode !== pane.mode)
+      || (local.sourceRevision !== undefined && local.sourceRevision !== pane.sourceRevision)
+      || (local.draft !== undefined && JSON.stringify(local.draft) !== JSON.stringify(pane.draft))
+      || (local.sort && local.sort !== pane.sort);
+    const scroll = local.scroll && typeof local.scroll === 'object'
+      ? { ...pane.scroll, ...local.scroll } : pane.scroll;
+    Object.assign(pane, normalizePane({
+      ...pane, ...local, scroll, paneInstanceId: pane.paneInstanceId,
+      path: pane.path, history: pane.history, historyIndex: pane.historyIndex,
+      generation: pane.generation + (changesRender ? 1 : 0),
+    }));
+    persist();
+    return clone(pane);
+  }
+
+  function navigatePane(paneId, path, options = {}) {
+    const pane = findPane(paneId);
+    if (!pane) return null;
+    pane.locations[pane.path] = clone({
+      mode: pane.mode, sourceRevision: pane.sourceRevision, draft: pane.draft,
+      selection: pane.selection, caret: pane.caret, focus: pane.focus,
+      scroll: pane.scroll, sort: pane.sort,
+    });
+    let next;
+    if (Number.isInteger(options.historyIndex)) {
+      pane.historyIndex = Math.max(0, Math.min(pane.history.length - 1, options.historyIndex));
+      next = pane.history[pane.historyIndex];
+    } else {
+      next = normalizePath(path);
+      if (pane.path !== next) {
+        pane.history = pane.history.slice(0, pane.historyIndex + 1);
+        pane.history.push(next);
+        pane.historyIndex = pane.history.length - 1;
+      }
+    }
+    if (next !== pane.path) {
+      pane.path = next;
+      pane.documentId = next;
+      Object.assign(pane, {
+        mode:'preview', sourceRevision:'', draft:null, selection:null,
+        caret:null, focus:'', scroll:{},
+      }, clone(pane.locations[next] || {}));
+      pane.generation++;
+    }
+    persist();
+    return clone(pane);
+  }
+
+  function closePane(paneId) {
+    const tab = activeTabInternal();
+    if (!tab || tab.panes.length <= 1) return false;
+    const index = tab.panes.findIndex(pane => pane.paneInstanceId === paneId);
+    if (index < 0) return false;
+    const [pane] = tab.panes.splice(index, 1);
+    tab.closedPanes.push(clone(pane));
+    tab.closedPanes = tab.closedPanes.slice(-8);
+    if (tab.activePaneId === paneId) tab.activePaneId = tab.panes[0].paneInstanceId;
+    persist();
+    return true;
+  }
+
+  function reopenPane(paneId) {
+    const tab = activeTabInternal();
+    if (!tab || tab.panes.length >= PANE_LIMIT) return null;
+    const index = tab.closedPanes.findIndex(pane => pane.paneInstanceId === paneId);
+    if (index < 0) return null;
+    const [raw] = tab.closedPanes.splice(index, 1);
+    const pane = normalizePane(raw);
+    pane.generation++;
+    tab.panes.push(pane);
+    tab.activePaneId = pane.paneInstanceId;
+    persist();
+    return clone(pane);
+  }
+
+  function paneRequestIdentity(paneId, tabId = null) {
+    const tab = findTab(tabId);
+    const pane = findPane(paneId, tab?.id);
+    return tab && pane ? {
+      tabId:tab.id, paneInstanceId:pane.paneInstanceId,
+      documentId:pane.documentId, generation:pane.generation,
+      sourceRevision:pane.sourceRevision,
+    } : null;
+  }
+
+  function paneResponseMatches(identity) {
+    if (!identity || !findTab(identity.tabId)) return false;
+    const current = paneRequestIdentity(identity.paneInstanceId, identity.tabId);
+    return Boolean(current && Object.keys(current).every(key => current[key] === identity[key]));
+  }
+
   window.LanternExplorerTabs = {
     STORAGE_VERSION,
     storageKey: STORAGE_KEY,
@@ -480,5 +678,13 @@
     newTab,
     duplicateActive,
     closeTab,
+    openPane,
+    setActivePane,
+    setPaneState,
+    navigatePane,
+    closePane,
+    reopenPane,
+    paneRequestIdentity,
+    paneResponseMatches,
   };
 })();
