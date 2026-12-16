@@ -1162,4 +1162,10 @@ article.md-preview.md-docx-surface .md-docx-active-block {
   color: #fcd34d;
 }
 
+.md-drop-target{outline:2px dashed var(--accent,#4da3ff);outline-offset:-4px}
+.md-image-lightbox{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px}
+.md-image-lightbox img{max-width:100%;max-height:calc(100% - 44px);object-fit:contain}
+.md-image-lightbox img.zoomed{max-width:none;max-height:none;overflow:auto}
+.md-image-lightbox-bar{display:flex;gap:6px}
+.md-image-lightbox-bar button{min-height:36px;padding:4px 14px;border-radius:8px;cursor:pointer}
 .md-selection-focus{outline:2px solid #65d79d!important;outline-offset:-2px;background:rgba(101,215,157,.08)!important}

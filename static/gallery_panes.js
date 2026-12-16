@@ -437,6 +437,21 @@
     document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) setDropHighlight(null); });
     document.addEventListener('drop', ev => {
       setDropHighlight(null);
+      const paneFileRaw = ev.dataTransfer?.getData?.('application/x-lantern-pane-file');
+      if (paneFileRaw) {
+        const paneEl = ev.target.closest?.('.lantern-pane');
+        if (paneEl) {
+          ev.preventDefault(); ev.stopPropagation();
+          try {
+            const data = JSON.parse(paneFileRaw);
+            const target = paneEl.dataset.pane === 'B' ? 'B' : 'A';
+            if (target === 'B' && !isSplitOpen()) void split()?.open?.(panePath('A'));
+            openInPanel(target, data.path, { kind: data.kind, mode: data.mode });
+            activatePane(target); syncSharedToolbar();
+          } catch (_) {}
+          return;
+        }
+      }
       const dest = dropDestinationFor(ev.target);
       if (dest === null) return;
       const entries = window.LanternDragDrop?.readInternalEntries?.(ev.dataTransfer) || [];
@@ -469,6 +484,12 @@
       touchDrag.ghost.style.left = ev.clientX + 'px';
       touchDrag.ghost.style.top = ev.clientY + 'px';
     }, { passive: true });
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && touchDrag) {
+        touchDrag.ghost.remove(); touchDrag = null; setDropHighlight(null);
+        ev.preventDefault();
+      }
+    });
     document.addEventListener('pointerup', ev => {
       if (!touchDrag) return;
       const { entries, ghost } = touchDrag; touchDrag = null; ghost.remove();
@@ -494,6 +515,12 @@
     document.addEventListener('click', ev => {
       if (!overflow.hidden && !overflow.contains(ev.target) && ev.target !== btn) overflow.hidden = true;
     });
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && !overflow.hidden) {
+        ev.preventDefault(); ev.stopPropagation();
+        overflow.hidden = true; btn.focus?.();
+      }
+    }, true);
     let moved = 0;
     for (const el of [...header.querySelectorAll('button, a.btn')]) {
       if (el.closest('#explorerTabsBar')) continue;
@@ -563,6 +590,15 @@
       chip.className = 'pane-tab panel-file-tab';
       chip.hidden = true;
       chip.addEventListener('click', () => showPanelContent(panel, true));
+      chip.draggable = true;
+      chip.title = 'Drag to other panel to open there';
+      chip.addEventListener('dragstart', ev => {
+        const cur = panelContent[panel];
+        if (!cur) return;
+        ev.dataTransfer?.setData('application/x-lantern-pane-file',
+          JSON.stringify({ path: cur.path, kind: cur.kind, mode: cur.mode, from: panel }));
+        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copyMove';
+      });
       head?.appendChild(chip);
       panelHosts[panel] = {
         host, chip,
@@ -790,6 +826,17 @@
       proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
       [['up','↑'],['down','↓'],['dup','⧉'],['del','🗑']].map(([cmd, text]) =>
         mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only md-edit-only');
+    const diffOps = group('Diff (focused panel)', [
+      mk('🔀 Diff', 'Toggle diff visual/raw in focused panel', proxy('#mdGlobalDiffViewModeBtn')),
+      mk('↑ Change', 'Previous diff change', () => {
+        try { panelHosts[focusedPanelContent()?.panel]?.frame?.contentDocument
+          ?.querySelectorAll('.md-sticky-diff-actions button')[0]?.click(); } catch (_) {}
+      }),
+      mk('↓ Change', 'Next diff change', () => {
+        try { const btns = panelHosts[focusedPanelContent()?.panel]?.frame?.contentDocument
+          ?.querySelectorAll('.md-diff-nav-group button'); btns?.[btns.length - 1]?.click(); } catch (_) {}
+      }),
+    ], 'md-only');
     const panelOps = group('Panel', [
       mk('⇄ Other panel', 'Open this file in the other panel', () => {
         const f = focusedPanelContent(); if (!f) return;
@@ -813,7 +860,7 @@
         const f = focusedPanelContent(); if (f) closePanelContent(f.panel);
       }),
     ]);
-    sharedToolbar.append(back, label, modes, doc, format, panelOps);
+    sharedToolbar.append(back, label, modes, diffOps, doc, format, panelOps);
     bar.appendChild(sharedToolbar);
   }
   function syncSharedToolbar() {
@@ -824,8 +871,9 @@
     if (!f) return;
     const label = sharedToolbar.querySelector('#panelSharedLabel');
     if (label) {
-      label.textContent = 'Panel ' + f.panel + ' · ' + f.cur.path;
-      label.title = f.cur.path;
+      const fileName = String(f.cur.path).split('/').pop() || f.cur.path;
+      label.textContent = f.panel + ' · ' + fileName + (f.cur.kind === 'markdown' ? ' · ' + (f.cur.mode || 'preview') : '');
+      label.title = f.cur.path + ' (Esc: back to folder)';
     }
     const isMd = f.cur.kind === 'markdown';
     sharedToolbar.querySelectorAll('.md-only').forEach(el => { el.hidden = !isMd; });
@@ -935,6 +983,26 @@
     // No ⋯ overflow row: top bar stays one compact row (labels hide
     // on small screens via CSS); nothing is moved into a second row.
     bindMarkdownSelector();
+    // Panel-file exit: Esc returns focused panel to its folder (clear exit,
+    // never a trap). Typing targets and open menus keep their own Esc.
+    document.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      const t = ev.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+      const menuOpen = [...document.querySelectorAll('.options-menu, .ctx-menu, .modal')]
+        .some(e => e.getClientRects().length && getComputedStyle(e).display !== 'none');
+      if (menuOpen) return;
+      const f = focusedPanelContent();
+      if (!f) return;
+      ev.preventDefault();
+      showPanelContent(f.panel, false);
+    });
+    window.addEventListener('message', ev => {
+      if (ev.origin !== window.location.origin) return;
+      if (!ev.data || ev.data.type !== 'lantern-md-esc-exit') return;
+      const f = focusedPanelContent();
+      if (f) showPanelContent(f.panel, false);
+    });
     document.body.dataset.activePane = activePaneId();
     lastActivePane = activePaneId();
     window.addEventListener('lantern:operation-submitted', ev => {

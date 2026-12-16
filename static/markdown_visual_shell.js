@@ -2374,10 +2374,13 @@
   let refreshingReal = false;
   const refreshDiskBaseline = async ({quiet = false} = {}) => {
     if (refreshingReal || view.loading || view.saving || document.hidden) return false;
+    // REG-MD-409: stale/missing working copy must not retry-storm /api/work.
+    if (view.workRetryAfter && Date.now() < view.workRetryAfter) return false;
     if (activeLiveEditorCleanup || preview.querySelector('[contenteditable="true"]')) return false;
     refreshingReal = true;
     try {
       const state = await fetchWorkState();
+      view.workRetryStreak = 0; view.workRetryAfter = 0;
       if (!state?.saved) return false;
       const currentVersion = state.currentVersion;
       const realVersion = state.realVersion || state.work?.realHash || state.currentVersion;
@@ -2456,6 +2459,10 @@
         status('Project .md changed externally. Diff reflects the live file.', 'info');
       return true;
     } catch (error) {
+      if (error.status === 409 || error.status === 404) {
+        view.workRetryStreak = Math.min(6, (view.workRetryStreak || 0) + 1);
+        view.workRetryAfter = Date.now() + Math.min(60000, 2500 * (2 ** view.workRetryStreak));
+      }
       if (error.status === 404) {
         const firstMissing = view.workState !== 'missing';
         view.conflict = true;
@@ -6573,16 +6580,17 @@
   function selectionFocusTarget() {
     const sel = window.getSelection?.();
     if (!sel || sel.isCollapsed || !String(sel.toString() || '').trim()) return null;
-    const node = sel.anchorNode;
-    const el = node instanceof Element ? node : node?.parentElement;
-    const preview = el?.closest?.('article.md-preview');
-    if (!preview) return null;
-    const cell = el.closest('td, th');
-    const block = el.closest('[data-l]');
-    const endNode = sel.focusNode;
+    // REG-MD-SELECTION-ENDPOINT-FOCUS: the selection ENDPOINT (focusNode,
+    // where the mouse was released) owns focus, not the anchor/start.
+    const endNode = sel.focusNode || sel.anchorNode;
     const endEl = endNode instanceof Element ? endNode : endNode?.parentElement;
-    const endBlock = endEl?.closest?.('[data-l]') || block;
-    return { sel, preview, cell, block, endBlock, text: String(sel.toString()) };
+    const anchorEl = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+    const preview = endEl?.closest?.('article.md-preview') || anchorEl?.closest?.('article.md-preview');
+    if (!preview) return null;
+    const cell = endEl?.closest?.('td, th') || anchorEl?.closest?.('td, th');
+    const block = endEl?.closest?.('[data-l]') || anchorEl?.closest?.('[data-l]');
+    const startBlock = anchorEl?.closest?.('[data-l]') || block;
+    return { sel, preview, cell, block, endBlock: block, startBlock, text: String(sel.toString()) };
   }
   document.addEventListener('selectionchange', () => {
     const found = selectionFocusTarget();
@@ -6591,16 +6599,58 @@
     if (!found) return;
     const target = found.cell || found.block;
     if (target) target.classList.add('md-selection-focus');
-    const line = Number(found.block?.getAttribute('data-l') || 0);
+    const line = Number(found.endBlock?.getAttribute('data-l') || found.block?.getAttribute('data-l') || 0);
     if (line > 0) {
       view.lastActiveLine = line;
       document.documentElement.dataset.mdSelectionLine = String(line);
     }
   });
   document.addEventListener('keydown', ev => {
-    if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
+    // Esc with focus inside the embedded MD frame exits the panel file
+    // (parent owns the panel). Editors/menus/lightbox keep their own Esc:
+    // they run earlier / mark defaultPrevented, and typing targets skip.
+    if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+    if (window.parent === window) return;
+    const t = ev.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+    if (document.querySelector('.md-image-lightbox, dialog[open], .md-hunk-picker:not([hidden])')) return;
+    ev.preventDefault();
+    window.parent.postMessage({ type: 'lantern-md-esc-exit' }, window.location.origin);
+  });
+  document.addEventListener('mouseup', () => {
+    const found = selectionFocusTarget();
+    if (!found) return;
+    const range = found.sel.getRangeAt(0).cloneRange();
+    const target = found.cell || found.endBlock;
+    document.querySelectorAll('.md-selection-focus').forEach(el => el.classList.remove('md-selection-focus'));
+    target?.classList?.add('md-selection-focus');
+    const line = Number(found.endBlock?.getAttribute('data-l') || 0);
+    if (line > 0) { view.lastActiveLine = line; document.documentElement.dataset.mdSelectionLine = String(line); }
+    // If another cell/block editor holds focus, move focus to the endpoint
+    // cell editor and restore the exact selection there.
     const activeEl = document.activeElement;
-    if (activeEl?.closest?.('input, textarea, .cm-editor, [contenteditable="true"]')) return;
+    const activeEditor = activeEl?.closest?.('[contenteditable="true"]');
+    if (activeEditor && target && !activeEditor.contains(found.sel.focusNode)
+        && target.closest?.('.md-docx-surface')) {
+      target.click();
+      const restored = window.getSelection();
+      restored.removeAllRanges(); restored.addRange(range);
+    }
+  }, true);
+  document.addEventListener('keydown', ev => {
+    const isDelete = ev.key === 'Delete' || ev.key === 'Backspace';
+    const isTyping = ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+    if (!isDelete && !isTyping) return;
+    const activeEl = document.activeElement;
+    const activeEditor = activeEl?.closest?.('input, textarea, .cm-editor, [contenteditable="true"]');
+    if (activeEditor) {
+      const selNow = window.getSelection?.();
+      // Selection inside the focused editor: native behaviour. Selection
+      // OUTSIDE it (e.g. row1 editor focused, row2 text selected): fall
+      // through so Delete/typing acts at the selection endpoint.
+      if (!selNow || selNow.isCollapsed || activeEditor.contains(selNow.focusNode)) return;
+    }
+    if (isTyping && !selectionFocusTarget()) return;
     const found = selectionFocusTarget();
     if (!found) return;
     ev.preventDefault(); ev.stopPropagation();
@@ -6608,26 +6658,50 @@
     // Visual surface: activate the block/cell editor, restore the exact
     // selection, delete natively (its blur/commit path persists it).
     if (block?.closest('.md-docx-surface')) {
-      const range = sel.getRangeAt(0).cloneRange();
+      const typed = ev.key.length === 1 ? ev.key : '';
+      const needleText = text;
+      // Preview click-to-edit ignores clicks while a selection exists:
+      // clear it first, activate the endpoint editor, then re-select.
+      sel.removeAllRanges();
       (cell || block).click();
-      const restored = window.getSelection();
-      restored.removeAllRanges(); restored.addRange(range);
-      document.execCommand('delete');
-      const editing = document.querySelector('[contenteditable="true"]');
-      editing?.blur?.();
+      // Clicking may rebuild the cell editor; re-locate the selected text
+      // inside the now-editable endpoint cell, then delete/replace there.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const editing = document.querySelector('[contenteditable="true"]')
+          || document.querySelector('.md-docx-inline-editing') || cell || block;
+        const walker = document.createTreeWalker(editing, NodeFilter.SHOW_TEXT);
+        let node = null;
+        while (walker.nextNode()) {
+          if (walker.currentNode.nodeValue?.includes(needleText.trim())) { node = walker.currentNode; break; }
+        }
+        if (!node) { status('Could not locate selected text in cell editor.', 'warn'); return; }
+        const at = node.nodeValue.indexOf(needleText.trim());
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + needleText.trim().length);
+        const restored = window.getSelection();
+        restored.removeAllRanges(); restored.addRange(range);
+        if (typed) document.execCommand('insertText', false, typed);
+        else document.execCommand('delete');
+        const ed = document.querySelector('[contenteditable="true"]');
+        ed?.blur?.();
+      }));
       return;
     }
     // Preview: remove the selected text from the source lines it spans.
     const currentMd = getWorkingPreviewMarkdown();
     const lines = String(currentMd || '').replace(/\r\n?/g, '\n').split('\n');
-    const startLine = Math.max(1, Number(block?.getAttribute('data-l') || 1));
-    const endLine = Math.max(startLine, Number(endBlock?.getAttribute('data-l') || startLine));
+    const lineA = Math.max(1, Number(found.startBlock?.getAttribute('data-l') || block?.getAttribute('data-l') || 1));
+    const lineB = Math.max(1, Number(endBlock?.getAttribute('data-l') || lineA));
+    const startLine = Math.min(lineA, lineB);
+    const endLine = Math.max(lineA, lineB);
     const segment = lines.slice(startLine - 1, endLine).join('\n');
     const needle = text.replace(/\r\n?/g, '\n');
     let nextMd = null;
+    const replacement = ev.key.length === 1 ? ev.key : '';
     if (segment.includes(needle)) {
       lines.splice(startLine - 1, endLine - startLine + 1,
-        ...segment.replace(needle, '').split('\n'));
+        ...segment.replace(needle, replacement).split('\n'));
       nextMd = lines.join('\n');
     } else {
       // Rendered text may differ in whitespace/markdown syntax: remove the
@@ -6635,14 +6709,90 @@
       const flat = lines.join('\n');
       const approx = lines.slice(0, startLine - 1).join('\n').length;
       const at = flat.indexOf(needle.trim(), Math.max(0, approx - 200));
-      if (at >= 0) nextMd = flat.slice(0, at) + flat.slice(at + needle.trim().length);
+      if (at >= 0) nextMd = flat.slice(0, at) + replacement + flat.slice(at + needle.trim().length);
     }
     if (nextMd === null || nextMd === currentMd) {
       status('Could not locate selected text in Markdown source.', 'warn');
       return;
     }
     sel.removeAllRanges();
-    void commitPreviewLiveMarkdown(nextMd, 'Deleted selection (Ctrl+S to save).');
+    void commitPreviewLiveMarkdown(nextMd,
+      ev.key.length === 1 ? 'Replaced selection (Ctrl+S to save).' : 'Deleted selection (Ctrl+S to save).');
+  }, true);
+
+  /* REG-MD-IMAGE-DROP-VIEW: drop image files (or a Lantern image path)
+   * into the document at the drop line; double-click an image for an
+   * in-pane lightbox (zoom/fit/Esc), never leaving the panel. */
+  document.addEventListener('dragover', ev => {
+    const types = [...(ev.dataTransfer?.types || [])];
+    if (types.includes('Files') || types.includes('application/x-lantern-paths')) {
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      document.querySelector('article.md-preview')?.classList.add('md-drop-target');
+    }
+  }, true);
+  document.addEventListener('dragleave', ev => {
+    if (!ev.relatedTarget) document.querySelector('article.md-preview')?.classList.remove('md-drop-target');
+  }, true);
+  document.addEventListener('drop', async ev => {
+    document.querySelector('article.md-preview')?.classList.remove('md-drop-target');
+    const files = [...(ev.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'));
+    let tokens = [];
+    if (files.length) {
+      ev.preventDefault(); ev.stopPropagation();
+      status(`Uploading ${files.length} dropped image(s) to assets/…`, 'info');
+      for (const file of files) tokens.push(await uploadImageBlobToAssets(file, file.name));
+    } else {
+      const raw = ev.dataTransfer?.getData?.('application/x-lantern-paths') || '';
+      let entries = [];
+      try { entries = JSON.parse(raw || '[]'); } catch (_) {}
+      const imgs = (Array.isArray(entries) ? entries : [])
+        .map(e => String(e.path || e || ''))
+        .filter(p => /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(p));
+      if (!imgs.length) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const docDir = path.includes('/') ? path.split('/').slice(0, -1).join('/') + '/' : '';
+      tokens = imgs.map(p => {
+        const rel = docDir && p.startsWith(docDir) ? p.slice(docDir.length) : p;
+        const alt = rel.split('/').pop().replace(/\.[^.]+$/, '');
+        return `![${alt}](${rel})`;
+      });
+    }
+    if (!tokens.length) return;
+    const block = ev.target?.closest?.('[data-l]');
+    const line = Math.max(1, Number(block?.getAttribute('data-l') || view.lastActiveLine || 1));
+    const currentMd = getWorkingPreviewMarkdown();
+    const lines = String(currentMd || '').replace(/\r\n?/g, '\n').split('\n');
+    lines.splice(Math.min(line, lines.length), 0, '', ...tokens, '');
+    void commitPreviewLiveMarkdown(lines.join('\n'), 'Inserted dropped image (Ctrl+S to save).');
+  }, true);
+  document.addEventListener('dblclick', ev => {
+    const img = ev.target?.closest?.('article.md-preview img');
+    if (!img) return;
+    ev.preventDefault();
+    document.querySelector('.md-image-lightbox')?.remove();
+    const box = document.createElement('div');
+    box.className = 'md-image-lightbox';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Image preview');
+    box.innerHTML = '<div class="md-image-lightbox-bar">'
+      + '<button type="button" data-lb="fit">Fit</button>'
+      + '<button type="button" data-lb="zoom">100%</button>'
+      + '<button type="button" data-lb="close" aria-label="Close image preview">✕</button></div>';
+    const big = document.createElement('img');
+    big.src = img.currentSrc || img.src;
+    big.alt = img.alt || '';
+    box.appendChild(big);
+    document.body.appendChild(box);
+    const close = () => { box.remove(); document.removeEventListener('keydown', onKey, true); };
+    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    box.addEventListener('click', e => {
+      const act = e.target?.dataset?.lb;
+      if (act === 'close' || e.target === box) close();
+      if (act === 'zoom') big.classList.add('zoomed');
+      if (act === 'fit') big.classList.remove('zoomed');
+    });
   }, true);
 
   async function commitPreviewLiveMarkdown(rawNextMd, statusMsg = 'Updated draft in Preview (Ctrl+S to save).', _unusedPreScroll = null, skipDomRebuild = false) {
