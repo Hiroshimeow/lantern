@@ -56,37 +56,129 @@ class FilesRoutes:
     def api_list(self, query: str) -> None:
         qs = urllib.parse.parse_qs(query)
         rel = qs.get("path", [""])[0]
-        offset = int(qs.get("offset", ["0"])[0] or 0)
-        limit = int(qs.get("limit", [str(self.app.config.page_limit)])[0] or self.app.config.page_limit)
-        sort_mode = normalize_sort(qs.get("sort", [self.app.config.default_sort])[0])
+        try:
+            offset = int(qs.get("offset", ["0"])[0] or 0)
+            limit = int(
+                qs.get("limit", [str(self.app.config.page_limit)])[0]
+                or self.app.config.page_limit
+            )
+        except (TypeError, ValueError) as exc:
+            raise BadRequest("invalid listing pagination") from exc
+        if offset < 0:
+            raise BadRequest("listing offset must be non-negative")
+        if limit <= 0 or limit > 1000:
+            raise BadRequest("listing limit must be between 1 and 1000")
+
+        sort_mode = normalize_sort(
+            qs.get("sort", [self.app.config.default_sort])[0]
+        )
         q = qs.get("q", [""])[0]
         recursive_depth_raw = qs.get("recursive_depth", ["0"])[0]
         recursive_depth = normalize_recursive_depth(recursive_depth_raw)
-        folders_first_raw = qs.get("folders_first", ["true" if self.app.config.folders_first else "false"])[0]
-        folders_first = str(folders_first_raw).lower() not in {"0", "false", "no", "off"}
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(rel))
+        folders_first_raw = qs.get(
+            "folders_first",
+            ["true" if self.app.config.folders_first else "false"],
+        )[0]
+        folders_first = str(folders_first_raw).lower() not in {
+            "0", "false", "no", "off"
+        }
+        target = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(rel)
+        )
         if not target.is_dir():
-            self.send_json(404, {"error": "not a folder"}); return
+            self.send_json(404, {"error": "not a folder"})
+            return
+
         sh_raw = qs.get("show_hidden", [None])[0]
         ss_raw = qs.get("show_system", [None])[0]
-        show_hidden = None if sh_raw is None else (str(sh_raw).lower() in {"1", "true", "yes", "on"})
-        show_system = show_hidden if ss_raw is None else (str(ss_raw).lower() in {"1", "true", "yes", "on"})
-        media_filter = str(qs.get("media_filter", [""])[0] or "").strip().lower()
+        show_hidden = (
+            None
+            if sh_raw is None
+            else str(sh_raw).lower() in {"1", "true", "yes", "on"}
+        )
+        show_system = (
+            show_hidden
+            if ss_raw is None
+            else str(ss_raw).lower() in {"1", "true", "yes", "on"}
+        )
+        media_filter = str(
+            qs.get("media_filter", [""])[0] or ""
+        ).strip().lower()
         if media_filter not in {"", "all", "media", "image", "video"}:
             media_filter = ""
-        items, next_offset, has_more, errors, total = self.app.files.list_entries_page(
-            target, offset, limit, sort_mode, q, folders_first, recursive_depth,
-            show_hidden=show_hidden, show_system=show_system, media_filter=media_filter,
-        )
+        fresh = str(qs.get("fresh", ["0"])[0]).lower() in {
+            "1", "true", "yes", "on"
+        }
+        include_listing_meta = str(
+            qs.get("listing_meta", ["0"])[0]
+        ).lower() in {"1", "true", "yes", "on"}
+        recursive_enabled = bool(str(q or "").strip()) and recursive_depth != 0
+
+        listing_page = None
+        if recursive_enabled:
+            items, next_offset, has_more, errors, total = (
+                self.app.files.list_entries_page(
+                    target,
+                    offset,
+                    limit,
+                    sort_mode,
+                    q,
+                    folders_first,
+                    recursive_depth,
+                    show_hidden=show_hidden,
+                    show_system=show_system,
+                    media_filter=media_filter,
+                    fresh=fresh and offset == 0,
+                )
+            )
+        else:
+            listing_page = self.app.files.list_directory_page(
+                target,
+                offset,
+                limit,
+                sort_mode,
+                q,
+                folders_first,
+                show_hidden=show_hidden,
+                show_system=show_system,
+                media_filter=media_filter,
+                fresh=fresh and offset == 0,
+            )
+            items, next_offset, has_more, errors, total = (
+                listing_page.as_legacy_tuple()
+            )
+
         if offset == 0 and not media_filter:
-            rel_norm = target.resolve().relative_to(self.app.config.root.resolve()).as_posix()
+            rel_norm = target.resolve().relative_to(
+                self.app.config.root.resolve()
+            ).as_posix()
             if rel_norm != ".":
                 parent = Path(rel_norm).parent.as_posix()
-                href = "/" if parent == "." else "/" + self.app.files.quote_path(parent) + "/"
+                href = (
+                    "/"
+                    if parent == "."
+                    else "/" + self.app.files.quote_path(parent) + "/"
+                )
                 items.insert(0, {"special": "back", "href": href})
-        payload = {"items": items, "nextOffset": next_offset, "hasMore": has_more, "errors": errors, "total": total, "sort": sort_mode, "folders_first": folders_first, "recursive_depth": recursive_depth_raw if q.strip() else "0"}
+
+        payload = {
+            "items": items,
+            "nextOffset": next_offset,
+            "hasMore": has_more,
+            "errors": errors,
+            "total": total,
+            "sort": sort_mode,
+            "folders_first": folders_first,
+            "recursive_depth": recursive_depth_raw if q.strip() else "0",
+        }
         if media_filter:
             payload["media_filter"] = media_filter
+        if include_listing_meta and listing_page is not None:
+            payload["listing"] = {
+                "generation": listing_page.generation,
+                "freshness": listing_page.freshness,
+                "cacheHit": listing_page.cache_hit,
+            }
         self.send_json(200, payload)
 
 
@@ -1187,8 +1279,9 @@ class FilesRoutes:
       <div class="actions">
         <button id="mobileSearchBtn" class="btn icon-only mobile-only" onclick="toggleMobileSearch()" title="Search files" aria-label="Search" aria-expanded="false" aria-controls="mobileSearchBar">🔍</button>
         <button class="btn primary" onclick="openUploadDialog()" title="Upload files or folders" aria-label="Upload">⬆️ <span class="label" data-i18n="upload">Upload</span></button>
-        <button id="operationsBtn" class="btn operations-center-btn" type="button" title="File operations" aria-label="Operations" aria-haspopup="dialog" aria-expanded="false" aria-controls="operationsPanel"><span aria-hidden="true">&#8644;</span><span class="label">Operations</span><span id="operationsBadge" class="operations-badge hidden" aria-hidden="true">0</span></button>
-        <button class="btn desktop-only" onclick="mkdir()" title="Create new folder" aria-label="New folder">➕ <span class="label" data-i18n="newFolder">New</span></button>
+        <button id="favoritesBtn" class="btn" type="button" title="Favorites" aria-label="Favorites" aria-expanded="false" aria-controls="favoritesPanel">Favorites <span id="favoritesBadge" hidden>0</span></button>
+        <button id="operationsBtn" class="btn operations-center-btn topbar-overflow" type="button" title="File operations" aria-label="Operations" aria-haspopup="dialog" aria-expanded="false" aria-controls="operationsPanel"><span aria-hidden="true">&#8644;</span><span class="label">Operations</span><span id="operationsBadge" class="operations-badge hidden" aria-hidden="true">0</span></button>
+        <button id="newFolderTopBtn" class="btn desktop-only topbar-overflow" onclick="mkdir()" title="Create new folder" aria-label="New folder">➕ <span class="label" data-i18n="newFolder">New</span></button>
         <button id="optionsBtn" class="btn" onclick="toggleOptionsMenu(event)" title="View, sort &amp; settings" aria-label="Options" aria-haspopup="dialog" aria-expanded="false" aria-controls="optionsMenu">⚙ <span class="label" data-i18n="options">Options</span></button>
         <button class="btn terminal-btn desktop-only" onclick="toggleTerminal()" title="Open Terminal &amp; Git" aria-label="Terminal">⌨️ <span class="label">Terminal</span></button>
       </div>
@@ -1295,11 +1388,13 @@ class FilesRoutes:
     <label class="opt-row"><span data-i18n="optPreviewAnim">Mosaic animation</span><select id="previewAnim" class="select compact" onchange="changePreviewAnimation(this)"><option value="none">None</option><option value="fade">Fade</option><option value="flip">Flip</option><option value="slide">Slide</option></select></label>
     <label class="opt-row"><span data-i18n="optPageLimit">Items per page</span><select id="limitSelect" class="select compact" onchange="changeLimit(this)"><option value="100">100</option><option value="220">220</option><option value="500">500</option><option value="1000">1000</option></select></label>
     <label class="opt-row"><span data-i18n="optLanguage">Language</span><select id="langSelect" class="select compact" onchange="setLanguage(this.value)"><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>
+    <div id="settingsStatus" class="sub" role="status" aria-live="polite">Browser preferences are device-local; server configuration is separate.</div>
     <div class="opt-actions">
       <button class="btn small" onclick="mkdir(); closeOptionsMenu()">➕ <span data-i18n="newFolder">New Folder</span></button>
       <button class="btn small" onclick="newFile(); closeOptionsMenu()">📝 <span data-i18n="newFile">New File</span></button>
       <button class="btn small" onclick="togglePreviewPane(); closeOptionsMenu()">👁 <span data-i18n="preview">Preview</span></button>
       <button class="btn small" onclick="toggleTerminal(); closeOptionsMenu()">⌨️ Terminal</button>
+      <button id="optionsOperationsBtn" class="btn small" onclick="closeOptionsMenu(); document.getElementById('operationsBtn')?.click()">&#8644; Operations</button>
       <button class="btn small" onclick="addPreviewExtension(); closeOptionsMenu()">＋ Ext</button>
     </div>
   </div>
@@ -1376,6 +1471,12 @@ class FilesRoutes:
   </footer>
   <div id="a11yLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </div>
+<div id="favoritesBackdrop" class="favorites-backdrop" aria-hidden="true"></div>
+<aside id="favoritesPanel" class="favorites-panel" role="dialog" aria-modal="false" aria-labelledby="favoritesTitle">
+  <div class="favorites-head"><strong id="favoritesTitle">Favorites</strong><button id="favoritesCloseBtn" type="button" class="btn small" aria-label="Close Favorites">Close</button></div>
+  <div id="favoritesStatus" role="status" aria-live="polite"></div>
+  <div id="favoritesList" aria-label="Saved favorites"></div>
+</aside>
 <div id="operationsBackdrop" class="operations-backdrop hidden" aria-hidden="true"></div>
 <aside id="operationsPanel" class="operations-panel hidden" role="dialog" aria-modal="false" aria-labelledby="operationsTitle" aria-describedby="operationsStatus">
   <div class="operations-head">
@@ -1493,6 +1594,7 @@ class FilesRoutes:
   <button role="menuitem" tabindex="-1" data-act="archive" onclick="contextAction('archive')">🗜 Archive (Zip/Tar)</button>
   <button role="menuitem" tabindex="-1" data-act="extract" onclick="contextAction('extract')">📦 <span data-i18n="extract">Extract</span></button>
   <button role="menuitem" tabindex="-1" data-act="share" onclick="contextAction('share')">🔗 Copy Link</button>
+  <button role="menuitem" tabindex="-1" data-act="favorite" onclick="contextAction('favorite')">Favorite / Unfavorite</button>
   <button role="menuitem" tabindex="-1" data-act="properties" onclick="contextAction('properties')">ℹ️ Properties</button>
   <button role="menuitem" tabindex="-1" data-act="delete" class="danger" onclick="contextAction('delete')">🗑 <span data-i18n="delete">Delete</span> (Del)</button>
 </div>

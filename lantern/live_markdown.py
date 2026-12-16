@@ -25,7 +25,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .text_file import (
     MAX_TEXT_FILE_BYTES, TextFileError, read_text_snapshot,
@@ -176,6 +176,265 @@ class LiveMarkdownStore:
 
     def _user_base_real_path(self, identifier: str) -> Path:
         return self.temp_dir / identifier / ".user_base_real.md"
+
+    @staticmethod
+    def _pane_id(value: str) -> str:
+        try:
+            if not isinstance(value, str):
+                raise ValueError("invalid type")
+            parsed = UUID(value)
+            if parsed.version != 4 or str(parsed) != value.lower():
+                raise ValueError("not a canonical UUID v4")
+            return str(parsed)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise WorkingCopyError(400, "paneInstanceId must be a UUID v4") from exc
+
+    def _pane_paths(self, identifier: str, pane_instance_id: str) -> tuple[Path, Path, str]:
+        pane_id = self._pane_id(pane_instance_id)
+        directory = self.temp_dir / identifier / "panes" / pane_id
+        return directory / ".user_draft.md", directory / "draft.json", pane_id
+
+    def _pane_meta(self, draft_path: Path, meta_path: Path, pane_id: str) -> dict[str, Any] | None:
+        if not draft_path.exists() and not meta_path.exists():
+            return None
+        if not draft_path.is_file() or not meta_path.is_file():
+            raise WorkingCopyError(409, "Pane draft is incomplete; recovery required",
+                                   reason="pane_draft_incomplete", paneInstanceId=pane_id)
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            expected = meta["baseVersion"]
+            if (meta.get("paneInstanceId") != pane_id
+                    or not isinstance(expected, str) or len(expected) != 64
+                    or any(char not in "0123456789abcdef" for char in expected)):
+                raise ValueError("invalid pane draft metadata")
+            return meta
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            raise WorkingCopyError(409, "Pane draft metadata cannot be trusted",
+                                   reason="pane_draft_incomplete", paneInstanceId=pane_id) from exc
+
+    def _save_pane_meta(self, path: Path, meta: dict[str, Any]) -> None:
+        self._atomic_copy_bytes(path, json.dumps(meta, sort_keys=True).encode("utf-8"))
+
+    def _pane_get(self, logical: str, real: Path, identifier: str, temp: Path,
+                  pane_instance_id: str) -> dict[str, Any]:
+        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+        baseline = self._baseline(real, identifier, temp, logical=logical)
+        current = self._read_real(real)
+        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        draft = self._read_real(draft_path) if meta is not None else None
+        stale = bool(draft and meta["baseVersion"] != current["version"]
+                     and draft["version"] != current["version"])
+        work = None
+        if draft and (draft["version"] != baseline["version"] or stale):
+            work = {
+                "content": draft["content"], "hash": draft["version"],
+                "baseVersion": meta["baseVersion"], "realContent": current["content"],
+                "realHash": current["version"], "userContent": draft["content"],
+                "userHash": draft["version"], "hasConflict": stale,
+                "updatedAt": meta["updatedAt"],
+            }
+        elif current["version"] != baseline["version"]:
+            work = {
+                "content": current["content"], "hash": current["version"],
+                "baseVersion": baseline["version"], "realContent": current["content"],
+                "realHash": current["version"], "userContent": None,
+                "userHash": None, "hasConflict": False,
+                "updatedAt": real.stat().st_mtime,
+            }
+        return {
+            "path": logical, "live": True, "paneInstanceId": pane_id,
+            "realPath": str(real), "tempPath": str(temp),
+            "currentVersion": draft["version"] if draft else current["version"],
+            "realVersion": current["version"], "realContent": current["content"],
+            "saved": baseline, "work": work,
+            "userDraft": ({
+                "content": draft["content"], "version": draft["version"],
+                "hash": draft["version"], "baseVersion": meta["baseVersion"],
+                "updatedAt": meta["updatedAt"],
+            } if draft else None),
+            "turnActive": identifier in self.turns,
+            "state": "pending" if work else "clean",
+        }
+
+    def _pane_stage(self, logical: str, real: Path, identifier: str, temp: Path,
+                    pane_instance_id: str, *, content: str | None = None,
+                    patches: list[dict[str, Any]] | None = None,
+                    expect_hash: str | None, base_version: str,
+                    user_draft: bool) -> dict[str, Any]:
+        if not user_draft:
+            raise WorkingCopyError(400, "Pane writes must stage a userDraft",
+                                   reason="pane_requires_draft")
+        if patches is None and not isinstance(content, str):
+            raise WorkingCopyError(400, "Pane draft content must be a string")
+        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+        self._baseline(real, identifier, temp, logical=logical)
+        current = self._read_real(real)
+        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        new_draft = meta is None
+        if new_draft:
+            if base_version != current["version"]:
+                raise WorkingCopyError(409, "Project file changed before pane draft",
+                                       reason="stale", currentVersion=current["version"])
+            if expect_hash not in (None, "", current["version"]):
+                raise WorkingCopyError(409, "Unexpected first pane draft hash",
+                                       reason="stale", currentVersion=current["version"])
+            draft_path.parent.mkdir(parents=True, exist_ok=True)
+            self._atomic_copy_bytes(draft_path, real.read_bytes())
+            meta = {"paneInstanceId": pane_id, "baseVersion": current["version"],
+                    "updatedAt": time.time()}
+        elif base_version != meta["baseVersion"]:
+            raise WorkingCopyError(409, "Pane source revision changed",
+                                   reason="stale", currentVersion=meta["baseVersion"])
+        before = self._read_real(draft_path)
+        if not new_draft and expect_hash != before["version"]:
+            raise WorkingCopyError(409, "Pane draft changed in another editor",
+                                   reason="stale", currentVersion=before["version"])
+        try:
+            if patches is not None:
+                result = patch_text_cas(draft_path, patches, before["version"], self.max_bytes)
+            else:
+                result = save_text_cas(draft_path, content, before["version"], self.max_bytes)
+        except TextFileError as exc:
+            if new_draft:
+                draft_path.unlink(missing_ok=True)
+            raise WorkingCopyError(exc.status, str(exc),
+                                   reason="stale" if exc.status == 409 else "invalid_draft",
+                                   **exc.details) from exc
+        meta["updatedAt"] = time.time()
+        self._save_pane_meta(meta_path, meta)
+        draft = self._read_real(draft_path)
+        return {
+            "path": logical, "paneInstanceId": pane_id, "state": "pending",
+            "hash": result["version"], "currentVersion": result["version"],
+            "realVersion": current["version"], "baseVersion": meta["baseVersion"],
+            "userDraft": True, "hasConflict": current["version"] != meta["baseVersion"],
+            "updatedAt": meta["updatedAt"], "mergedContent": draft["content"],
+        }
+
+    def _pane_save(self, logical: str, real: Path, identifier: str, temp: Path,
+                   pane_instance_id: str, *, expect_hash: str | None,
+                   expect_saved_version: str, now_ts: float | None) -> dict[str, Any]:
+        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+        baseline = self._baseline(real, identifier, temp, logical=logical)
+        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        if meta is None:
+            raise WorkingCopyError(409, "Pane has no staged draft", reason="pane_draft_missing")
+        draft = self._read_real(draft_path)
+        current = self._read_real(real)
+        if expect_hash != draft["version"]:
+            raise WorkingCopyError(409, "Pane draft changed before save",
+                                   reason="stale", currentVersion=draft["version"])
+        if current["version"] != meta["baseVersion"]:
+            raise WorkingCopyError(409, "Source changed after pane draft was based",
+                                   reason="stale", currentVersion=current["version"])
+        if expect_saved_version and expect_saved_version != baseline["version"]:
+            raise WorkingCopyError(409, "Accepted baseline changed",
+                                   reason="baseline_changed", currentVersion=baseline["version"])
+        try:
+            result = save_text_cas(real, draft["content"], current["version"], self.max_bytes)
+        except TextFileError as exc:
+            raise WorkingCopyError(exc.status, str(exc), reason="stale",
+                                   **exc.details) from exc
+        raw = real.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != result["version"]:
+            raise WorkingCopyError(409, "Source changed during pane acceptance",
+                                   reason="stale", currentVersion=hashlib.sha256(raw).hexdigest())
+        self._atomic_copy_bytes(temp, raw)
+        self._record_version_snapshot(identifier, raw, ts=now_ts, is_initial=False)
+        self._update_meta(identifier, logical, real, temp,
+                          real_sha=result["version"], temp_sha=result["version"])
+        # The saved pane's draft is retained for recovery, and its source
+        # revision advances. Another pane's old baseVersion is never advanced.
+        meta.update(baseVersion=result["version"], savedVersion=result["version"],
+                    updatedAt=time.time())
+        self._save_pane_meta(meta_path, meta)
+        return {"state": "clean", "paneInstanceId": pane_id, "version": result["version"],
+                "bytes": len(raw), "tempPath": str(temp)}
+
+    def _pane_accept_partial(
+        self, logical: str, real: Path, identifier: str, temp: Path,
+        pane_instance_id: str, *, content: str, expect_hash: str | None,
+        expect_saved_version: str, expect_current_version: str,
+        next_real_content: str | None, next_user_content: str | None,
+    ) -> dict[str, Any]:
+        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        if meta is None:
+            raise WorkingCopyError(409, "Pane has no draft to accept",
+                                   reason="pane_draft_missing")
+        baseline = self._baseline(real, identifier, temp, logical=logical)
+        original = self._read_real(real)
+        draft = self._read_real(draft_path)
+        if expect_hash != draft["version"]:
+            raise WorkingCopyError(409, "Pane draft changed before hunk acceptance",
+                                   reason="stale", currentVersion=draft["version"])
+        if (original["version"] != expect_current_version
+                or original["version"] != meta["baseVersion"]):
+            raise WorkingCopyError(409, "Source changed before pane hunk acceptance",
+                                   reason="stale", currentVersion=original["version"])
+        if baseline["version"] != expect_saved_version:
+            raise WorkingCopyError(409, "Accepted baseline changed before hunk",
+                                   reason="baseline_changed", currentVersion=baseline["version"])
+        for value in (content, next_real_content, next_user_content):
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise WorkingCopyError(400, "Pane hunk content must be text")
+            try:
+                byte_count = len(value.encode("utf-8"))
+            except UnicodeError as exc:
+                raise WorkingCopyError(400, "Invalid Unicode in pane hunk") from exc
+            if byte_count > self.max_bytes:
+                raise WorkingCopyError(413, "Pane hunk exceeds Markdown size limit")
+        if content is None:
+            raise WorkingCopyError(400, "Accepted baseline content is required")
+        # Validate all identities *before* mutating the shared disk or baseline.
+        # Every original-file write uses exact source CAS; no three-way merge.
+        try:
+            if next_real_content is not None:
+                save_text_cas(real, next_real_content, original["version"], self.max_bytes)
+            current = self._read_real(real)
+            baseline_result = save_text_cas(
+                temp, content, baseline["version"], self.max_bytes
+            )
+            remaining = next_user_content if next_user_content is not None else current["content"]
+            save_text_cas(draft_path, remaining, draft["version"], self.max_bytes)
+        except TextFileError as exc:
+            raise WorkingCopyError(exc.status, str(exc),
+                                   reason="stale" if exc.status == 409 else "invalid_hunk",
+                                   **exc.details) from exc
+        if baseline_result["version"] != baseline["version"]:
+            self._record_version_snapshot(identifier, temp.read_bytes(), is_initial=False)
+        meta.update(baseVersion=current["version"], updatedAt=time.time())
+        self._save_pane_meta(meta_path, meta)
+        self._update_meta(identifier, logical, real, temp,
+                          real_sha=current["version"], temp_sha=baseline_result["version"])
+        return {
+            **self._pane_get(logical, real, identifier, temp, pane_instance_id),
+            "version": baseline_result["version"],
+            "realVersion": current["version"],
+        }
+
+    def _pane_discard(self, logical: str, real: Path, identifier: str, temp: Path,
+                      pane_instance_id: str, *, expect_hash: str | None) -> dict[str, Any]:
+        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        if meta is not None:
+            draft = self._read_real(draft_path)
+            if expect_hash != draft["version"]:
+                raise WorkingCopyError(409, "Pane draft changed before discard",
+                                       reason="stale", currentVersion=draft["version"])
+            draft_path.unlink()
+            meta_path.unlink()
+            try:
+                draft_path.parent.rmdir()
+            except OSError:
+                pass
+        current = self._read_real(real)
+        return {"ok": True, "paneInstanceId": pane_id, "path": logical,
+                "state": "pending" if current["version"] != self._baseline(
+                    real, identifier, temp, logical=logical)["version"] else "clean",
+                "version": current["version"]}
 
     def _check_not_in_bot_turn(self, identifier: str) -> None:
         if identifier in self.turns:
@@ -694,9 +953,11 @@ class LiveMarkdownStore:
             self._update_meta(identifier, logical, real, temp)
         return self._read_real(temp)
 
-    def get(self, rel: str) -> dict[str, Any]:
+    def get(self, rel: str, *, pane_instance_id: str | None = None) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
+            if pane_instance_id is not None:
+                return self._pane_get(logical, real, identifier, temp, pane_instance_id)
             real_snap = self._read_real(real)
             baseline = self._baseline(real, identifier, temp, logical=logical)
             user_temp = self._user_draft_path(identifier)
@@ -791,9 +1052,15 @@ class LiveMarkdownStore:
 
     def write(self, rel: str, content: str, *, expect_hash: str | None,
               base_version: str, allow_concurrent: bool = False,
-              user_draft: bool = False) -> dict[str, Any]:
+              user_draft: bool = False, pane_instance_id: str | None = None) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
+            if pane_instance_id is not None:
+                return self._pane_stage(
+                    logical, real, identifier, temp, pane_instance_id,
+                    content=content, expect_hash=expect_hash, base_version=base_version,
+                    user_draft=user_draft,
+                )
             if user_draft:
                 baseline = self._baseline(real, identifier, temp, logical=logical)
                 real_snap = self._read_real(real)
@@ -890,9 +1157,15 @@ class LiveMarkdownStore:
     def patch(self, rel: str, patches: list[dict[str, Any]], *,
               expect_hash: str | None, base_version: str,
               allow_concurrent: bool = False,
-              user_draft: bool = False) -> dict[str, Any]:
+              user_draft: bool = False, pane_instance_id: str | None = None) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
+            if pane_instance_id is not None:
+                return self._pane_stage(
+                    logical, real, identifier, temp, pane_instance_id,
+                    patches=patches, expect_hash=expect_hash, base_version=base_version,
+                    user_draft=user_draft,
+                )
             if user_draft:
                 baseline = self._baseline(real, identifier, temp, logical=logical)
                 real_snap = self._read_real(real)
@@ -985,9 +1258,15 @@ class LiveMarkdownStore:
             }
 
     def save(self, rel: str, *, expect_hash: str | None,
-             expect_saved_version: str, now_ts: float | None = None) -> dict[str, Any]:
+             expect_saved_version: str, now_ts: float | None = None,
+             pane_instance_id: str | None = None) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
+            if pane_instance_id is not None:
+                return self._pane_save(
+                    logical, real, identifier, temp, pane_instance_id,
+                    expect_hash=expect_hash, expect_saved_version=expect_saved_version, now_ts=now_ts,
+                )
             # Allow Save (Ctrl+S) even while Lanbot is running so the user is never blocked!
             baseline = self._baseline(real, identifier, temp, logical=logical)
             if expect_saved_version and baseline["version"] != expect_saved_version:
@@ -1147,9 +1426,19 @@ class LiveMarkdownStore:
                        expect_saved_version: str,
                        expect_current_version: str,
                        next_real_content: str | None = None,
-                       next_user_content: str | None = None) -> dict[str, Any]:
+                       next_user_content: str | None = None,
+                       pane_instance_id: str | None = None,
+                       expect_hash: str | None = None) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
+            if pane_instance_id is not None:
+                return self._pane_accept_partial(
+                    logical, real, identifier, temp, pane_instance_id,
+                    content=content, expect_hash=expect_hash,
+                    expect_saved_version=expect_saved_version,
+                    expect_current_version=expect_current_version,
+                    next_real_content=next_real_content, next_user_content=next_user_content,
+                )
             baseline = self._baseline(real, identifier, temp, logical=logical)
             current = self._read_real(real)
             user_temp = self._user_draft_path(identifier)
@@ -1207,11 +1496,15 @@ class LiveMarkdownStore:
                     else "pending", "version": result["version"],
                     "currentVersion": current["version"]}
 
-    def discard(self, rel: str, *, expect_hash: str | None) -> dict[str, Any]:
-        """Explicit Restore All: revert real .md and user_temp to the accepted snapshot via CAS.
-        Allowed even during a bot turn so the user is never stuck unable to Undo."""
+    def discard(self, rel: str, *, expect_hash: str | None,
+                pane_instance_id: str | None = None) -> dict[str, Any]:
+        """Legacy Restore All resets disk; pane-aware discard deletes only its own draft."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
+            if pane_instance_id is not None:
+                return self._pane_discard(
+                    logical, real, identifier, temp, pane_instance_id, expect_hash=expect_hash,
+                )
             baseline = self._baseline(real, identifier, temp, logical=logical)
             user_temp = self._user_draft_path(identifier)
             had_user_temp = user_temp.is_file()

@@ -324,6 +324,31 @@ class FileServiceSearchIntegrationTests(unittest.TestCase):
         self.assertEqual(self.files.search_index.search("concurrent-copy").total, 0)
         self.assertEqual(self.files.search_index.search("moved-concurrent").total, 1)
 
+    def test_search_hint_invalidates_directory_listing_snapshot(self) -> None:
+        initial = self.root / "initial.txt"
+        initial.write_text("initial", encoding="utf-8")
+        first = self.files.list_directory_page(
+            self.root, 0, 100, "name-asc", ""
+        )
+        cached = self.files.list_directory_page(
+            self.root, 0, 100, "name-asc", ""
+        )
+        self.assertTrue(cached.cache_hit)
+        self.assertEqual(first.generation, cached.generation)
+
+        added = self.root / "watcher-\u65e5\u672c.txt"
+        added.write_text("added", encoding="utf-8")
+        self.files._search_service.notify_upsert(added)
+        refreshed = self.files.list_directory_page(
+            self.root, 0, 100, "name-asc", ""
+        )
+        self.assertFalse(refreshed.cache_hit)
+        self.assertGreater(refreshed.generation, first.generation)
+        self.assertIn(
+            "watcher-\u65e5\u672c.txt",
+            [item["name"] for item in refreshed.entries],
+        )
+
     def test_minimal_legacy_config_constructs_without_cache_fields(self) -> None:
         files = FileService(
             SimpleNamespace(root=self.root, show_hidden=False, show_system=False),

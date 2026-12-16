@@ -713,7 +713,7 @@ def _legacy_snapshot_payload(terminal):
             "output": {k: s[-20000:] for k, s in output.items()}}, truncated
 
 
-def upgrade(handler, hub, terminal, scm, access=None, chat=None):
+def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None):
     if not same_origin(handler):
         handler.send_error(403, "WebSocket Origin must match Host")
         return
@@ -799,7 +799,7 @@ def upgrade(handler, hub, terminal, scm, access=None, chat=None):
             received = None
             try:
                 received = json.loads(raw)
-                dispatch(peer, received, terminal, scm, hub, chat=chat)
+                dispatch(peer, received, terminal, scm, hub, chat=chat, pi=pi)
             except Exception as exc:
                 try:
                     peer.send(_terminal_error_reply(received, exc))
@@ -1424,8 +1424,34 @@ def dispatch(peer, msg, terminal, scm, hub=None, chat=None, pi=None):
         peer.send({"type": "chat_extension_ui_ack", **res})
         return
 
-    if typ.startswith("pi_session_") and hub is None:
-        raise RuntimeError("Pi session hub is unavailable")
+    if typ.startswith("pi_session_") and (hub is None or pi is None):
+        raise RuntimeError("Native Pi session registry is unavailable")
+    # upgrade() always assigns client_ip to real socket peers. Synthetic
+    # dispatch-only test peers have no network source to authorize or reject.
+    if typ.startswith("pi_session_") and hasattr(peer, "client_ip") and peer.client_ip not in {"127.0.0.1", "::1"}:
+        raise PermissionError("Native Pi sessions are localhost-only pending DEC-001")
+
+    if typ == "pi_session_create":
+        context = msg.get("contextRef")
+        if not isinstance(context, dict):
+            raise ValueError("Explicit native Pi contextRef is required")
+        session = pi.create(
+            cwd=str(msg.get("cwd") or "."), context_ref=context,
+            cols=int(msg.get("cols") or 80), rows=int(msg.get("rows") or 24),
+            title=str(msg.get("title") or "Pi"),
+        )
+        peer.send({"type": "pi_session_created", "session": session})
+        return
+    if typ == "pi_session_list":
+        peer.send({"type": "pi_session_list", "sessions": pi.list()})
+        return
+    if typ == "pi_session_stop":
+        session_id = str(msg.get("sessionId") or "")
+        generation = str(msg.get("generation") or "")
+        _pi_session_view(pi, session_id, generation)
+        pi.stop(session_id)
+        peer.send({"type": "pi_session_stopped", "sessionId": session_id, "generation": generation})
+        return
 
     if typ == "pi_session_attach":
         session_id = str(msg.get("sessionId") or "")

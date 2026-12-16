@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .index import ReconcileResult, SQLiteMetadataIndex
 from .watcher import SearchIndexWatcher
@@ -27,6 +27,9 @@ class SearchIndexService:
         *,
         cache_dir: Optional[Path] = None,
         config_path: Optional[Path] = None,
+        on_upsert_hint: Optional[Callable[[Path], None]] = None,
+        on_remove_hint: Optional[Callable[[str], None]] = None,
+        on_move_hint: Optional[Callable[[str, Path], None]] = None,
     ) -> None:
         self.root = Path(root).resolve(strict=False)
         root_key = hashlib.sha256(
@@ -58,6 +61,9 @@ class SearchIndexService:
         self._last_result: Optional[ReconcileResult] = None
         self._scope_tokens: dict[str, tuple[int, int, int]] = {}
         self._refreshing_scopes: set[str] = set()
+        self._on_upsert_hint = on_upsert_hint
+        self._on_remove_hint = on_remove_hint
+        self._on_move_hint = on_move_hint
         self.index: Optional[SQLiteMetadataIndex] = None
 
     @property
@@ -291,20 +297,33 @@ class SearchIndexService:
             except Exception as exc:
                 self.record_error(exc)
 
+    def _call_hint(self, callback: Optional[Callable], *args: Any) -> None:
+        if callback is None:
+            return
+        try:
+            callback(*args)
+        except BaseException as exc:
+            self.record_error(exc)
+
     def notify_upsert(self, path: Path) -> None:
-        self._enqueue(("upsert", str(Path(path)), ""))
+        candidate = Path(path)
+        self._call_hint(self._on_upsert_hint, candidate)
+        self._enqueue(("upsert", str(candidate), ""))
 
     def notify_remove(self, logical_path: str) -> None:
         logical = str(logical_path or "").replace("\\", "/").strip("/")
         if logical:
+            self._call_hint(self._on_remove_hint, logical)
             self._enqueue(("remove", logical, ""))
 
     def notify_move(self, old_logical_path: str, new_path: Path) -> None:
         old_logical = str(old_logical_path or "").replace("\\", "/").strip("/")
+        candidate = Path(new_path)
         if old_logical:
-            self._enqueue(("move", old_logical, str(Path(new_path))))
+            self._call_hint(self._on_move_hint, old_logical, candidate)
+            self._enqueue(("move", old_logical, str(candidate)))
         else:
-            self.notify_upsert(new_path)
+            self.notify_upsert(candidate)
 
     def reconcile(
         self,

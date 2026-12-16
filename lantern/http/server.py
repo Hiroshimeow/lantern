@@ -117,7 +117,7 @@ class Handler(
         )
         use_gzip = compressible and self._accepts_gzip()
         if use_gzip:
-            compressed = gzip.compress(body, compresslevel=5)
+            compressed = gzip.compress(body, compresslevel=3)
             if len(compressed) < len(body):
                 payload = compressed
             else:
@@ -206,7 +206,7 @@ class Handler(
             if parsed.path == "/ws":
                 if self.app.terminal is None or self.app.scm is None or self.app.terminal_access is None:
                     self.send_error(503, "runtime not initialized"); return
-                return upgrade_websocket(self, self.app.ws, self.app.terminal, self.app.scm, self.app.terminal_access, self.app.bot)
+                return upgrade_websocket(self, self.app.ws, self.app.terminal, self.app.scm, self.app.terminal_access, self.app.bot, self.app.pi_native)
             if parsed.path.startswith("/static/"):
                 return self.serve_app_asset(parsed.path, parsed.query)
             if parsed.path == "/api/terminal/auth":

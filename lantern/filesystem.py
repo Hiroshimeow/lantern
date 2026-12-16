@@ -18,7 +18,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
 from .files import (
     CopyOperationExecutor,
+    DirectoryPage,
     FileMutationService,
+    ListingRequest,
+    ListingService,
     InvalidPath,
     MoveOperationExecutor,
     OperationCommand,
@@ -41,10 +44,19 @@ class FileService:
         moved_callback: Optional[Callable[[str, str], Any]] = None,
     ):
         self.cfg = config
+        self._root_resolved = Path(config.root).resolve(strict=False)
         self.plugin = plugin
         self._moved_callback = moved_callback
         self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
         self.mutations = FileMutationService()
+        self.listings = ListingService(
+            root=config.root,
+            should_hide=self.should_hide_entry,
+            classify=self.classify,
+            sort_key=self.sort_key_for,
+            render_entry=self.entry_to_json,
+            max_snapshots=64,
+        )
         configured_cache = getattr(config, "cache_dir", None)
         configured_path = getattr(config, "config_path", None)
         cache_dir = (
@@ -58,6 +70,9 @@ class FileService:
             config.root,
             cache_dir=cache_dir,
             config_path=Path(configured_path) if configured_path else None,
+            on_upsert_hint=self._invalidate_listing_path,
+            on_remove_hint=self._invalidate_listing_logical,
+            on_move_hint=self._invalidate_listing_move,
         )
         # Compatibility aliases for existing diagnostics/tests. Search lifecycle
         # ownership remains inside SearchIndexService.
@@ -97,6 +112,22 @@ class FileService:
         return self._search_service.start(
             reconcile_interval_sec=reconcile_interval_sec
         )
+
+    def _invalidate_listing_path(self, path: Path) -> None:
+        self.listings.invalidate_path(path)
+
+    def _invalidate_listing_logical(self, logical_path: str) -> None:
+        try:
+            removed_path = self.cfg.root.joinpath(
+                *self.path_policy.logical_parts(logical_path)
+            )
+            self.listings.invalidate_path(removed_path)
+        except (InvalidPath, PermissionError):
+            self.listings.invalidate_all()
+
+    def _invalidate_listing_move(self, old_logical_path: str, new_path: Path) -> None:
+        self._invalidate_listing_logical(old_logical_path)
+        self.listings.invalidate_path(new_path)
 
     def notify_search_upsert(self, path: Path) -> None:
         self._search_service.notify_upsert(path)
@@ -857,43 +888,39 @@ class FileService:
 
     def entry_to_json(self, path: Path, dirent_name: str, st: os.stat_result, is_dir: bool, base_path: Optional[Path] = None) -> Dict[str, Any]:
         kind = self.classify(path, is_dir)
-        rel_item = path.resolve().relative_to(self.cfg.root.resolve()).as_posix()
+        rel_item = os.path.relpath(path, self._root_resolved).replace(os.sep, "/")
         version = self.file_etag(path, st) if not is_dir and kind in ("image", "video") else ""
         thumb = f"/api/thumb?p={urllib.parse.quote(rel_item)}&v={version}" if version else ""
         raw_media_url = "/" + self.quote_path(rel_item) + "?v=" + version if kind == "image" else ""
         search_path_text = ""
         if base_path is not None:
             try:
-                parent_rel = path.resolve().parent.relative_to(base_path.resolve()).as_posix()
+                parent_rel = os.path.relpath(path.parent, base_path).replace(os.sep, "/")
                 if parent_rel != ".":
                     search_path_text = parent_rel
             except ValueError:
                 search_path_text = ""
+        can_preview = (not is_dir) and self.plugin_can_preview(path)
+        size_text = "Folder" if is_dir else self.size_fmt(st.st_size)
+        mtime_text = self.mtime_fmt(st.st_mtime)
         return {
             "name": dirent_name,
-            "nameEsc": self.html_escape(dirent_name),
-            "nameLowerEsc": self.html_escape(dirent_name.lower()),
             "rel": rel_item,
-            "relEsc": self.html_escape(rel_item),
-            "relJs": self.html_escape(rel_item).replace("'", "&#39;"),
             "is_dir": is_dir,
             "kind": kind,
             "icon": self.icon_for(kind),
             "size": 0 if is_dir else st.st_size,
-            "sizeText": "Folder" if is_dir else self.size_fmt(st.st_size),
-            "sizeTextEsc": self.html_escape("Folder" if is_dir else self.size_fmt(st.st_size)),
+            "sizeText": size_text,
             "mtime": st.st_mtime,
-            "mtimeText": self.mtime_fmt(st.st_mtime),
-            "mtimeTextEsc": self.html_escape(self.mtime_fmt(st.st_mtime)),
+            "mtimeText": mtime_text,
             "searchPathText": search_path_text,
-            "searchPathTextEsc": self.html_escape(search_path_text),
             "ext": "" if is_dir else path.suffix.lower(),
-            "size_text": "Folder" if is_dir else self.size_fmt(st.st_size),
-            "mtime_text": self.mtime_fmt(st.st_mtime),
+            "size_text": size_text,
+            "mtime_text": mtime_text,
             "thumb": thumb,
             "url": raw_media_url,
-            "preview": (not is_dir) and self.plugin_can_preview(path),
-            "can_preview": (not is_dir) and self.plugin_can_preview(path),
+            "preview": can_preview,
+            "can_preview": can_preview,
         }
 
     def sort_key_for(self, name: str, is_dir: bool, st: Optional[os.stat_result], sort_mode: str, path: Optional[Path] = None) -> Any:
@@ -931,6 +958,13 @@ class FileService:
         pagination never advances across rows removed during the same request.
         """
         index = self.search_index
+        if index is None:
+            # Persistent indexing is lazy: ordinary browsing should not hold an
+            # idle SQLite handle. The first recursive search starts the crawler
+            # and watcher, while this request safely falls back to the bounded
+            # filesystem path until the initial generation is ready.
+            self.start_search_index()
+            index = self.search_index
         if index is None or not index.ready:
             return None
         scope_path = self.rel_path_for_path(path)
@@ -999,7 +1033,42 @@ class FileService:
             self._search_service.record_error(exc)
             return None
 
-    def list_entries_page(self, path: Path, offset: int, limit: int, sort_mode: str, query: str, folders_first: Optional[bool] = None, recursive_depth: Optional[int] = 0, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None, media_filter: str = "") -> Tuple[List[Dict[str, Any]], int, bool, int, int]:
+    def list_directory_page(
+        self,
+        path: Path,
+        offset: int,
+        limit: int,
+        sort_mode: str,
+        query: str,
+        folders_first: Optional[bool] = None,
+        *,
+        show_hidden: Optional[bool] = None,
+        show_system: Optional[bool] = None,
+        media_filter: str = "",
+        fresh: bool = False,
+    ) -> DirectoryPage:
+        resolved = self.ensure_under_root(path)
+        if fresh:
+            self.listings.invalidate_path(resolved)
+        return self.listings.list_page(
+            ListingRequest(
+                path=resolved,
+                offset=max(0, int(offset or 0)),
+                limit=max(20, min(int(limit or 220), 1000)),
+                sort_mode=normalize_sort(sort_mode),
+                query=str(query or ""),
+                folders_first=(
+                    self.cfg.folders_first
+                    if folders_first is None
+                    else bool(folders_first)
+                ),
+                show_hidden=show_hidden,
+                show_system=show_system,
+                media_filter=media_filter,
+            )
+        )
+
+    def list_entries_page(self, path: Path, offset: int, limit: int, sort_mode: str, query: str, folders_first: Optional[bool] = None, recursive_depth: Optional[int] = 0, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None, media_filter: str = "", fresh: bool = False) -> Tuple[List[Dict[str, Any]], int, bool, int, int]:
         offset = max(0, int(offset or 0))
         limit = max(20, min(int(limit or 220), 1000))
         query_l = (query or "").strip().lower()
@@ -1009,6 +1078,19 @@ class FileService:
         # Recursive mode is only meaningful with a keyword. Without this guard, choosing
         # "all" at / would accidentally enumerate the whole root just to show a folder.
         recursive_enabled = bool(query_l) and recursive_depth != 0
+        if not recursive_enabled:
+            return self.list_directory_page(
+                path,
+                offset,
+                limit,
+                sort_mode,
+                query,
+                folders_first,
+                show_hidden=show_hidden,
+                show_system=show_system,
+                media_filter=media_filter,
+                fresh=fresh,
+            ).as_legacy_tuple()
         needs_stat = sort_mode.startswith("mtime") or sort_mode.startswith("size")
         rows: List[Any] = []
         errors = 0
@@ -1084,28 +1166,6 @@ class FileService:
                             stack.append((p, depth + 1))
                     except OSError:
                         errors += 1
-        else:
-            try:
-                with os.scandir(path) as it:
-                    for de in it:
-                        name = de.name
-                        if self.should_hide_entry(path, name, show_hidden=show_hidden, show_system=show_system):
-                            continue
-                        if query_l and query_l not in name.lower():
-                            continue
-                        try:
-                            is_dir = de.is_dir(follow_symlinks=False)
-                            item_p = path / name
-                            if not _matches_media_filter(item_p, is_dir):
-                                continue
-                            st = de.stat(follow_symlinks=False) if needs_stat else None
-                            key = self.sort_key_for(name, is_dir, st, sort_mode, item_p)
-                            rows.append((is_dir, key, name.lower(), name, st, item_p))
-                        except OSError:
-                            errors += 1
-            except OSError:
-                raise
-
         def row_sort(row: Any) -> Any:
             is_dir, key, lname, _name, _st, _path = row
             if folders_first:
@@ -1242,6 +1302,11 @@ class FileService:
         is_dir = resolved.is_dir()
         rel = self.rel_url_for_path(resolved)
         kind = self.classify(resolved, is_dir)
+        # POSIX ctime is metadata-change time; Windows ctime is legacy birth time.
+        birth_time = getattr(st, "st_birthtime", None)
+        if birth_time is None and os.name == "nt":
+            birth_time = st.st_ctime  # Legacy Windows Python fallback.
+        change_time = st.st_ctime if os.name != "nt" else None
         props: Dict[str, Any] = {
             "ok": True,
             "name": resolved.name or str(resolved),
@@ -1254,12 +1319,19 @@ class FileService:
             "mtimeText": self.mtime_fmt(st.st_mtime),
             "ctime": st.st_ctime,
             "ctimeText": self.mtime_fmt(st.st_ctime),
+            "birthTimeAvailable": birth_time is not None,
+            "changeTimeAvailable": change_time is not None,
+            "changeTime": change_time,
+            "changeTimeText": self.mtime_fmt(change_time) if change_time is not None else None,
+            **({"birthTime": birth_time, "birthTimeText": self.mtime_fmt(birth_time)} if birth_time is not None else {}),
         }
         if is_dir:
             file_count = 0
             dir_count = 0
             total_bytes = 0
             truncated = False
+            partial_error = False
+            max_scan = max(0, int(max_scan))
             stack = [resolved]
             scanned = 0
             while stack:
@@ -1281,8 +1353,10 @@ class FileService:
                                     file_count += 1
                                     total_bytes += de.stat(follow_symlinks=False).st_size
                             except OSError:
+                                partial_error = True
                                 continue
                 except OSError:
+                    partial_error = True
                     continue
                 if truncated:
                     break
@@ -1292,6 +1366,9 @@ class FileService:
                 "files": file_count,
                 "folders": dir_count,
                 "truncated": truncated,
+                "scanLimit": max_scan,
+                "countsExact": not truncated and not partial_error,
+                "partialReason": "scan_limit" if truncated else ("access_error" if partial_error else None),
             })
         else:
             import mimetypes as _mt

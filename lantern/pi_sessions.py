@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import os
+import shutil
 from pathlib import Path
 from string import ascii_letters, digits
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -23,8 +25,9 @@ class PiSessionRegistry:
         if not pi_argv or isinstance(pi_argv, (str, bytes)):
             raise ValueError("pi_argv must be a non-empty sequence")
         self.root = Path(root).resolve()
+        # Merely enabling the optional native backend must not write to the
+        # configured work directory; allocate on an actual approved create.
         self.state_dir = Path(state_dir).resolve()
-        self.state_dir.mkdir(parents=True, exist_ok=True)
         self.terminal = terminal
         self.pi_argv = tuple(pi_argv)
         self.env = dict(env or {})
@@ -73,6 +76,15 @@ class PiSessionRegistry:
         title: str = "Pi",
     ) -> dict[str, Any]:
         context_snapshot = deepcopy(context_ref)
+        # Resolve and validate the project directory before allocating any Pi
+        # state on disk. Native Pi must never start outside Lantern's root.
+        requested_cwd = Path(cwd)
+        resolved_cwd = (requested_cwd if requested_cwd.is_absolute()
+                        else self.root / requested_cwd).resolve()
+        if not resolved_cwd.is_relative_to(self.root):
+            raise ValueError("Native Pi cwd must be inside the configured root")
+        if not resolved_cwd.is_dir():
+            raise ValueError("Native Pi cwd must be an existing directory")
         session_id = self.id_factory()
         self._validate_session_id(session_id)
         terminal_id = f"pi:{session_id}"
@@ -83,6 +95,7 @@ class PiSessionRegistry:
         if any(item.get("id") == terminal_id for item in self.terminal.list()):
             raise ValueError(f"Pi terminal id collision: {terminal_id}")
 
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         session_dir.mkdir()
         argv = [
             *self.pi_argv,
@@ -96,7 +109,7 @@ class PiSessionRegistry:
         try:
             info = self.terminal.create_argv(
                 terminal_id,
-                cwd,
+                resolved_cwd,
                 argv,
                 cols,
                 rows,

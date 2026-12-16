@@ -191,11 +191,17 @@ class MediaService:
                 os.close(fd)
                 tmp_path = Path(tmp_name)
                 with Image.open(src) as im:
+                    # JPEG draft decode at reduced scale: full-res decode of
+                    # every gallery thumb was the multi-panel CPU sink.
+                    try:
+                        im.draft("RGB", (480, 480))
+                    except Exception:
+                        pass
                     im = ImageOps.exif_transpose(im)
                     im.thumbnail((480, 480))
                     if im.mode not in ("RGB", "L"):
                         im = im.convert("RGB")
-                    im.save(tmp_path, "JPEG", quality=84, optimize=True)
+                    im.save(tmp_path, "JPEG", quality=80, optimize=False)
                 if tmp_path.stat().st_size > 0:
                     os.replace(tmp_path, dst)
                     tmp_path = None
