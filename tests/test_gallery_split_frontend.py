@@ -25,9 +25,7 @@ class GallerySplitPaneContracts(unittest.TestCase):
         )
         for marker in (
             'id="splitPaneBtn"',
-            'id="splitPaneControls"',
-            'id="splitPaneAButton"',
-            'id="splitPaneBButton"',
+            'split-only hidden',
             'id="splitPaneCopyBtn"',
             'id="splitPaneMoveBtn"',
             'id="splitPaneSwapBtn"',
@@ -49,14 +47,11 @@ class GallerySplitPaneContracts(unittest.TestCase):
         self.assertIn("runtime.scrollTop = grid.scrollTop", split)
         self.assertIn("runtime?.scrollTop", split)
         self.assertIn("body.split-panes-open", css)
-        self.assertRegex(
-            css,
-            r"@media \(max-width: 900px\)[\s\S]*?\.split-pane-controls[\s\S]*?min-height:\s*44px",
-        )
-        self.assertRegex(
-            css,
-            r"body\[data-split-active=.?B.?\][\s\S]*?#paneAContainer[\s\S]*?display:\s*none",
-        )
+        # Pane A/B row removed (Duong 2026-12-16): split ops are compact
+        # toolbar icons; small screen keeps BOTH panels side by side.
+        self.assertNotIn('id="splitPaneControls"', routes)
+        self.assertNotIn('id="splitPaneAButton"', routes)
+        self.assertIn('body.split-panes-open #browserArea{flex-direction:row!important}', css)
 
     def test_split_pane_model_state_history_swap_and_reload_in_node(self) -> None:
         node = shutil.which("node")

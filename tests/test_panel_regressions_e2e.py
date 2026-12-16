@@ -1,0 +1,235 @@
+"""Real-browser regressions for every Duong panel bug (2026-12-16).
+
+Coordinated case list: add a case here for every new Duong bug; never
+delete/weaken a case to make the suite pass (no degrade). Run:
+  LANTERN_E2E=1 python -m unittest tests.test_panel_regressions_e2e -v
+"""
+from __future__ import annotations
+import os, socket, subprocess, sys, tempfile, time, unittest, urllib.request
+from pathlib import Path
+ROOT = Path(__file__).resolve().parent.parent
+
+CASES = [
+    {"id": "md-opens-full-page", "bug": "Markdown opens full page, not in focused panel"},
+    {"id": "duplicated-md-toolbar", "bug": "Each MD side duplicates Back/Terminal/Preview/Edit/Source/split/Wrap/Version toolbar"},
+    {"id": "centered-floating-card", "bug": "MD content floats centered with margins wasting space"},
+    {"id": "panel-ab-and-overflow-rows", "bug": "Panel A/B row and ... row waste vertical space"},
+    {"id": "small-screen-two-panels", "bug": "Small screen 2 panels must stay side by side edge-to-edge"},
+    {"id": "file-types-inside-panel", "bug": "Image/video/edit/file must display inside that panel"},
+    {"id": "pane-b-folder-becomes-tab", "bug": "Panel B opening a folder turns folder into tab"},
+    {"id": "shared-toolbar-focused-panel", "bug": "Shared toolbar must act on focused panel only"},
+    {"id": "per-panel-independence", "bug": "Per-panel content/state independent (path/sort/search/selection/scroll/md)"},
+    {"id": "no-markdown-panes-concept", "bug": "No Markdown panes/workspace concept; panel is panel"},
+    {"id": "shared-toolbar-one-row", "bug": "Toolbar duplicated across 4 rows; consolidate ONE compact row with overflow"},
+    {"id": "selection-focus-delete", "bug": "Select text in preview/edit focuses line/cell; Delete selection directly without click first"},
+]
+
+@unittest.skipUnless(os.environ.get("LANTERN_E2E") == "1", "set LANTERN_E2E=1")
+class PanelRegressionsE2E(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import sync_playwright
+        cls.tmp = tempfile.TemporaryDirectory(prefix="lantern-panel-e2e-", ignore_cleanup_errors=True)
+        cls.root = Path(cls.tmp.name) / "files"; cls.root.mkdir()
+        (cls.root / "sub-b").mkdir(); (cls.root / "sub-b" / "inner.txt").write_text("inner\n")
+        (cls.root / "alpha.md").write_text("# Alpha\n\nhello **world**\n" + "\npara\n" * 30)
+        (cls.root / "beta.md").write_text("# Beta\n\nsecond doc\n")
+        (cls.root / "note.txt").write_text("plain text\n")
+        # 1x1 png
+        import base64
+        (cls.root / "pic.png").write_bytes(base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII="))
+        (cls.root / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); cls.port = s.getsockname()[1]
+        cls.base = f"http://127.0.0.1:{cls.port}"
+        env = dict(os.environ)
+        env["LANTERN_WORK_DIR"] = str(Path(cls.tmp.name) / "work")
+        cls.proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "main.py"), "--root", str(cls.root),
+             "--host", "127.0.0.1", "--port", str(cls.port)],
+            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(cls.base + "/api/info", timeout=.5): break
+            except OSError: time.sleep(.1)
+        else: raise RuntimeError("server did not start")
+        cls.play = sync_playwright().start()
+        try:
+            cls.browser = cls.play.chromium.launch(headless=True, channel=os.environ.get("LANTERN_E2E_CHANNEL", "msedge"))
+        except Exception:
+            cls.browser = cls.play.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        try: cls.browser.close()
+        except Exception: pass
+        try: cls.play.stop()
+        except Exception: pass
+        cls.proc.kill()
+        try: cls.tmp.cleanup()
+        except Exception: pass
+
+    def page(self, w=1280, h=800):
+        ctx = self.browser.new_context(viewport={"width": w, "height": h})
+        self.addCleanup(ctx.close)
+        p = ctx.new_page()
+        p.goto(self.base + "/", wait_until="domcontentloaded")
+        p.wait_for_function("() => Boolean(window.LanternPanes?.openInPanel && window.LanternSplitPanes?.snapshot)")
+        p.wait_for_selector('.card[data-rel="alpha.md"]', timeout=15000)
+        return p
+
+    def open_split(self, p):
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        p.wait_for_selector('#splitPaneGrid .split-item[data-rel="sub-b"]', timeout=15000)
+
+    # ---- cases (one method per CASES entry, same order) ----
+    def case_md_opens_full_page(self):
+        p = self.page(); url0 = p.url
+        p.locator('.card[data-rel="alpha.md"] .card-main').click()
+        p.wait_for_selector('#paneAContainer .panel-content:not([hidden]) iframe', timeout=15000)
+        self.assertEqual(p.url, url0)
+        self.assertTrue(p.locator("#panelSharedToolbar").is_visible())
+        frame = p.frame_locator('#paneAContainer .panel-content iframe')
+        frame.locator("article.md-preview").wait_for(timeout=15000)
+        self.assertFalse(frame.locator(".bar").is_visible())
+
+    def case_duplicated_md_toolbar(self):
+        p = self.page(); self.open_split(p)
+        p.evaluate("() => { LanternPanes.openInPanel('A','alpha.md',{kind:'markdown',mode:'visual'});"
+                   " LanternPanes.openInPanel('B','beta.md',{kind:'markdown'}); }")
+        p.wait_for_selector('#splitPaneB .panel-content:not([hidden]) iframe')
+        self.assertEqual(p.locator("#panelSharedToolbar").count(), 1)
+        self.assertEqual(p.locator("#panelSharedToolbar button", has_text="Version").count(), 1)
+        for sel in ['#paneAContainer .panel-content iframe', '#splitPaneB .panel-content iframe']:
+            fr = p.frame_locator(sel)
+            fr.locator("article.md-preview").wait_for(timeout=15000)
+            self.assertFalse(fr.locator(".bar").is_visible(), sel)
+
+    def case_centered_floating_card(self):
+        p = self.page()
+        p.evaluate("() => LanternPanes.openInPanel('A','alpha.md',{kind:'markdown'})")
+        fr = p.frame_locator('#paneAContainer .panel-content iframe')
+        fr.locator("article.md-preview").wait_for(timeout=15000)
+        geo = fr.locator("article.md-preview").evaluate(
+            "e => { const s=getComputedStyle(e), r=e.getBoundingClientRect();"
+            " return {ml:s.marginLeft, br:s.borderRadius, w:r.width, iw:innerWidth}; }")
+        self.assertEqual(geo["ml"], "0px"); self.assertEqual(geo["br"], "0px")
+        self.assertGreaterEqual(geo["w"], geo["iw"] - 2)
+
+    def case_panel_ab_and_overflow_rows(self):
+        p = self.page(); self.open_split(p)
+        self.assertEqual(p.locator("#splitPaneControls").count(), 0)
+        self.assertEqual(p.locator("#splitPaneAButton").count(), 0)
+        self.assertFalse(p.locator("#topOverflowBtn").is_visible() if p.locator("#topOverflowBtn").count() else False)
+
+    def case_small_screen_two_panels(self):
+        p = self.page(800, 600); self.open_split(p)
+        a = p.locator("#paneAContainer").bounding_box()
+        b = p.locator("#splitPaneB").bounding_box()
+        self.assertGreater(b["x"], a["x"] + 100)
+        self.assertAlmostEqual(a["width"], b["width"], delta=40)
+        self.assertLessEqual(a["width"] + b["width"], 810)
+
+    def case_file_types_inside_panel(self):
+        p = self.page(); url0 = p.url
+        for path, sel in [("pic.png", '#paneAContainer .panel-content img:not([hidden])'),
+                          ("clip.mp4", '#paneAContainer .panel-content video:not([hidden])'),
+                          ("note.txt", '#paneAContainer .panel-content iframe:not([hidden])')]:
+            p.evaluate(f"() => LanternPanes.openInPanel('A','{path}')")
+            p.wait_for_selector(sel, timeout=15000)
+            self.assertEqual(p.url, url0, path)
+            self.assertTrue(p.locator("#panelSharedToolbar").is_visible(), path)
+
+    def case_pane_b_folder_becomes_tab(self):
+        p = self.page(); self.open_split(p)
+        tabs = lambda: p.locator("#paneBTabStrip .pane-tab:not(.pane-tab-add)").count()
+        before = tabs()
+        p.locator('#splitPaneGrid .split-item[data-rel="sub-b"]').click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().secondary.path === 'sub-b'")
+        p.wait_for_timeout(400)
+        self.assertEqual(tabs(), before, "folder navigation created a tab")
+        # explicit + creates a tab; opening a file creates a file tab chip
+        p.locator("#paneBTabStrip .pane-tab-add").click()
+        self.assertEqual(tabs(), before + 1)
+        p.evaluate("() => LanternPanes.openInPanel('B','beta.md',{kind:'markdown'})")
+        self.assertTrue(p.locator("#splitPaneB .panel-file-tab").is_visible())
+
+    def case_shared_toolbar_focused_panel(self):
+        p = self.page(); self.open_split(p)
+        p.evaluate("() => { LanternPanes.openInPanel('A','alpha.md',{kind:'markdown'});"
+                   " LanternPanes.openInPanel('B','beta.md',{kind:'markdown'});"
+                   " LanternPanes.activatePane('B'); }")
+        p.locator("#panelSharedToolbar button", has_text="Edit").first.click()
+        p.wait_for_function("() => LanternPanes.panelContent().B.mode === 'visual'")
+        self.assertEqual(p.evaluate("() => LanternPanes.panelContent().A.mode"), "preview")
+
+    def case_per_panel_independence(self):
+        p = self.page(); self.open_split(p)
+        b_before = p.evaluate("() => LanternSplitPanes.snapshot().secondary")
+        p.evaluate("() => LanternPanes.openInPanel('A','alpha.md',{kind:'markdown'})")
+        p.wait_for_selector('#paneAContainer .panel-content:not([hidden])')
+        self.assertTrue(p.locator("#splitPaneGrid").is_visible())
+        b_after = p.evaluate("() => LanternSplitPanes.snapshot().secondary")
+        self.assertEqual(b_before["path"], b_after["path"])
+        self.assertEqual(b_before["sort"], b_after["sort"])
+
+    def case_no_markdown_panes_concept(self):
+        p = self.page()
+        self.assertEqual(p.locator("#markdownPaneWorkspace").count(), 0)
+        self.assertEqual(p.locator("#openMarkdownWorkspaceBtn").count(), 0)
+        self.assertEqual(p.locator("button", has_text="Markdown panes").count(), 0)
+
+
+    def case_shared_toolbar_one_row(self):
+        p = self.page(); self.open_split(p)
+        p.evaluate("() => { LanternPanes.openInPanel('A','alpha.md',{kind:'markdown',mode:'visual'});"
+                   " LanternPanes.openInPanel('B','beta.md',{kind:'markdown'}); }")
+        bar = p.locator("#panelSharedToolbar")
+        bar.wait_for(state="visible")
+        box = bar.bounding_box()
+        self.assertLessEqual(box["height"], 44, box)
+        style = bar.evaluate("e => { const s=getComputedStyle(e); return {wrap:s.flexWrap, ox:s.overflowX}; }")
+        self.assertEqual(style["wrap"], "nowrap")
+        self.assertIn(style["ox"], ("auto", "scroll"))
+        self.assertEqual(p.locator("#panelSharedToolbar").count(), 1)
+
+    def case_selection_focus_delete(self):
+        p = self.page()
+        p.evaluate("() => LanternPanes.openInPanel('A','alpha.md',{kind:'markdown'})")
+        fr = p.frame_locator('#paneAContainer .panel-content iframe')
+        fr.locator("article.md-preview").wait_for(timeout=15000)
+        # Real mouse-drag selection of "world" in preview (no prior click
+        # on the block), which focuses its line; then Delete directly.
+        rect = fr.locator("article.md-preview").evaluate("""e => {
+          const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+          let n; while (n = walker.nextNode()) {
+            const i = n.textContent.indexOf('world');
+            if (i >= 0) { const r=document.createRange(); r.setStart(n,i); r.setEnd(n,i+5);
+              const b=r.getBoundingClientRect();
+              return {x:b.x, y:b.y, w:b.width, h:b.height}; }
+          } return null; }""")
+        box = p.locator('#paneAContainer .panel-content iframe').bounding_box()
+        y = box["y"] + rect["y"] + rect["h"] / 2
+        p.mouse.move(box["x"] + rect["x"] + 1, y)
+        p.mouse.down()
+        p.mouse.move(box["x"] + rect["x"] + rect["w"] - 1, y, steps=8)
+        p.mouse.up()
+        fr.locator(".md-selection-focus").wait_for(timeout=5000)
+        p.keyboard.press("Delete")  # real keyboard into focused frame
+        fr.locator("article.md-preview").filter(has_text="hello").wait_for(timeout=15000)
+        # Deleted text may remain as a diff ghost; live text must not have it.
+        p.wait_for_function("""() => {
+          const f = document.querySelector('#paneAContainer .panel-content iframe');
+          if (!f) return false;
+          const clone = f.contentDocument.querySelector('article.md-preview').cloneNode(true);
+          clone.querySelectorAll('.md-diff-word-del,[data-md-diff-ghost]').forEach(e => e.remove());
+          return !clone.textContent.includes('world');
+        }""", timeout=15000)
+
+    def test_all_duong_bug_cases(self):
+        for case in CASES:
+            print("CASE", case["id"], flush=True)
+            with self.subTest(case=case["id"], bug=case["bug"]):
+                getattr(self, "case_" + case["id"].replace("-", "_"))()

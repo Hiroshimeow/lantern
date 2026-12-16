@@ -1330,22 +1330,15 @@ class FilesRoutes:
         <option value="ext-asc">Extension A→Z</option>
       </select>
       <button id="previewPaneBtn" class="btn small desktop-only" onclick="togglePreviewPane()" title="Toggle side preview pane" aria-pressed="false">👁 <span class="label" data-i18n="preview">Preview</span></button>
-      <button id="splitPaneBtn" class="btn small" type="button" title="Open split panes" aria-label="Open split panes" aria-controls="splitPaneB" aria-expanded="false" aria-pressed="false">&#9707; <span class="label">Split</span></button>
+      <button id="splitPaneBtn" class="btn small" type="button" title="Open split panels" aria-label="Open split panels" aria-controls="splitPaneB" aria-expanded="false" aria-pressed="false">&#9707; <span class="label">Split</span></button>
+      <button id="splitPaneCopyBtn" class="btn small split-only hidden" type="button" title="Copy selected to other panel" aria-label="Copy to other panel">⧉→</button>
+      <button id="splitPaneMoveBtn" class="btn small split-only hidden" type="button" title="Move selected to other panel" aria-label="Move to other panel">→</button>
+      <button id="splitPaneSwapBtn" class="btn small split-only hidden" type="button" title="Swap panel locations" aria-label="Swap panels">⇄</button>
+      <button id="splitPaneCloseBtn" class="btn small ghost split-only hidden" type="button" title="Close split panels" aria-label="Close split panels">✕ Split</button>
       <button class="btn small icon-only desktop-only" onclick="refreshFolder()" title="Refresh folder (F5)" aria-label="↻ Refresh">↻</button>
       <span id="selCount" class="sub desktop-only"></span>
       <div class="grow"></div>
       <button id="pasteBtn" class="btn small primary hidden" onclick="pasteClipboard()" title="Paste here (Ctrl+V)">📋 <span data-i18n="paste">Paste</span></button>
-    </div>
-    <div id="splitPaneControls" class="split-pane-controls hidden" role="toolbar" aria-label="Split pane controls">
-      <div class="split-pane-switcher" role="group" aria-label="Active pane">
-        <button id="splitPaneAButton" class="btn small active" type="button" aria-pressed="true">Pane A</button>
-        <button id="splitPaneBButton" class="btn small" type="button" aria-pressed="false">Pane B</button>
-      </div>
-      <span class="split-pane-controls-spacer"></span>
-      <button id="splitPaneCopyBtn" class="btn small" type="button" title="Copy selected items to the other pane">Copy to other</button>
-      <button id="splitPaneMoveBtn" class="btn small" type="button" title="Move selected items to the other pane">Move to other</button>
-      <button id="splitPaneSwapBtn" class="btn small" type="button" title="Swap pane locations">Swap</button>
-      <button id="splitPaneCloseBtn" class="btn small ghost" type="button" title="Close split panes" aria-label="Close split panes">Close</button>
     </div>
     <div id="selectionBar" class="selection-bar hidden" role="toolbar" aria-label="Selection actions">
       <span id="mobileSelCount" class="mobile-sel-count mobile-only"></span>

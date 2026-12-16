@@ -432,6 +432,7 @@
     document.body?.classList?.toggle?.('split-panes-open', snapshot.open);
     if (document.body?.dataset) document.body.dataset.splitActive = snapshot.activePane;
     elements.controls?.classList?.toggle('hidden', !snapshot.open);
+    document.querySelectorAll('.split-only').forEach(el => el.classList.toggle('hidden', !snapshot.open));
     elements.pane?.classList?.toggle('hidden', !snapshot.open);
     elements.openButton?.setAttribute('aria-expanded', snapshot.open ? 'true' : 'false');
     elements.openButton?.setAttribute('aria-pressed', snapshot.open ? 'true' : 'false');
@@ -697,10 +698,10 @@
       canPreview: Boolean(item.preview || item.can_preview),
       trigger,
     };
-    const quickLook = adapter?.quickLook?.();
-    if (quickLook?.canOpen?.(descriptor)) {
-      await quickLook.open(descriptor);
-      return true;
+    // Panel is panel: every file displays inside panel B.
+    setActivePane('B', { focus: false });
+    if (window.LanternPanes?.openInPanel) {
+      return window.LanternPanes.openInPanel('B', descriptor.rel, { kind: descriptor.kind });
     }
     window.open?.(fileUrl(item.rel), '_blank', 'noopener');
     return true;
@@ -1015,7 +1016,7 @@
 
   function markdownDocumentUrl(path, paneId) {
     return '/api/plugin/preview?p=' + encodeURIComponent(path)
-      + '&paneInstanceId=' + encodeURIComponent(paneId);
+      + '&paneInstanceId=' + encodeURIComponent(paneId) + '&embedded=1';
   }
 
   function rememberMarkdownFrame(record) {
@@ -1155,6 +1156,12 @@
           }
         });
         frame.contentWindow?.addEventListener('pagehide', () => rememberMarkdownFrame(record));
+        const markFocused = () => {
+          window.LanternExplorerTabs?.setActivePane?.(record.paneInstanceId);
+          scheduleMarkdownWorkspaceRender();
+        };
+        frame.contentWindow?.addEventListener('focus', markFocused);
+        frame.contentDocument?.addEventListener('pointerdown', markFocused, { passive: true });
         bindMarkdownSync(record);
         if (paneNow.mode !== 'preview') {
           // Restore the stored mode in this one iframe; never move another
@@ -1202,9 +1209,7 @@
         + active.panes.map((p,i) => '<option value="' + p.paneInstanceId + '">Pane ' + (i+1) + '</option>').join('');
       targetSelect.value = [...targetSelect.options].some(o => o.value === wanted) ? wanted : 'active';
     }
-    const title = markdownWorkspace.querySelector('#mdWorkspaceTabLabel');
-    if (title) title.textContent = 'Tab: ' + (active.title || active.path || 'Root')
-      + ' · ' + active.panes.length + '/3 panes';
+    syncSharedMarkdownToolbar(active);
     for (const [index, pane] of active.panes.entries()) {
       const key = active.id + ':' + pane.paneInstanceId;
       let record = markdownFrames.get(key);
@@ -1250,6 +1255,14 @@
   }
 
   function showMarkdownWorkspace(path, options = {}) {
+    // Compat alias: open markdown inside the focused panel.
+    const mdTarget = cleanPath(path || '') ||
+      uniquePaths(adapter?.selectedPrimary?.() || []).find(isMarkdownDocument) || '';
+    if (!mdTarget) { adapter?.toast?.('Select a Markdown file first'); return false; }
+    const panel = options.panel || activePane();
+    if (window.LanternPanes?.openInPanel) {
+      return window.LanternPanes.openInPanel(panel, mdTarget, { kind: 'markdown', mode: options.mode });
+    }
     const tabs = window.LanternExplorerTabs;
     if (!markdownWorkspace || !tabs?.activeTab?.()) return false;
     let target = cleanPath(path || '');
@@ -1299,7 +1312,116 @@
     elements?.openButton?.focus?.();
   }
 
+
+  /* ---------- Shared Markdown toolbar (one, for the focused pane) ----------
+   * Shared vs per-pane: content/tab/path/history/mode/scroll/draft are
+   * per-pane state (tabs model + one iframe document per pane). Controls
+   * cannot be operated on both sides at once, so mode/save/terminal/
+   * split/wrap/version/formatting exist ONCE here and act on the focused
+   * pane by proxy-clicking the same control inside that pane's document.
+   * Embedded pane documents hide their own bar/ribbon (plugin.py). */
+  let sharedMdToolbar = null;
+  function focusedMarkdownRecord() {
+    const active = window.LanternExplorerTabs?.activeTab?.();
+    if (!active) return null;
+    return markdownFrames.get(active.id + ':' + active.activePaneId) || null;
+  }
+  function clickInFocusedMarkdown(selector) {
+    try {
+      const el = focusedMarkdownRecord()?.frame?.contentDocument?.querySelector(selector);
+      if (!el) return false;
+      el.click();
+      return true;
+    } catch (_) { return false; }
+  }
+  function syncSharedMarkdownToolbar(active) {
+    if (!sharedMdToolbar || !active) return;
+    const pane = active.panes.find(p => p.paneInstanceId === active.activePaneId) || active.panes[0];
+    const label = sharedMdToolbar.querySelector('#mdWorkspaceTabLabel');
+    if (label && pane) {
+      const index = active.panes.indexOf(pane);
+      label.textContent = 'Pane ' + (index + 1) + '/' + active.panes.length + ' · ' + pane.path;
+      label.title = pane.path;
+    }
+    for (const btn of sharedMdToolbar.querySelectorAll('[data-shared-md-mode]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.sharedMdMode === (pane?.mode || 'preview')));
+    }
+    const wrapBtn = sharedMdToolbar.querySelector('[data-shared-md-wrap]');
+    if (wrapBtn) {
+      let on = true;
+      try { on = localStorage.getItem('lantern-md-source-wrap') !== 'off'; } catch (_) {}
+      wrapBtn.textContent = on ? '↵ Wrap: ON' : '→ Wrap: OFF';
+      wrapBtn.setAttribute('aria-pressed', String(on));
+    }
+  }
+  function buildSharedMarkdownToolbar(toolbar) {
+    sharedMdToolbar = toolbar;
+    const mk = (label, title, onClick, dataset = {}) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn small md-shared-btn';
+      b.textContent = label; b.title = title;
+      for (const [k, v] of Object.entries(dataset)) b.dataset[k] = v;
+      // Keep the focused pane's text selection: do not steal focus.
+      b.addEventListener('mousedown', ev => ev.preventDefault());
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const group = (label, buttons) => {
+      const g = document.createElement('span');
+      g.className = 'md-shared-group'; g.setAttribute('role', 'group');
+      g.setAttribute('aria-label', label);
+      g.append(...buttons);
+      return g;
+    };
+    const proxy = selector => () => { clickInFocusedMarkdown(selector); };
+    const modes = group('Markdown mode (focused pane)', [
+      ['preview', 'mode-preview', 'Preview'],
+      ['visual', 'visual-edit', 'Edit'],
+      ['source', 'mode-source', 'Source'],
+    ].map(([mode, action, label]) => mk(label, label + ' (focused pane)', () => {
+      const active = window.LanternExplorerTabs?.activeTab?.();
+      if (active) window.LanternExplorerTabs.setPaneState(active.activePaneId, { mode });
+      clickInFocusedMarkdown('[data-action="' + action + '"]');
+      syncSharedMarkdownToolbar(window.LanternExplorerTabs?.activeTab?.());
+    }, { sharedMdMode: mode })));
+    const doc = group('Document (focused pane)', [
+      mk('Save', 'Save focused pane (Ctrl+S)', proxy('[data-action="md-save"]')),
+      mk('⌨️ Terminal', 'Toggle shared terminal drawer (Ctrl+`)', () => {
+        // One shared terminal drawer in the parent, bound to active pane.
+        if (typeof window.toggleTerminal === 'function') window.toggleTerminal();
+        else clickInFocusedMarkdown('#mdTerminalBtn');
+      }),
+      mk('🕒 Version ▾', 'Versions of focused pane document', proxy('#mdVersionDiffBtn')),
+    ]);
+    const splitModes = group('Parallel split (focused pane)', [
+      ['off', '1 Pane'], ['E-P', 'E ∥ P'], ['S-P', 'S ∥ P'], ['S-E', 'S ∥ E'],
+    ].map(([id, label]) => mk(label, 'Parallel split: ' + label,
+      proxy('[data-action="split-' + id + '"]'))).concat([
+      mk('⇄ Swap L/R', 'Swap left/right in parallel split', proxy('[data-action="split-swap"]')),
+      mk('↵ Wrap: ON', 'Toggle source wrap', () => {
+        clickInFocusedMarkdown('[data-action="source-wrap"]');
+        syncSharedMarkdownToolbar(window.LanternExplorerTabs?.activeTab?.());
+      }, { sharedMdWrap: '1' }),
+    ]));
+    const format = group('Formatting (focused pane)', [
+      ['undo', '↶'], ['redo', '↷'], ['block-p', 'P'], ['block-h1', 'H1'],
+      ['block-h2', 'H2'], ['block-h3', 'H3'], ['block-quote', '❝'],
+      ['block-code', '</>'], ['bold', 'B'], ['italic', 'I'], ['strike', 'S'],
+      ['inline-code', '<>'], ['highlight', '🖍'], ['link', '🔗'],
+      ['ul', '• List'], ['ol', '1. List'], ['task', '☑ Task'],
+      ['insert-table', '⊞ +Table'], ['insert-hr', '―'], ['insert-p', '＋ Block'],
+      ['toggle-raw-block', '⌨ Hybrid'],
+    ].map(([cmd, label]) => mk(label, 'Format focused pane: ' + cmd,
+      proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
+      [['up', '↑'], ['down', '↓'], ['dup', '⧉'], ['del', '🗑']].map(([cmd, label]) =>
+        mk(label, 'Block ' + cmd + ' (focused pane)', proxy('[data-docx-blk="' + cmd + '"]')))));
+    toolbar.append(modes, doc, splitModes, format);
+  }
+
   function initializeMarkdownWorkspace() {
+    // Markdown workspace concept removed: markdown follows the panel
+    // (gallery_panes panel content). No overlay, no Markdown panes button.
+    return;
     if (markdownWorkspace || !elements?.openButton) return;
     const button = document.createElement('button');
     button.id = 'openMarkdownWorkspaceBtn';
@@ -1382,7 +1504,9 @@
     targetSelect.className = 'select compact md-workspace-target';
     targetSelect.setAttribute('aria-label', 'Open Markdown in pane');
     targetSelect.innerHTML = '<option value="active">Active pane</option><option value="new">New pane</option>';
-    toolbar.append(title, targetSelect, prevPane, nextPane, add, close);
+    toolbar.append(title);
+    buildSharedMarkdownToolbar(toolbar);
+    toolbar.append(targetSelect, prevPane, nextPane, add, close);
     markdownPaneContainer = document.createElement('div');
     markdownPaneContainer.className = 'md-workspace-columns';
     const swipeStrip = document.createElement('div');

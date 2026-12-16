@@ -1161,3 +1161,5 @@ article.md-preview.md-docx-surface .md-docx-active-block {
   background: rgba(245, 158, 11, 0.22);
   color: #fcd34d;
 }
+
+.md-selection-focus{outline:2px solid #65d79d!important;outline-offset:-2px;background:rgba(101,215,157,.08)!important}

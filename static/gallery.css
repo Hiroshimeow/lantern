@@ -1608,3 +1608,92 @@ body.split-panes-open #paneAContainer #grid{width:auto;align-self:stretch;overfl
 .top .topbar-overflow{display:none!important}
 .md-workspace-target{max-width:180px}
 .md-workspace-pane-label{white-space:nowrap}
+
+/* Markdown workspace: shared toolbar + edge-to-edge panes (2026-12-16) */
+/* Split = independent pane documents side by side; ONE shared toolbar
+   acts on the focused pane. No floating card: workspace, columns and
+   panes fill the viewport edge to edge (only a 1px pane divider). */
+.md-workspace{inset:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+.md-workspace-toolbar{gap:6px!important;padding:5px 8px!important;flex-wrap:wrap}
+.md-workspace-toolbar strong{flex:0 1 auto!important;min-width:0!important;max-width:32vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.md-shared-group{display:inline-flex;align-items:center;gap:2px;border:1px solid var(--border,#364052);border-radius:8px;padding:2px}
+.md-shared-btn{min-width:0!important;min-height:28px!important;height:28px;padding:0 7px!important;font-size:12px;white-space:nowrap}
+.md-shared-btn[aria-pressed="true"]{background:#263957;color:#eaf7ff}
+.md-workspace-columns{gap:0!important;padding:0!important}
+.md-workspace-pane{border:0!important;border-right:1px solid var(--border,#364052)!important;border-radius:0!important;flex:1 1 0;min-width:0}
+.md-workspace-pane:last-child{border-right:0!important}
+.md-workspace-pane.active{box-shadow:inset 0 2px 0 var(--accent2,#4e9fff)}
+.md-workspace-pane-header{padding:2px 6px!important;gap:4px!important;min-height:32px}
+.md-workspace-pane-header .btn{min-width:28px!important;min-height:28px!important;height:28px;padding:0 6px!important}
+.md-workspace-path{height:28px!important}
+.md-workspace-frame{width:100%;height:100%}
+@media (min-width:901px){.md-workspace-swipe{display:none!important}}
+@media (max-width:900px){
+  .md-workspace{inset:0!important}
+  .md-workspace-pane{flex-basis:100vw;min-width:100vw}
+  .md-workspace-toolbar strong{max-width:60vw}
+}
+
+/* Panel-is-panel content + compact rows (2026-12-16) */
+/* No Pane A/B row, no ⋯ row: one top row + one toolbar row. Split ops are
+   compact icons in the toolbar row. File content fills its panel. */
+.split-pane-controls{display:none!important}
+#topOverflowBtn,#topOverflowMenu{display:none!important}
+.lantern-pane{display:flex;flex-direction:column;min-width:0;min-height:0;flex:1 1 0}
+.lantern-pane-head{display:flex;align-items:center;gap:4px;min-height:32px;padding:2px 6px;flex:0 0 auto;overflow-x:auto;scrollbar-width:none}
+.lantern-pane-label{font-size:11px;font-weight:700;opacity:.75;white-space:nowrap}
+.panel-content{flex:1 1 0;min-height:0;min-width:0;display:flex;background:#0b1018}
+.panel-content[hidden]{display:none!important}
+.panel-content-frame{flex:1;width:100%;height:100%;border:0;display:block}
+.panel-content-media{flex:1;width:100%;height:100%;object-fit:contain;min-height:0;background:#000}
+.panel-content-audio{margin:auto;width:min(560px,92%)}
+.panel-content-empty{margin:auto;text-align:center;padding:20px}
+.panel-file-tab{white-space:nowrap}
+.panel-shared-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 1 100%;min-width:0}
+.panel-shared-toolbar[hidden]{display:none!important}
+.panel-shared-label{font-size:12px;max-width:30vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body.panel-file-focused #subToolbar .mode-toggle,
+body.panel-file-focused #subToolbar .view-toggle,
+body.panel-file-focused #subToolbar #sortSelect,
+body.panel-file-focused #subToolbar #previewPaneBtn,
+body.panel-file-focused #subToolbar #galleryFilterBar{display:none!important}
+#grid[hidden],#splitPaneGrid[hidden],.split-pane-head[hidden],.split-pane-footer[hidden]{display:none!important}
+/* Small screen, 2 panels: side by side edge-to-edge, compact chrome.
+   Labels/brand/search scope yield; panels never stack or waste rows. */
+@media (max-width:900px){
+  body.split-panes-open #browserArea{flex-direction:row!important}
+  body.split-panes-open .lantern-pane{flex:1 1 50%!important;min-width:0!important}
+  .brand-meta,.logo{display:none!important}
+  .top .btn .label,#subToolbar .btn .label{display:none!important}
+  .search-depth{display:none!important}
+  .split-pane-search,.split-pane-sort,#splitPaneSort,#splitPaneView{display:none!important}
+  .lantern-pane-label{display:none!important}
+  .panel-shared-label{max-width:42vw}
+  .md-shared-btn{padding:0 5px!important;font-size:11px}
+}
+@media (max-width:560px){
+  #favoritesBtn{display:none!important}
+  .address-wrap{min-width:0}
+}
+
+/* Shared toolbar: ONE compact row, overflow scrolls (2026-12-16) */
+.panel-shared-toolbar{flex-wrap:nowrap!important;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;height:36px;align-items:center}
+.panel-shared-toolbar .md-shared-group{flex:0 0 auto}
+.panel-shared-label{flex:0 1 auto;min-width:60px}
+body.panel-file-focused #subToolbar{flex-wrap:nowrap!important;overflow:hidden}
+body.panel-file-focused #subToolbar>*:not(#panelSharedToolbar){display:none!important}
+.lantern-pane-head{min-height:28px!important}
+
+@media (max-width:900px){
+  body.split-panes-open[data-split-active="A"] #splitPaneB,
+  body.split-panes-open[data-split-active="B"] #paneAContainer{display:flex!important}
+  body.split-panes-open #splitPaneB{flex:1 1 50%!important}
+}
+
+/* Panel file fills viewport height even in document-scroll (non-split) layout */
+.panel-content{height:calc(100dvh - 196px);min-height:320px}
+body.split-panes-open .panel-content{height:auto;min-height:0}
+.lantern-pane-head .explorer-tabs-bar{padding:0!important;min-height:0!important}
+.lantern-pane-head .explorer-tab-main,.lantern-pane-head .pane-tab{min-height:26px!important;height:26px}
+
+.lantern-pane-head{padding:2px 6px!important}.lantern-pane-head button{min-height:26px!important;height:26px;padding-top:0!important;padding-bottom:0!important}

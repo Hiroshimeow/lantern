@@ -5452,6 +5452,7 @@
     const swapBtn = document.createElement('button');
     swapBtn.type = 'button';
     swapBtn.className = 'btn';
+    swapBtn.dataset.action = 'split-swap';
     swapBtn.textContent = '⇄ Swap L/R';
     swapBtn.title = 'Swap Left and Right panes in Parallel Split mode';
     swapBtn.addEventListener('click', () => {
@@ -5462,6 +5463,7 @@
     const wrapBtn = document.createElement('button');
     wrapBtn.type = 'button';
     wrapBtn.className = 'btn';
+    wrapBtn.dataset.action = 'source-wrap';
     const isWrapOn = () => localStorage.getItem('lantern-md-source-wrap') !== 'off';
     const syncWrapBtn = () => {
       const on = isWrapOn();
@@ -6564,6 +6566,84 @@
     if (view.userDraftText !== null && view.userDraftText !== undefined) return String(view.userDraftText);
     return String(view.realText || view.baseline || '');
   }
+
+
+  /* Select text in Preview/Edit focuses its line/cell; Delete removes the
+   * selection directly, without clicking the block/cell first. */
+  function selectionFocusTarget() {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || !String(sel.toString() || '').trim()) return null;
+    const node = sel.anchorNode;
+    const el = node instanceof Element ? node : node?.parentElement;
+    const preview = el?.closest?.('article.md-preview');
+    if (!preview) return null;
+    const cell = el.closest('td, th');
+    const block = el.closest('[data-l]');
+    const endNode = sel.focusNode;
+    const endEl = endNode instanceof Element ? endNode : endNode?.parentElement;
+    const endBlock = endEl?.closest?.('[data-l]') || block;
+    return { sel, preview, cell, block, endBlock, text: String(sel.toString()) };
+  }
+  document.addEventListener('selectionchange', () => {
+    const found = selectionFocusTarget();
+    document.querySelectorAll('.md-selection-focus')
+      .forEach(el => el.classList.remove('md-selection-focus'));
+    if (!found) return;
+    const target = found.cell || found.block;
+    if (target) target.classList.add('md-selection-focus');
+    const line = Number(found.block?.getAttribute('data-l') || 0);
+    if (line > 0) {
+      view.lastActiveLine = line;
+      document.documentElement.dataset.mdSelectionLine = String(line);
+    }
+  });
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Delete' && ev.key !== 'Backspace') return;
+    const activeEl = document.activeElement;
+    if (activeEl?.closest?.('input, textarea, .cm-editor, [contenteditable="true"]')) return;
+    const found = selectionFocusTarget();
+    if (!found) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const { sel, cell, block, endBlock, text } = found;
+    // Visual surface: activate the block/cell editor, restore the exact
+    // selection, delete natively (its blur/commit path persists it).
+    if (block?.closest('.md-docx-surface')) {
+      const range = sel.getRangeAt(0).cloneRange();
+      (cell || block).click();
+      const restored = window.getSelection();
+      restored.removeAllRanges(); restored.addRange(range);
+      document.execCommand('delete');
+      const editing = document.querySelector('[contenteditable="true"]');
+      editing?.blur?.();
+      return;
+    }
+    // Preview: remove the selected text from the source lines it spans.
+    const currentMd = getWorkingPreviewMarkdown();
+    const lines = String(currentMd || '').replace(/\r\n?/g, '\n').split('\n');
+    const startLine = Math.max(1, Number(block?.getAttribute('data-l') || 1));
+    const endLine = Math.max(startLine, Number(endBlock?.getAttribute('data-l') || startLine));
+    const segment = lines.slice(startLine - 1, endLine).join('\n');
+    const needle = text.replace(/\r\n?/g, '\n');
+    let nextMd = null;
+    if (segment.includes(needle)) {
+      lines.splice(startLine - 1, endLine - startLine + 1,
+        ...segment.replace(needle, '').split('\n'));
+      nextMd = lines.join('\n');
+    } else {
+      // Rendered text may differ in whitespace/markdown syntax: remove the
+      // nearest exact occurrence to the focused line in the whole doc.
+      const flat = lines.join('\n');
+      const approx = lines.slice(0, startLine - 1).join('\n').length;
+      const at = flat.indexOf(needle.trim(), Math.max(0, approx - 200));
+      if (at >= 0) nextMd = flat.slice(0, at) + flat.slice(at + needle.trim().length);
+    }
+    if (nextMd === null || nextMd === currentMd) {
+      status('Could not locate selected text in Markdown source.', 'warn');
+      return;
+    }
+    sel.removeAllRanges();
+    void commitPreviewLiveMarkdown(nextMd, 'Deleted selection (Ctrl+S to save).');
+  }, true);
 
   async function commitPreviewLiveMarkdown(rawNextMd, statusMsg = 'Updated draft in Preview (Ctrl+S to save).', _unusedPreScroll = null, skipDomRebuild = false) {
     const currentMd = getWorkingPreviewMarkdown();

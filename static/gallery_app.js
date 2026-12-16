@@ -722,6 +722,10 @@
       toast(t('previewUnsupported'));
       return false;
     }
+    // Quick Look also displays inside the panel in panel mode.
+    if (window.LanternPanes?.openInPanel) {
+      return window.LanternPanes.openInPanel('A', item.rel, { kind: item.kind });
+    }
     return Boolean(await window.LanternQuickLook.open(item));
   }
 
@@ -1669,13 +1673,17 @@
     const name = item?.name || card.dataset.rawname || rel;
     const url = item?.url || fileUrl(rel);
     if (kind === 'folder') {
+      window.LanternPanes?.showFolderInPanel?.('A');
       void navigateToFolder(rel);
       return;
     }
-    if (state.previewPane && listCanPreview(card)) {
-      selectOnly(rel, 'side-preview');
-      updateSelectionUI();
-      renderListPreview(card);
+    // Panel is panel: markdown/image/video/edit/file all display inside
+    // this panel; the other panel and its state are untouched. No
+    // full-page navigation, lightbox or side-preview takeover.
+    if (window.LanternPanes?.openInPanel) {
+      window.LanternPanes.openInPanel('A', rel, {
+        kind, canPreview: card.dataset.preview === '1',
+      });
       return;
     }
     if (isMediaKind(kind)) window.openPreview(kind, url, name, rel);

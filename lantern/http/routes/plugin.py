@@ -45,7 +45,8 @@ class PluginRoutes:
                                    and qs.get("anchor_spike", ["1"])[0] != "0")
                 body = self.app.plugin.render_preview_page(
                     target, self.app.config.root, self.app.files.plugin_config_path(), self.app.config.title,
-                    anchor_spike=include_anchors)
+                    anchor_spike=include_anchors,
+                    embedded=qs.get("embedded", [""])[0] == "1")
         except Exception as e:
             self.send_error(500, f"preview error: {e}")
             return
