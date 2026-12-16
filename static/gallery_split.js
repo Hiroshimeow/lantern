@@ -9,6 +9,32 @@
     'name-asc', 'name-desc', 'mtime-desc', 'mtime-asc',
     'size-desc', 'size-asc', 'type-asc', 'ext-asc',
   ]);
+  // Panel width ratio: fraction of the split area given to Panel A.
+  const DEFAULT_RATIO = 0.5;
+  const RATIO_MIN = 0.1;
+  const RATIO_MAX = 0.9;
+
+  function normalizeRatio(value) {
+    const ratio = Number(value);
+    if (!Number.isFinite(ratio)) return DEFAULT_RATIO;
+    return Math.max(RATIO_MIN, Math.min(RATIO_MAX, ratio));
+  }
+
+  // Both panels keep a usable minimum: 260px on desktop, shrinking with
+  // the container on small screens so 2 panels always fit side by side.
+  function minPanelWidth(totalWidth) {
+    const total = Number(totalWidth) || 0;
+    if (total <= 0) return 0;
+    return Math.min(260, Math.max(120, total * 0.3), total / 2);
+  }
+
+  function clampRatioForWidth(ratio, totalWidth) {
+    const total = Number(totalWidth) || 0;
+    const normalized = normalizeRatio(ratio);
+    if (total <= 0) return normalized;
+    const minRatio = minPanelWidth(total) / total;
+    return Math.max(minRatio, Math.min(1 - minRatio, normalized));
+  }
 
   function cleanPath(value) {
     return String(value || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -109,6 +135,7 @@
         version: STORAGE_VERSION,
         open: false,
         activePane: 'A',
+        ratio: normalizeRatio(options.ratio),
         secondary: defaultSecondary(options.secondaryPath || ''),
       };
       this._restore();
@@ -127,6 +154,7 @@
         version: STORAGE_VERSION,
         open: Boolean(parsed.open),
         activePane: parsed.activePane === 'B' ? 'B' : 'A',
+        ratio: normalizeRatio(parsed.ratio),
         secondary: normalizeSecondary(parsed.secondary),
       };
     }
@@ -161,6 +189,12 @@
       this.state.activePane = pane === 'B' ? 'B' : 'A';
       this.persist();
       return this.state.activePane;
+    }
+
+    setRatio(ratio, totalWidth) {
+      this.state.ratio = clampRatioForWidth(ratio, totalWidth);
+      this.persist();
+      return this.state.ratio;
     }
 
     navigateSecondary(path, options = {}) {
@@ -322,8 +356,30 @@
     };
   }
 
+  function ensureDivider() {
+    let divider = byId('splitPaneDivider');
+    if (divider) return divider;
+    const pane = byId('splitPaneB');
+    if (!pane?.parentNode) return null;
+    divider = document.createElement('div');
+    divider.id = 'splitPaneDivider';
+    divider.className = 'split-pane-divider hidden';
+    divider.setAttribute('role', 'separator');
+    divider.setAttribute('aria-orientation', 'vertical');
+    divider.setAttribute('aria-label',
+      'Resize panels (drag, arrow keys, double-click to reset)');
+    divider.setAttribute('aria-valuemin', '10');
+    divider.setAttribute('aria-valuemax', '90');
+    divider.setAttribute('aria-valuenow', '50');
+    divider.title = 'Drag to resize panels - double-click to reset';
+    divider.tabIndex = 0;
+    pane.parentNode.insertBefore(divider, pane);
+    return divider;
+  }
+
   function collectElements() {
     return {
+      divider: ensureDivider(),
       openButton: byId('splitPaneBtn'),
       controls: byId('splitPaneControls'),
       aButton: byId('splitPaneAButton'),
@@ -426,6 +482,42 @@
     if (elements.view) elements.view.value = view;
   }
 
+  function panelTotalWidth() {
+    const a = document.getElementById('paneAContainer')
+      ?.getBoundingClientRect?.().width || 0;
+    const b = elements?.pane?.getBoundingClientRect?.().width || 0;
+    if (a > 0 && b > 0) return a + b;
+    return elements?.pane?.parentNode?.getBoundingClientRect?.().width || 0;
+  }
+
+  function applyRatio() {
+    if (!model || !elements) return;
+    const snapshot = model.snapshot();
+    const area = elements.pane?.parentNode;
+    const total = panelTotalWidth();
+    const ratio = clampRatioForWidth(snapshot.ratio, total);
+    if (area?.style) {
+      area.style.setProperty('--lantern-split-ratio', String(ratio));
+    }
+    if (document.body?.dataset) {
+      document.body.dataset.splitRatio = ratio.toFixed(3);
+    }
+    elements.divider?.classList?.toggle('hidden', !snapshot.open);
+    elements.divider?.setAttribute?.('aria-valuenow',
+      String(Math.round(ratio * 100)));
+    elements.divider?.setAttribute?.('aria-valuetext',
+      `Panel A ${Math.round(ratio * 100)} percent`);
+    return ratio;
+  }
+
+  function setRatio(ratio) {
+    if (!model || !elements) return DEFAULT_RATIO;
+    const total = panelTotalWidth();
+    const applied = model.setRatio(ratio, total);
+    applyRatio();
+    return applied;
+  }
+
   function applyShell() {
     if (!model || !elements) return;
     const snapshot = model.snapshot();
@@ -434,6 +526,7 @@
     elements.controls?.classList?.toggle('hidden', !snapshot.open);
     document.querySelectorAll('.split-only').forEach(el => el.classList.toggle('hidden', !snapshot.open));
     elements.pane?.classList?.toggle('hidden', !snapshot.open);
+    applyRatio();
     elements.openButton?.setAttribute('aria-expanded', snapshot.open ? 'true' : 'false');
     elements.openButton?.setAttribute('aria-pressed', snapshot.open ? 'true' : 'false');
     elements.aButton?.setAttribute('aria-pressed', snapshot.activePane === 'A' ? 'true' : 'false');
@@ -953,6 +1046,86 @@
       if (model?.snapshot().open) void fetchList(true);
     });
     window.addEventListener('resize', () => applyShell(), { passive: true });
+    bindDivider();
+  }
+
+  function bindDivider() {
+    const divider = elements.divider;
+    if (!divider || divider.dataset.bound === '1') return;
+    divider.dataset.bound = '1';
+    let dragging = false;
+    let dragStartX = 0;
+    let lastTapAt = 0;
+    let lastTapX = 0;
+    const ratioFromClientX = clientX => {
+      const aRect = document.getElementById('paneAContainer')
+        ?.getBoundingClientRect?.();
+      const total = panelTotalWidth();
+      if (!aRect || total <= 0) return model.snapshot().ratio;
+      return clampRatioForWidth((clientX - aRect.left) / total, total);
+    };
+    divider.addEventListener('pointerdown', event => {
+      if (event.button !== undefined && event.button !== 0) return;
+      dragging = true;
+      dragStartX = event.clientX;
+      divider.classList.add('dragging');
+      document.body?.classList?.add('split-resizing');
+      try { divider.setPointerCapture(event.pointerId); } catch (_) {}
+      // Prevents native drag/selection stealing the pointer
+      // (pointercancel mid-drag); double-click is detected manually
+      // in endDrag because this also suppresses the dblclick event.
+      event.preventDefault();
+    });
+    divider.addEventListener('dragstart', event => event.preventDefault());
+    divider.addEventListener('pointermove', event => {
+      if (!dragging) return;
+      event.preventDefault();
+      const ratio = ratioFromClientX(event.clientX);
+      elements.pane?.parentNode?.style
+        ?.setProperty('--lantern-split-ratio', String(ratio));
+      divider.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    });
+    const endDrag = (event, commit) => {
+      if (!dragging) return;
+      dragging = false;
+      divider.classList.remove('dragging');
+      document.body?.classList?.remove('split-resizing');
+      // pointercancel carries clientX=0; committing it would slam the
+      // ratio to the minimum. Cancel reverts to the persisted ratio.
+      if (commit && event?.clientX !== undefined) {
+        const now = Date.now();
+        const isTap = Math.abs(event.clientX - dragStartX) < 4;
+        if (isTap && now - lastTapAt < 450
+            && Math.abs(event.clientX - lastTapX) < 8) {
+          lastTapAt = 0;
+          setRatio(DEFAULT_RATIO);
+        } else {
+          if (isTap) { lastTapAt = now; lastTapX = event.clientX; }
+          setRatio(ratioFromClientX(event.clientX));
+        }
+      } else {
+        applyRatio();
+      }
+    };
+    divider.addEventListener('pointerup', event => endDrag(event, true));
+    divider.addEventListener('pointercancel', event => endDrag(event, false));
+    divider.addEventListener('dblclick', event => {
+      event.preventDefault();
+      setRatio(DEFAULT_RATIO);
+    });
+    divider.addEventListener('keydown', event => {
+      const step = event.shiftKey ? 0.1 : 0.02;
+      const current = model.snapshot().ratio;
+      let next = null;
+      if (event.key === 'ArrowLeft') next = current - step;
+      else if (event.key === 'ArrowRight') next = current + step;
+      else if (event.key === 'Home') next = RATIO_MIN;
+      else if (event.key === 'End') next = RATIO_MAX;
+      else if (event.key === 'Enter' || event.key === '0') next = DEFAULT_RATIO;
+      if (next === null) return;
+      event.preventDefault();
+      setRatio(next);
+    });
   }
 
   async function initialize(options = {}) {
@@ -1590,6 +1763,10 @@
     close,
     swap,
     setActivePane,
+    setRatio,
+    resetRatio: () => setRatio(DEFAULT_RATIO),
+    normalizeRatio,
+    clampRatioForWidth,
     openInOtherPane,
     openMarkdownWorkspace: showMarkdownWorkspace,
     closeMarkdownWorkspace: hideMarkdownWorkspace,

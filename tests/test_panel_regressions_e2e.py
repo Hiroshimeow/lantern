@@ -22,6 +22,7 @@ CASES = [
     {"id": "no-markdown-panes-concept", "bug": "No Markdown panes/workspace concept; panel is panel"},
     {"id": "shared-toolbar-one-row", "bug": "Toolbar duplicated across 4 rows; consolidate ONE compact row with overflow"},
     {"id": "selection-focus-delete", "bug": "Select text in preview/edit focuses line/cell; Delete selection directly without click first"},
+    {"id": "panel-width-resize", "bug": "No panel width resize mode: draggable divider, persist ratio, min widths, double-click reset 50/50"},
 ]
 
 @unittest.skipUnless(os.environ.get("LANTERN_E2E") == "1", "set LANTERN_E2E=1")
@@ -227,6 +228,58 @@ class PanelRegressionsE2E(unittest.TestCase):
           clone.querySelectorAll('.md-diff-word-del,[data-md-diff-ghost]').forEach(e => e.remove());
           return !clone.textContent.includes('world');
         }""", timeout=15000)
+
+    def case_panel_width_resize(self):
+        p = self.page(); self.open_split(p)
+        widths = lambda: p.evaluate("""() => {
+          const r = s => { const b = document.querySelector(s).getBoundingClientRect();
+            return {x: b.x, y: b.y, w: b.width, h: b.height}; };
+          const a = r('#paneAContainer'), b = r('#splitPaneB'), d = r('#splitPaneDivider');
+          return {a, b, d, ratio: a.w / (a.w + b.w),
+                  role: document.querySelector('#splitPaneDivider').getAttribute('role'),
+                  cursor: getComputedStyle(document.querySelector('#splitPaneDivider')).cursor};
+        }""")
+        w0 = widths()
+        self.assertEqual(w0["role"], "separator")
+        self.assertEqual(w0["cursor"], "col-resize")
+        self.assertAlmostEqual(w0["ratio"], 0.5, delta=0.03)
+        def drag_to(frac):
+            cur = widths(); d = cur["d"]
+            tx = cur["a"]["x"] + (cur["a"]["w"] + cur["b"]["w"]) * frac
+            p.mouse.move(d["x"] + d["w"] / 2, d["y"] + d["h"] / 2)
+            p.wait_for_timeout(200); p.mouse.down(); p.wait_for_timeout(120)
+            p.mouse.move(tx, d["y"] + d["h"] / 2, steps=20)
+            p.wait_for_timeout(200); p.mouse.up()
+            p.wait_for_timeout(350)
+        drag_to(0.68)
+        w1 = widths()
+        self.assertGreater(w1["ratio"], 0.60, w1)
+        self.assertGreater(w1["a"]["w"], w0["a"]["w"] + 60, w1)
+        # min clamp both sides: neither panel below usable minimum
+        drag_to(0.99); w2 = widths()
+        self.assertGreaterEqual(w2["b"]["w"], 250, w2)
+        drag_to(0.01); w3 = widths()
+        self.assertGreaterEqual(w3["a"]["w"], 240, w3)
+        # keyboard resize on the focused separator
+        p.locator("#splitPaneDivider").focus()
+        for _ in range(3):
+            p.keyboard.press("ArrowRight")
+        p.wait_for_timeout(300)
+        self.assertGreater(widths()["ratio"], w3["ratio"] + 0.02)
+        # persist across reload (session split state)
+        drag_to(0.63); wp = widths()
+        self.assertGreater(wp["ratio"], 0.55, wp)
+        p.reload(wait_until="domcontentloaded")
+        p.wait_for_function("() => window.LanternSplitPanes?.snapshot?.()?.open")
+        p.wait_for_timeout(800)
+        wl = widths()
+        self.assertAlmostEqual(wl["ratio"], wp["ratio"], delta=0.03,
+                               msg=f"wp={wp} wl={wl}")
+        # double-click resets 50/50
+        d = wl["d"]
+        p.mouse.dblclick(d["x"] + d["w"] / 2, d["y"] + d["h"] / 2)
+        p.wait_for_timeout(350)
+        self.assertAlmostEqual(widths()["ratio"], 0.5, delta=0.03)
 
     def test_all_duong_bug_cases(self):
         for case in CASES:

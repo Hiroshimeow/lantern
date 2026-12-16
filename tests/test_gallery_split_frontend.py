@@ -52,6 +52,15 @@ class GallerySplitPaneContracts(unittest.TestCase):
         self.assertNotIn('id="splitPaneControls"', routes)
         self.assertNotIn('id="splitPaneAButton"', routes)
         self.assertIn('body.split-panes-open #browserArea{flex-direction:row!important}', css)
+        # Panel width resize (Duong 2026-12-16): draggable divider,
+        # persisted ratio, min-width clamp, double-click reset, separator.
+        for marker in ("splitPaneDivider", "setRatio", "clampRatioForWidth",
+                       "normalizeRatio", "'separator'", "dblclick",
+                       "ArrowLeft", "ArrowRight", "--lantern-split-ratio"):
+            self.assertIn(marker, split)
+        for marker in (".split-pane-divider", "cursor:col-resize",
+                       "--lantern-split-ratio", "body.split-resizing"):
+            self.assertIn(marker, css)
 
     def test_split_pane_model_state_history_swap_and_reload_in_node(self) -> None:
         node = shutil.which("node")
@@ -101,7 +110,18 @@ if (snapshot.secondary.path !== 'Primary/Current') throw new Error('secondary pa
 if (snapshot.secondary.sort !== 'mtime-desc' || snapshot.secondary.view !== 'details') throw new Error('options not restored');
 if (snapshot.secondary.query !== 'unicode-日本' || snapshot.secondary.scrollTop !== 145) throw new Error('query/scroll not restored');
 if (snapshot.secondary.selection.join('|') !== 'Docs/Specs/API/a.txt|Docs/Specs/API/b.txt') throw new Error('selection not restored');
+if (Math.abs(restored.snapshot().ratio - 0.5) > 1e-9) throw new Error('default ratio not 0.5');
+restored.setRatio(0.68, 1280);
+if (Math.abs(restored.snapshot().ratio - 0.68) > 1e-9) throw new Error('setRatio failed');
+if (restored.setRatio(0.99, 1280) > 1 - 260 / 1280 + 1e-9) throw new Error('min clamp B failed');
+if (restored.setRatio(0.01, 1280) < 260 / 1280 - 1e-9) throw new Error('min clamp A failed');
+if (restored.setRatio(0.99, 390) > 0.7 + 1e-9) throw new Error('small-screen clamp failed');
+restored.setRatio(0.63, 1280);
 restored.close();
+if (Math.abs(restored.snapshot().ratio - 0.63) > 1e-9) throw new Error('close must keep ratio');
+const reopened = new Model({ storage: sessionStorage, storageKey: 'split-test' });
+if (Math.abs(reopened.snapshot().ratio - 0.63) > 1e-9) throw new Error('ratio not restored on reload');
+if (reopened.setRatio('junk') !== 0.5) throw new Error('invalid ratio must reset to 0.5');
 if (restored.snapshot().open) throw new Error('close failed');
 console.log('gallery split model ok');
 '''

@@ -1697,3 +1697,25 @@ body.split-panes-open .panel-content{height:auto;min-height:0}
 .lantern-pane-head .explorer-tab-main,.lantern-pane-head .pane-tab{min-height:26px!important;height:26px}
 
 .lantern-pane-head{padding:2px 6px!important}.lantern-pane-head button{min-height:26px!important;height:26px;padding-top:0!important;padding-bottom:0!important}
+
+/* Panel width resize: draggable divider between split panels (2026-12-16).
+   Ratio lives in split state (sessionStorage) as --lantern-split-ratio on
+   #browserArea; Panel A takes that fraction, Panel B takes the rest.
+   No extra row: the divider is a 6px column between the panels. */
+body.split-panes-open #paneAContainer{flex:calc(var(--lantern-split-ratio,.5)*100) 1 0!important;min-width:0!important}
+body.split-panes-open #splitPaneB{flex:calc((1 - var(--lantern-split-ratio,.5))*100) 1 0!important;min-width:0!important}
+.split-pane-divider{flex:0 0 6px;align-self:stretch;position:relative;z-index:5;cursor:col-resize;touch-action:none;background:transparent;outline:none;user-select:none;-webkit-user-select:none;-webkit-user-drag:none}
+.split-pane-divider.hidden{display:none!important}
+.split-pane-divider::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%);background:var(--border,#333);transition:width .12s,background .12s}
+.split-pane-divider::after{content:"";position:absolute;top:50%;left:50%;width:3px;height:36px;transform:translate(-50%,-50%);border-radius:2px;background:var(--muted,#888);opacity:.55;transition:opacity .12s,background .12s}
+.split-pane-divider:hover::before,.split-pane-divider:focus-visible::before,.split-pane-divider.dragging::before{width:3px;background:var(--accent,#4da3ff)}
+.split-pane-divider:hover::after,.split-pane-divider:focus-visible::after,.split-pane-divider.dragging::after{opacity:1;background:var(--accent,#4da3ff)}
+body.split-resizing{cursor:col-resize!important;user-select:none!important}
+body.split-resizing .panel-content-frame{pointer-events:none!important}
+@media (max-width:900px){
+  body.split-panes-open .lantern-pane{flex-basis:auto}
+  body.split-panes-open #paneAContainer{flex:calc(var(--lantern-split-ratio,.5)*100) 1 0!important}
+  body.split-panes-open #splitPaneB{flex:calc((1 - var(--lantern-split-ratio,.5))*100) 1 0!important}
+  .split-pane-divider{flex-basis:10px}
+}
+
