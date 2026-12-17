@@ -39,6 +39,7 @@ class SharedCropBrowserE2E(unittest.TestCase):
             card.wait_for(timeout=15000)
             page.evaluate("() => {if(state.previewPane)togglePreviewPane();}")
             card.locator(".card-main").click()
+            page.get_by_role("button", name="✂ Crop").click()
             viewer = page.locator("#modal.show.media-image")
             viewer.wait_for(timeout=8000)
             page.locator("#modalCropBtn").click()
@@ -242,7 +243,7 @@ class SharedCropBrowserE2E(unittest.TestCase):
             # uses existing side preview and its new Open / Crop action.
             page.evaluate("() => {if(!state.previewPane) togglePreviewPane();}")
             page.locator('.card[data-rel="Gallery2/picture.png"] .card-main').click()
-            open_button = page.get_by_role("button", name="Open / Crop")
+            open_button = page.get_by_role("button", name="✂ Crop")
             open_button.wait_for(timeout=10000)
             open_button.click()
             page.locator("#modal.show.media-image").wait_for(timeout=9000)

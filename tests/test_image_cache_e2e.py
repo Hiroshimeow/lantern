@@ -131,12 +131,15 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                         md_image = markdown_page.locator(".md-preview img").first
                         md_image.wait_for(timeout=8000)
                         self.assertEqual(color(md_image), [255, 0, 0])
-                        page.evaluate("() => { if (!state.previewPane) togglePreviewPane(); }")
                         card.locator(".card-main").click()
-                        side = page.locator(".side-fit-bg")
+                        side = page.locator("img.panel-content-media").first
                         side.wait_for(timeout=7000)
-                        old_background = side.evaluate("el => getComputedStyle(el).backgroundImage")
-                        self.assertIn(first["url"], old_background)
+                        page.wait_for_function(
+                            "() => {const i=document.querySelector('img.panel-content-media');"
+                            "return i && i.complete && i.naturalWidth === 40;}",
+                            timeout=9000,
+                        )
+                        self.assertEqual(color(side), [255, 0, 0])
                         page.evaluate("""() => openPreview(
                             'image','/Album/paint.png','paint.png','Album/paint.png')""")
                         modal = page.locator("#modalBody img")
@@ -165,7 +168,7 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                             self.assertEqual(response.status, 200)
                             self.assertEqual(response.read(), new_bytes)
 
-                        page.evaluate("refreshFolder()")
+                        page.evaluate("() => { window.LanternPanes.showFolderInPanel('A'); refreshFolder(); }")
                         page.wait_for_function(
                             "(old) => document.querySelector('.card img.thumb')?.getAttribute('src') !== old",
                             arg=original_url,
@@ -178,12 +181,14 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                             timeout=10000,
                         )
                         assert_thumbnail_color(updated, [0, 0, 255])
+                        # Reopening the panel file revalidates the image.
+                        page.evaluate("() => window.LanternPanes.openInPanel('A','Album/paint.png',{kind:'image'})")
                         page.wait_for_function(
-                            "(old) => {const el = document.querySelector('.side-fit-bg'); "
-                            "return el && getComputedStyle(el).backgroundImage !== old;}",
-                            arg=old_background, timeout=9000,
+                            "() => {const i=document.querySelector('img.panel-content-media');"
+                            "return i && i.complete && i.naturalWidth === 40;}",
+                            timeout=9000,
                         )
-                        self.assertIn(second["url"], side.evaluate("el => getComputedStyle(el).backgroundImage"))
+                        self.assertEqual(color(side), [0, 0, 255])
                         page.evaluate("""() => openPreview(
                             'image','/Album/paint.png','paint.png','Album/paint.png')""")
                         modal = page.locator("#modalBody img")

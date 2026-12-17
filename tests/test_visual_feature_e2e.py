@@ -34,6 +34,7 @@ class LanternVisualFeaturesE2E(unittest.TestCase):
             card.wait_for(timeout=15000)
             page.evaluate('() => {if(state.previewPane)togglePreviewPane();}')
             card.locator('.card-main').click()
+            page.get_by_role('button',name='✂ Crop').click()
             page.locator('#modal.show.media-image').wait_for()
             # The normal Crop entry point must expose both persistence choices
             # inside the crop dialog, so Overwrite is not a hidden pre-crop mode.
@@ -92,6 +93,7 @@ class LanternVisualFeaturesE2E(unittest.TestCase):
             card=page.locator('.card[data-rel="StaleCrop/sample.png"]');card.wait_for(timeout=15000)
             page.evaluate('() => {if(state.previewPane)togglePreviewPane();}')
             card.locator('.card-main').click()
+            page.get_by_role('button',name='✂ Crop').click()
             page.locator('#modal.show.media-image').wait_for()
             page.locator('#modalCropOverwriteBtn').click()
             dialog=page.get_by_role('dialog',name='Crop image');dialog.wait_for(timeout=15000)

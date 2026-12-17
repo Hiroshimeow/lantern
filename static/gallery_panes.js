@@ -665,7 +665,7 @@
       .forEach(x => { x.hidden = x !== el; });
     if (cur.kind === 'image') {
       showOnly(rec.img);
-      if (rec.img.dataset.path !== cur.path) { rec.img.src = url; rec.img.dataset.path = cur.path; }
+      if (rec.img.dataset.path !== cur.path) { rec.img.src = url + '?v=' + Date.now(); rec.img.dataset.path = cur.path; }
     } else if (cur.kind === 'video') {
       showOnly(rec.video);
       if (rec.video.dataset.path !== cur.path) { rec.video.src = url; rec.video.dataset.path = cur.path; }
@@ -722,6 +722,8 @@
       showing: true,
     };
     if (panelContent[target].kind !== 'markdown') panelContent[target].mode = 'preview';
+    // Explicit open revalidates media (external overwrite must show).
+    if (panelHosts[target]?.img) panelHosts[target].img.dataset.path = '';
     savePanelContent();
     renderPanelContent(target);
     activatePane(target);
@@ -860,7 +862,14 @@
         const f = focusedPanelContent(); if (f) closePanelContent(f.panel);
       }),
     ]);
-    sharedToolbar.append(back, label, modes, diffOps, doc, format, panelOps);
+    const imageOps = group('Image (focused panel)', [
+      mk('✂ Crop', 'Open image viewer / crop for focused panel', () => {
+        const f = focusedPanelContent(); if (!f) return;
+        const name = String(f.cur.path).split('/').pop() || f.cur.path;
+        window.openPreview?.('image', fileUrlFor(f.cur.path), name, f.cur.path);
+      }),
+    ], 'image-only');
+    sharedToolbar.append(back, label, modes, diffOps, doc, format, imageOps, panelOps);
     bar.appendChild(sharedToolbar);
   }
   function syncSharedToolbar() {
@@ -877,6 +886,7 @@
     }
     const isMd = f.cur.kind === 'markdown';
     sharedToolbar.querySelectorAll('.md-only').forEach(el => { el.hidden = !isMd; });
+    sharedToolbar.querySelectorAll('.image-only').forEach(el => { el.hidden = f.cur.kind !== 'image'; });
     // Preview is clean reading (Duong bug 2026-12-16): Save/Wrap/Version
     // and all formatting tools appear only in Edit/Source mode. The mode
     // switch itself stays so the user can enter Edit.
