@@ -127,6 +127,10 @@ class Handler(
         if use_gzip:
             self.send_header("Content-Encoding", "gzip")
         out_extra = dict(extra) if extra else {}
+        # HTML/JSON must never be heuristically cached: a stale index page
+        # pins old versioned assets and looks like 'nothing changed'.
+        if ctype.split(';',1)[0].strip().lower() in ('text/html','application/json') and not any(k.lower()=='cache-control' for k in out_extra):
+            out_extra['Cache-Control'] = 'no-store'
         if compressible:
             vary_key = next((k for k in out_extra if k.lower() == "vary"), None)
             if vary_key:

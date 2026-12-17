@@ -52,6 +52,21 @@ def _get_cancel_lock(upload_id: str) -> threading.Lock:
         return lock
 
 
+_BUILD_STAMP = None
+
+
+def _build_stamp() -> str:
+    global _BUILD_STAMP
+    if _BUILD_STAMP is None:
+        try:
+            from lantern import updater
+            head = str(updater.status(fetch=False).get('head') or '')
+        except Exception:
+            head = ''
+        _BUILD_STAMP = head[:7] or 'dev'
+    return _BUILD_STAMP
+
+
 class FilesRoutes:
     def api_list(self, query: str) -> None:
         qs = urllib.parse.parse_qs(query)
@@ -1247,6 +1262,7 @@ class FilesRoutes:
         esc_title = self.app.files.html_escape(self.app.config.title)
         esc_root = self.app.files.html_escape(str(self.app.config.root))
         esc_rel = self.app.files.html_escape(rel)
+        build_stamp = _build_stamp()
         body = f"""
 <div class="app explorer-app">
   <header class="top" id="topHeader">
@@ -1469,6 +1485,7 @@ class FilesRoutes:
     <span id="statusSel" class="status-sep hidden"></span>
     <span id="statusClip" class="status-clip hidden"></span>
     <span class="status-grow"></span>
+    <span id="buildStamp" class="status-hint" title="Lantern build (git HEAD)">build {build_stamp}</span>
     <span id="statusHint" class="status-hint">F2 Rename · Ctrl+C/X/V · Ctrl+L Address · Space Preview</span>
     <button type="button" id="sysTelemetryPill" class="sys-telemetry-pill" onclick="refreshSysTelemetry()" title="System GPU / VRAM / CPU / RAM" aria-label="Refresh system telemetry">💻 <span>System</span></button>
   </footer>
