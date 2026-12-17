@@ -24,13 +24,33 @@ def git(cwd, *args):
 
 
 class UpdaterFixture(unittest.TestCase):
-    def test_env_strips_git_ssl_overrides_and_disables_terminal_prompt(self):
-        names = ("GIT_SSL_NO_VERIFY", "GIT_SSL_CERT", "GIT_SSL_KEY", "GIT_SSL_CAINFO")
+    def test_env_strips_command_config_and_repository_overrides(self):
+        names = (
+            "PYTHONHOME", "PYTHONPATH", "GIT_SSL_NO_VERIFY", "GIT_SSL_CERT",
+            "GIT_SSL_KEY", "GIT_SSL_CAINFO", "GIT_SSH", "GIT_SSH_COMMAND",
+            "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_EXEC_PATH",
+            "GIT_TEMPLATE_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_WORK_TREE",
+            "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_EXTERNAL_DIFF",
+            "GIT_PAGER", "PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+        )
         supplied = {name: "inherited-value" for name in names}
+        supplied.update({
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "!arbitrary-command",
+            "GIT_TRACE_PACKET": "trace-target",
+            "GIT_AUTHOR_NAME": "Preserved Author",
+            "HTTPS_PROXY": "http://proxy.example:8080",
+        })
         with patch.dict(os.environ, supplied, clear=False):
             env = updater._env()
         for name in names:
             self.assertNotIn(name, env)
+        for name in ("GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_TRACE_PACKET"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["GIT_AUTHOR_NAME"], "Preserved Author")
+        self.assertEqual(env["HTTPS_PROXY"], "http://proxy.example:8080")
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
 
     def test_fetch_calls_force_tls_and_disable_ext_transport(self):

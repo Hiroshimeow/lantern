@@ -38,12 +38,20 @@ def repo_dir() -> Path:
 
 def _env() -> dict[str, str]:
     env = dict(os.environ)
-    env.pop("PYTHONHOME", None)
-    env.pop("PYTHONPATH", None)
-    env.pop("GIT_SSL_NO_VERIFY", None)
-    env.pop("GIT_SSL_CERT", None)
-    env.pop("GIT_SSL_KEY", None)
-    env.pop("GIT_SSL_CAINFO", None)
+    for name in (
+        "PYTHONHOME", "PYTHONPATH", "GIT_SSL_NO_VERIFY", "GIT_SSL_CERT",
+        "GIT_SSL_KEY", "GIT_SSL_CAINFO", "GIT_SSH", "GIT_SSH_COMMAND",
+        "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_WORK_TREE",
+        "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_EXTERNAL_DIFF",
+        "GIT_PAGER", "PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+    ):
+        env.pop(name, None)
+    for name in tuple(env):
+        if name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_TRACE")):
+            env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
