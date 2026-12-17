@@ -7678,6 +7678,7 @@
     e.preventDefault();
     void save(true);
   });
+  window.__lanternMdVisualUnsaved = () => Boolean(view.active && !matchesLastSaved(getEditorText()));
   window.addEventListener('beforeunload', e => {
     if (!view.active || matchesLastSaved(getEditorText())) return;
     e.preventDefault();

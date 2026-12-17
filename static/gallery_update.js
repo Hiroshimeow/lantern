@@ -43,6 +43,19 @@
   }
   async function apply() {
     if (busy) return;
+    let editorUnsaved = false;
+    try {
+      const pagedUnsaved = Boolean(window.__lanternMdPaged?.hasUnsaved?.());
+      const visualUnsaved = Boolean(window.__lanternMdVisualUnsaved?.());
+      editorUnsaved = pagedUnsaved || visualUnsaved;
+    } catch (_) {
+      editorUnsaved = true;
+    }
+    if (editorUnsaved) {
+      const msg = $('updateStatus');
+      if (msg) msg.textContent = 'Unsaved Markdown editor changes detected. Save or discard editor changes first, then retry update.';
+      return;
+    }
     if (!confirm('Update Lantern now? The server will restart. Uncommitted tracked changes block the update; nothing is stashed.')) return;
     busy = true;
     const msg = $('updateStatus'); if (msg) msg.textContent = 'Updating: fetching / pulling / syncing / restarting…';

@@ -303,6 +303,37 @@ class UpdaterFixture(unittest.TestCase):
                         js.index("!['idle','done'].includes(state.phase)"))
         self.assertIn("state.stderr_tail", js)
 
+    def test_frontend_update_apply_blocks_unsaved_editors(self):
+        gallery = (ROOT / "static" / "gallery_update.js").read_text(encoding="utf-8")
+        apply = gallery[gallery.index("async function apply()"):
+                        gallery.index("\n  function init()")]
+        paged_check = "window.__lanternMdPaged?.hasUnsaved?.()"
+        visual_check = "window.__lanternMdVisualUnsaved?.()"
+        self.assertIn(paged_check, apply)
+        self.assertIn(visual_check, apply)
+        self.assertLess(apply.index(paged_check), apply.index("confirm("))
+        self.assertLess(apply.index(visual_check), apply.index("confirm("))
+        self.assertLess(apply.index("Save or discard"), apply.index("confirm("))
+        self.assertLess(apply.index("if (editorUnsaved)"), apply.index("busy = true"))
+        self.assertLess(apply.index("return;", apply.index("if (editorUnsaved)")), apply.index("confirm("))
+        self.assertLess(apply.index("confirm("), apply.index("fetchJson('/api/update/apply'"))
+        self.assertIn("catch", apply)
+        self.assertIn("return;", apply)
+
+        visual = (ROOT / "static" / "markdown_visual_shell.js").read_text(encoding="utf-8")
+        self.assertIn(
+            "window.__lanternMdVisualUnsaved = () => Boolean(view.active && !matchesLastSaved(getEditorText()));",
+            visual,
+        )
+        self.assertLess(
+            visual.index("window.__lanternMdVisualUnsaved ="),
+            visual.index("window.addEventListener('beforeunload'"),
+        )
+        self.assertIn(
+            "if (!view.active || matchesLastSaved(getEditorText())) return;",
+            visual,
+        )
+
     def test_trusted_client(self):
         self.assertTrue(updater.trusted_client("127.0.0.1"))
         self.assertTrue(updater.trusted_client("192.168.1.5"))
