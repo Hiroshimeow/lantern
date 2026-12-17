@@ -630,11 +630,12 @@ class WebSocketHub:
                                 "exitCode": message.get("exitCode"),
                             }
         for peer in peers:
-            if (
-                (msg_type.startswith("terminal_") or msg_type.startswith("chat_"))
-                and not getattr(peer, "can_terminal", lambda: True)()
-            ):
+            if msg_type.startswith("terminal_") and not getattr(peer, "can_terminal", lambda: True)():
                 continue
+            if msg_type.startswith("chat_"):
+                can_bot = getattr(peer, "can_bot", None) or getattr(peer, "can_terminal", lambda: True)
+                if not can_bot():
+                    continue
             pi_payload = pi_payloads.get(peer)
             if pi_payload is not None:
                 with self._pi_order_lock(peer):
@@ -792,7 +793,8 @@ def _legacy_snapshot_payload(terminal):
             "output": {k: s[-20000:] for k, s in output.items()}}, truncated
 
 
-def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None):
+def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None,
+            access_controller=None, device_credential='', access_session_id=''):
     if not same_origin(handler):
         handler.send_error(403, "WebSocket Origin must match Host")
         return
@@ -820,6 +822,9 @@ def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None):
     handler.send_header("Upgrade", "websocket")
     handler.send_header("Connection", "Upgrade")
     handler.send_header("Sec-WebSocket-Accept", accept)
+    for cookie in getattr(handler, "_pending_cookies", []):
+        handler.send_header("Set-Cookie", cookie)
+    handler._pending_cookies = []
     handler.end_headers()
 
     peer = WebSocketPeer(handler)
@@ -827,8 +832,26 @@ def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None):
     # Cookie is captured at handshake; every command/broadcast checks the
     # current expiry/revocation with the same immutable request credentials.
     peer.auth_token = access.cookie_token(handler.headers.get("Cookie", "")) if access else ""
-    peer.can_terminal = (lambda: access.permitted(
-        handler.client_address[0], handler.headers.get("Cookie", ""))) if access else (lambda: True)
+    def _access_info():
+        if access_controller is None:
+            return {"role": "admin", "scopes": ["read", "write", "terminal", "bot"]}
+        return access_controller.session_info(
+            handler.client_address[0], device_credential, access_session_id)
+    peer.access_info = _access_info
+    def _can_scope(scope):
+        info = _access_info()
+        if info.get("role") == "admin":
+            # Admin (localhost/Tailscale) still obeys the existing
+            # terminal-password gate for terminal/bot.
+            return bool(access.permitted(
+                handler.client_address[0], handler.headers.get("Cookie", ""))) if access else True
+        # Paired: scope comes only from the unlock grant (full YAML
+        # password via the terminal popup); re-checked per message so
+        # lock/revoke/relock bite mid-connection.
+        return scope in (info.get("scopes") or [])
+    peer.can_scope = _can_scope
+    peer.can_terminal = lambda: _can_scope("terminal")
+    peer.can_bot = lambda: _can_scope("bot")
     # Explicit URL version avoids timer races when a LAN client is slow to send.
     if urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query).get("v") == ["2"]:
         peer.protocol = "v2"
@@ -856,14 +879,22 @@ def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None):
         if access is not None:
             is_local = access.is_local(handler.client_address[0]) if hasattr(access, "is_local") else False
             lan_sessions = access.active_lan_sessions() if (is_local and hasattr(access, "active_lan_sessions")) else 0
+            info = peer.access_info()
+            is_admin = info.get("role") == "admin"
             peer.send({
                 "type": "terminal_auth",
-                "required": access.required(handler.client_address[0]),
+                "required": (access.required(handler.client_address[0])
+                             if is_admin else not peer.can_terminal()),
                 "authenticated": peer.can_terminal(),
-                "configured": access.configured,
+                "configured": (access.configured if is_admin
+                               else bool(info.get("full_password_configured"))),
                 "isLocal": is_local,
                 "lanSessions": lan_sessions,
                 "lanLocked": bool(getattr(access, "lan_locked", False)),
+                "accessRole": info.get("role"),
+                "accessScopes": info.get("scopes", []),
+                "fullPasswordConfigured": bool(info.get("full_password_configured")),
+                "accessLockEngaged": bool(info.get("lock_engaged")),
             })
         with terminal.lock:
             # Never reveal terminal metadata to unauthenticated LAN clients.
@@ -993,17 +1024,30 @@ def dispatch(peer, msg, terminal, scm, hub=None, chat=None, pi=None):
     if not isinstance(msg, dict):
         raise ValueError("message must be an object")
     typ = str(msg.get("type") or "")
-    if (
-        (
-            typ.startswith("terminal_")
-            or typ.startswith("chat_")
-            or typ.startswith("pi_session_")
-        )
-        and not getattr(peer, "can_terminal", lambda: True)()
-    ):
-        raise PermissionError(
-            "Terminal locked: enter the password on the host-issued sign-in form"
-        )
+    can_scope = getattr(peer, "can_scope", None)
+    if typ.startswith("chat_"):
+        allowed = can_scope("bot") if can_scope else getattr(peer, "can_terminal", lambda: True)()
+        if not allowed:
+            raise PermissionError(
+                "Terminal locked: enter the password on the host-issued sign-in form"
+            )
+    elif typ.startswith("terminal_") or typ.startswith("pi_session_"):
+        if not getattr(peer, "can_terminal", lambda: True)():
+            raise PermissionError(
+                "Terminal locked: enter the password on the host-issued sign-in form"
+            )
+    elif typ.startswith("scm_"):
+        # SCM status/history/diff are read; commit is write. Admin peers
+        # keep the existing terminal-password gate via can_scope.
+        needed = "write" if typ == "scm_commit" else "read"
+        allowed = can_scope(needed) if can_scope else getattr(peer, "can_terminal", lambda: True)()
+        # Read-scope SCM for paired-read must not require the terminal
+        # password: can_scope('read') is True for paired, and for admin
+        # it follows terminal auth (existing behaviour for Git view).
+        if not allowed:
+            raise PermissionError(
+                "Terminal locked: enter the password on the host-issued sign-in form"
+            )
     if typ.startswith("chat_") and chat is None:
         raise RuntimeError("LanternBot is not initialized")
     root_chat = chat

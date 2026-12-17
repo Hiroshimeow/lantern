@@ -176,6 +176,8 @@ def verify_full_password(password: Any, encoded: Any) -> bool:
 @dataclass
 class RelayAccessConfig:
     publish: bool = False
+    device_id: str = ""
+    device_name: str = ''
     full_password_hash: str = ""
     full_scopes: tuple = DEFAULT_FULL_SCOPES
     unlock_ttl_minutes: int = 30
@@ -201,6 +203,8 @@ class RelayAccessConfig:
         access = relay.get("access") if isinstance(relay.get("access"), dict) else {}
         admin = relay.get("admin") if isinstance(relay.get("admin"), dict) else {}
         cfg.publish = relay.get("publish") is True
+        cfg.device_id = str(relay.get("device_id") or "").strip()[:128]
+        cfg.device_name = str(relay.get("device_name") or "").strip()[:80]
         raw_hash = access.get("full_password_hash")
         cfg.full_password_hash = raw_hash.strip() if isinstance(raw_hash, str) else ""
         if cfg.full_password_hash and not cfg.password_configured:
@@ -273,7 +277,7 @@ _READ_GET_ROUTES = frozenset({
 #: Reachable without pairing (pair screen + pair request + whoami only).
 UNPAIRED_ROUTES = frozenset({
     "/pair", "/favicon.ico", "/api/access/session", "/api/access/pair/request",
-    "/api/access/pair/status",
+    "/api/access/pair/status", "/api/identity",
 })
 
 
@@ -305,8 +309,14 @@ def required_scope(method: str, path: str) -> Optional[str]:
         return SETTINGS
     if path in ("/api/lan-settings", "/api/sysstats"):
         return SECURITY_ADMIN
+    if path == "/api/terminal/auth":
+        # Paired-read must see the lock state to render the existing
+        # terminal popup (where the full password is entered).
+        return READ
     if path.startswith("/api/terminal/"):
         return TERMINAL
+    if path == "/api/update/status":
+        return READ
     if path in ("/api/upload/check", "/api/upload/status"):
         return WRITE
     if method in ("GET", "HEAD"):
@@ -362,6 +372,7 @@ class AccessController:
         self._codes: dict[str, dict] = {}          # code_id -> record (hash only)
         self._pending: dict[str, dict] = {}        # pending_id -> pair request
         self._unlock_failures: dict[str, list] = {}
+        self._last_state_save = 0.0
         self._unlock_locked_until: dict[str, float] = {}
         self._lock_engaged = bool(config.lock_engaged)
         self._lock_scope = config.lock_scope
@@ -385,12 +396,21 @@ class AccessController:
             if data.get("lock_scope") in ("full", "all"):
                 self._lock_scope = data["lock_scope"]
 
-    def _save_state(self) -> None:
+    def _save_state(self, *, force: bool = True) -> None:
         if not self.state_path:
+            return
+        now = self._now()
+        if not force and now - self._last_state_save < 3600:
             return
         payload = {"devices": self._devices, "lock_engaged": self._lock_engaged,
                    "lock_scope": self._lock_scope}
-        _atomic_write(self.state_path, json.dumps(payload, indent=1).encode())
+        try:
+            _atomic_write(self.state_path, json.dumps(payload, indent=1).encode())
+            self._last_state_save = now
+        except OSError:
+            # In-memory state stays authoritative for this process; a
+            # read-only config dir must not 500 every paired request.
+            pass
 
     def _update_yaml(self, mutate: Callable[[dict], None]) -> None:
         if not self.yaml_path or yaml is None:
@@ -639,7 +659,7 @@ class AccessController:
                 self._sessions[sid] = session
             session.origin = origin
             session.last_seen = now
-            self._save_state()
+            self._save_state(force=False)
             return token_id, session
 
     def _session_scopes(self, session: _Session) -> frozenset:

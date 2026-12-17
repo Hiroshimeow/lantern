@@ -448,6 +448,152 @@
     }
     return decision;
   }
+
+  /* ---- Relay access panel: pairing / unlock / admin lock ---- */
+  let accessEl = null, accessInfo = null;
+  async function accessApi(path, body) {
+    const res = await window.fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      credentials: 'same-origin', cache: 'no-store',
+      headers: {'Content-Type': 'application/json'},
+      body: body === undefined ? undefined : JSON.stringify(body || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {ok: res.ok, status: res.status, data};
+  }
+  function accessButton(id, label, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.id = id; btn.className = 'workspace-mini';
+    btn.textContent = label;
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+  async function refreshAccess() {
+    if (!accessEl) return;
+    const {data} = await accessApi('/api/access/session');
+    accessInfo = data;
+    accessEl.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'workspace-title';
+    head.textContent = 'Access (pair / full / lock)';
+    const role = document.createElement('div');
+    role.id = 'accessRole'; role.className = 'workspace-detail';
+    role.textContent = `Role: ${data.role || '?'} (${data.origin || ''}) · scopes: ${(data.scopes || []).join(', ') || '—'}`
+      + (data.lock_engaged ? ` · 🔒 lock ${data.lock_scope}` : '')
+      + (data.full_password_configured ? ' · full password: đã đặt' : ' · full password: chưa đặt (full đang khóa)');
+    accessEl.append(head, role);
+    const note = document.createElement('div');
+    note.id = 'accessNote'; note.className = 'workspace-detail';
+    const say = text => { note.textContent = text; };
+    if (data.role === 'admin') {
+      const codeOut = document.createElement('div');
+      codeOut.id = 'accessCode'; codeOut.className = 'workspace-detail';
+      accessEl.append(accessButton('accessIssueBtn', 'Tạo pairing code (5 phút)', async () => {
+        const kind = window.confirm('OK = code QR 8 ký tự, Cancel = code số 6 ký tự') ? 'qr' : 'manual';
+        const r = await accessApi('/api/access/pair/issue', {kind});
+        codeOut.textContent = r.ok
+          ? `Code: ${r.data.code} (hết hạn sau ${Math.round(r.data.expires_in / 60)} phút) — thiết bị mở /pair nhập code này.`
+          : `Lỗi: ${r.data.error || r.status}`;
+        refreshAccessLists(say);
+      }), codeOut);
+      const pendingEl = document.createElement('div'); pendingEl.id = 'accessPending';
+      const devicesEl = document.createElement('div'); devicesEl.id = 'accessDevices';
+      accessEl.append(pendingEl, devicesEl);
+      accessEl.append(
+        accessButton('accessLockBtn', data.lock_engaged ? 'Mở admin lock' : '🔒 Lock full', async () => {
+          const r = await accessApi('/api/access/lock',
+            {engaged: !data.lock_engaged, scope: 'full'});
+          say(r.ok ? `Lock: ${r.data.lock_engaged}` : `Lỗi: ${r.data.error || r.status}`);
+          refreshAccess();
+        }),
+        accessButton('accessLockAllBtn', '🔒 Lock all (cắt cả read)', async () => {
+          const r = await accessApi('/api/access/lock', {engaged: true, scope: 'all'});
+          say(r.ok ? 'Đã lock all.' : `Lỗi: ${r.data.error || r.status}`);
+          refreshAccess();
+        }),
+        accessButton('accessSetPasswordBtn', 'Đặt mật khẩu full (YAML)', async () => {
+          const value = window.prompt('Mật khẩu full mới (trống = xoá, full sẽ khóa). Chỉ lưu hash Argon2id vào YAML:');
+          if (value === null) return;
+          const r = await accessApi('/api/access/set-password', {password: value});
+          say(r.ok ? `Full password configured: ${r.data.full_password_configured}`
+                   : `Lỗi: ${r.data.error || r.status}`);
+          refreshAccess();
+        }),
+        accessButton('accessPublishBtn', 'Publish relay on/off', async () => {
+          const r = await accessApi('/api/access/publish',
+            {publish: !window.confirm('OK = publish ON, Cancel = OFF (cắt session relay)')});
+          say(r.ok ? `Publish: ${r.data.publish}` : `Lỗi: ${r.data.error || r.status}`);
+        }),
+      );
+      refreshAccessLists(say);
+    } else if (String(data.role || '').startsWith('paired')) {
+      accessEl.append(
+        accessButton('accessUnlockBtn', '🔓 Unlock full (mật khẩu)', async () => {
+          const value = window.prompt('Mật khẩu full (cũng nhập được ở popup Terminal):');
+          if (!value) return;
+          const r = await accessApi('/api/access/unlock', {password: value});
+          say(r.ok ? `Đã unlock: ${(r.data.scopes || []).join(', ')}`
+                   : `Unlock bị từ chối: ${r.data.error || r.status}`);
+          refreshAccess();
+        }),
+        accessButton('accessRelockBtn', '🔒 Relock (về read)', async () => {
+          await accessApi('/api/access/relock', {});
+          refreshAccess();
+        }),
+      );
+    } else {
+      const link = document.createElement('a');
+      link.href = '/pair'; link.textContent = 'Pair thiết bị này →';
+      accessEl.append(link);
+    }
+    accessEl.append(note);
+  }
+  async function refreshAccessLists(say) {
+    const pendingEl = document.getElementById('accessPending');
+    const devicesEl = document.getElementById('accessDevices');
+    if (pendingEl) {
+      const r = await accessApi('/api/access/pair/pending', {});
+      pendingEl.replaceChildren();
+      for (const item of (r.data.pending || [])) {
+        const row = document.createElement('div');
+        row.className = 'workspace-row';
+        const label = document.createElement('span');
+        label.textContent = `⏳ ${item.device_name} (${item.fingerprint || 'no-fp'})`;
+        const approve = accessButton('', 'Duyệt', async () => {
+          const res = await accessApi('/api/access/pair/approve', {pending_id: item.pending_id});
+          say(res.ok ? `Đã duyệt ${item.device_name} (token 90 ngày).` : `Lỗi: ${res.data.error || res.status}`);
+          refreshAccess();
+        });
+        approve.dataset.approvePending = item.pending_id;
+        const reject = accessButton('', 'Từ chối', async () => {
+          await accessApi('/api/access/pair/reject', {pending_id: item.pending_id});
+          refreshAccess();
+        });
+        row.append(label, approve, reject);
+        pendingEl.append(row);
+      }
+    }
+    if (devicesEl) {
+      const r = await accessApi('/api/access/devices', {});
+      devicesEl.replaceChildren();
+      for (const dev of (r.data.devices || [])) {
+        if (dev.revoked) continue;
+        const row = document.createElement('div');
+        row.className = 'workspace-row';
+        const label = document.createElement('span');
+        label.textContent = `📱 ${dev.name || dev.token_id}`;
+        const revoke = accessButton('', 'Revoke', async () => {
+          const res = await accessApi('/api/access/revoke', {token_id: dev.token_id});
+          say(res.ok ? `Đã revoke ${dev.name || dev.token_id}.` : `Lỗi: ${res.data.error || res.status}`);
+          refreshAccess();
+        });
+        revoke.dataset.revokeDevice = dev.token_id;
+        row.append(label, revoke);
+        devicesEl.append(row);
+      }
+    }
+  }
+
   function mount() {
     if (document.getElementById('workspaceBtn')) return;
     const wrap = document.createElement('div');
@@ -486,10 +632,12 @@
     overrideLabel.append(select);
     detailEl = document.createElement('div');
     detailEl.id = 'workspaceRouteDetail'; detailEl.className = 'workspace-detail';
-    panel.append(title, listEl, add, overrideLabel, detailEl);
+    accessEl = document.createElement('div');
+    accessEl.id = 'workspaceAccess';
+    panel.append(title, listEl, add, overrideLabel, detailEl, accessEl);
     badgeEl.addEventListener('click', () => {
       panel.hidden = !panel.hidden;
-      if (!panel.hidden) { renderList(); renderBadge(); }
+      if (!panel.hidden) { renderList(); renderBadge(); refreshAccess(); }
     });
     wrap.append(panel, badgeEl);
     document.body.append(wrap);
@@ -504,6 +652,8 @@
     });
   }
   api.switchWorkspace = switchWorkspace;
+  api.refreshAccess = refreshAccess;
+  api.accessApi = accessApi;
   api.probeAll = probeAll;
   api.mount = mount;
   window.LanternWorkspace = api;

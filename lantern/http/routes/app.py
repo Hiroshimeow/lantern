@@ -18,13 +18,23 @@ class AppRoutes:
         is_local = access.is_local(ip) if hasattr(access, "is_local") else False
         lan_sessions = access.active_lan_sessions() if hasattr(access, "active_lan_sessions") else 0
         lan_locked = bool(getattr(access, "lan_locked", False))
+        info = self._access_session_info() if hasattr(self, "_access_session_info") else {}
+        is_admin = info.get("role", "admin") == "admin"
+        scopes = info.get("scopes") or []
+        authenticated = (access.permitted(ip, self.headers.get("Cookie", ""))
+                         if is_admin else "terminal" in scopes)
         self.send_bytes(200, self.app.files.json_dumps({
-            "required": access.required(ip),
-            "authenticated": access.permitted(ip, self.headers.get("Cookie", "")),
-            "configured": access.configured,
+            "required": access.required(ip) if is_admin else not authenticated,
+            "authenticated": authenticated,
+            "configured": (access.configured if is_admin
+                           else bool(info.get("full_password_configured"))),
             "isLocal": is_local,
             "lanSessions": lan_sessions if is_local else 0,
             "lanLocked": lan_locked,
+            "accessRole": info.get("role", "admin"),
+            "accessScopes": scopes,
+            "fullPasswordConfigured": bool(info.get("full_password_configured")),
+            "accessLockEngaged": bool(info.get("lock_engaged")),
         }).encode("utf-8"), "application/json; charset=utf-8", {"Cache-Control": "no-store"})
 
     def api_terminal_login(self) -> None:

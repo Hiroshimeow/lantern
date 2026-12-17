@@ -3,12 +3,13 @@ import argparse
 import mimetypes
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
 import yaml
 
 from .bot_config import LanternBotConfig
+from .relay_access import RelayAccessConfig
 
 APP_NAME = "LAN Drive OneFile"
 DEFAULT_PORT = int(os.environ.get("LAN_DRIVE_PORT", "9999"))
@@ -126,6 +127,7 @@ class AppConfig:
     upload_parallel: int = 3
     upload_conflict: str = "ask"
     lantern_bot: LanternBotConfig = LanternBotConfig()
+    relay_access: RelayAccessConfig = field(default_factory=RelayAccessConfig)
 
 def config_file_default_path() -> Path:
     try:
@@ -216,6 +218,10 @@ def write_config_file(cfg: "AppConfig") -> None:
     cfg.config_path.parent.mkdir(parents=True, exist_ok=True)
     data = config_to_dict(cfg, include_secrets=True)
     current = load_simple_yaml(cfg.config_path)
+    if isinstance(current.get("relay"), dict):
+        # Relay access (full-password hash, lock, publish) is owned by
+        # AccessController in this same YAML; never drop it on rewrite.
+        data["relay"] = current["relay"]
     password_hash = current.get("terminal_password_hash")
     if isinstance(password_hash, str):
         data["terminal_password_hash"] = password_hash
@@ -402,4 +408,5 @@ def build_config(args: argparse.Namespace) -> AppConfig:
         upload_parallel=max(1, min(int(data.get("upload_parallel") or 3), 8)),
         upload_conflict=normalize_conflict(data.get("upload_conflict")),
         lantern_bot=LanternBotConfig.from_mapping(data.get("lantern_bot")),
+        relay_access=RelayAccessConfig.from_dict(loaded),
     )

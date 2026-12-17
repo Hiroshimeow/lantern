@@ -125,3 +125,25 @@ lantern_bot:
     Read and edit the real file directly; md_temp is only a read-only diff
     checkpoint. Ctrl+S accepts current real-file contents into md_temp.
     Do not modify the private md_temp directory yourself.
+
+# --- Relay access (pairing / paired-read / full unlock / admin lock) ---
+# localhost + Tailscale peers are admin. Every other device (LAN/relay)
+# must pair first (Workspace -> Access -> pairing code, device opens
+# /pair; code single-use 5 min, admin approves, token 90 days) and gets
+# READ only. Full (write/terminal/bot/update) needs the full password,
+# entered in the existing Terminal popup; only its Argon2id hash lives
+# here (set it from localhost/Tailscale: Workspace -> Access). With no
+# full_password_hash, full stays locked for paired devices.
+# relay:
+#   publish: false            # relay exposure on/off (deploy later)
+#   device_id: ""             # stable host id for /api/identity + QR
+#   device_name: ""           # shown on the pair screen
+#   admin:
+#     tailscale_ips: []       # optional allowlist tightening Tailscale admin
+#   access:
+#     full_password_hash: ""  # argon2id$... (never plaintext)
+#     full_scopes: [write, terminal, bot, update]
+#     unlock_ttl_minutes: 30
+#     unlock_idle_minutes: 10
+#     lock_engaged: false     # admin lock (full | all)
+#     lock_scope: full

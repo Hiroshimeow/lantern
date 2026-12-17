@@ -1,6 +1,8 @@
 
 import getpass
+import hashlib
 import os
+import socket
 import shutil
 import sys
 import threading
@@ -20,6 +22,7 @@ from .pi_sessions import PiSessionRegistry
 from .scm import ScmService
 from .terminal_auth import TerminalAccess, hash_password, update_password_yaml
 from .ws import WebSocketHub
+from .relay_access import AccessController
 from .live_markdown import LiveMarkdownStore
 
 try:
@@ -50,6 +53,7 @@ class Application:
     heavy_preview_slots: threading.BoundedSemaphore
     static_dir: Path
     pi_native: PiSessionRegistry | None = None
+    access: AccessController | None = None
     _closed: bool = False
 
     def close(self):
@@ -92,6 +96,16 @@ def make_application(config: AppConfig, *, no_password: bool = False,
                       files, media, views, crop, plugin,
                       threading.BoundedSemaphore(value=2),
                       (Path(__file__).resolve().parents[1] / "static").resolve())
+    # Relay access enforcement (pairing / paired-read / full unlock /
+    # admin lock). State (device token hashes) lives beside the YAML
+    # config unless LANTERN_RELAY_STATE overrides it.
+    relay_state = os.environ.get("LANTERN_RELAY_STATE") or str(
+        config.config_path.parent / ".lantern-relay-access.json")
+    host_device_id = config.relay_access.device_id or "lantern-" + hashlib.sha256(
+        f"{socket.gethostname()}|{config.config_path}".encode()).hexdigest()[:16]
+    app.access = AccessController(
+        config.relay_access, state_path=relay_state,
+        yaml_path=config.config_path, host_device_id=host_device_id)
     # Native Pi sessions use TerminalManager's ConPTY/PTy stream, never RPC.
     # Creating the registry does not launch Pi; native creation is localhost-only.
     pi_entry = shutil.which('pi.cmd' if os.name == 'nt' else 'pi')

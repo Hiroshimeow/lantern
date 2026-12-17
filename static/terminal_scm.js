@@ -15,7 +15,7 @@ function connect(){clearTimeout(S.retry);const ws=new WebSocket((location.protoc
 function onMessage(m){
  if(m.type==='terminal_auth'){
    const isLoc = m.isLocal !== undefined ? !!m.isLocal : ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-   S.auth={required:!!m.required,authenticated:!!m.authenticated,configured:!!m.configured,isLocal:isLoc,lanSessions:Number(m.lanSessions||0),lanLocked:!!m.lanLocked};
+   S.auth={required:!!m.required,authenticated:!!m.authenticated,configured:!!m.configured,isLocal:isLoc,lanSessions:Number(m.lanSessions||0),lanLocked:!!m.lanLocked,accessRole:m.accessRole||'',fullPasswordConfigured:!!m.fullPasswordConfigured};
    if(terminalLocked()){
      for(const id of [...S.terms.keys()])dispose(id,false);
      S.termListReady=false;S.autoOpenPending=false;
@@ -88,9 +88,13 @@ function updateAuthUI(){
   if(locked){
     const hint=q('#lxTermAuthHint');
     if(hint){
-      hint.textContent=S.auth.configured
-        ?'Password is required by the Lantern host. Enter password to unlock Terminal & Lanbot.'
-        :'Terminal password not configured on the host. Run: python main.py --set-terminal-password, then restart Lantern.';
+      hint.textContent=String(S.auth.accessRole||'').startsWith('paired')
+        ?(S.auth.fullPasswordConfigured
+          ?'Thiết bị đã pair (read). Nhập mật khẩu full để mở ghi/Terminal/Lanbot.'
+          :'Full đang khóa: admin chưa đặt mật khẩu full (localhost/Tailscale → Workspace → Access → Đặt mật khẩu full).')
+        :(S.auth.configured
+          ?'Password is required by the Lantern host. Enter password to unlock Terminal & Lanbot.'
+          :'Terminal password not configured on the host. Run: python main.py --set-terminal-password, then restart Lantern.');
       if(location.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(location.hostname))
         hint.textContent+=' Use an encrypted Tailscale link or HTTPS; ordinary LAN HTTP exposes passwords in transit.';
     }
@@ -105,7 +109,14 @@ async function unlockTerminal(event){
   if(!password)return;
   button.disabled=true;note.textContent='Checking password…';
   try{
-    const response=await fetch('/api/terminal/login',{
+    // Paired device: this popup takes the YAML full password and
+    // exchanges it for the unlock grant (write/terminal/bot scopes).
+    let endpoint='/api/terminal/login';
+    try{
+      const session=await (await fetch('/api/access/session',{credentials:'same-origin',cache:'no-store'})).json();
+      if(String(session.role||'').startsWith('paired'))endpoint='/api/access/unlock';
+    }catch(_){}
+    const response=await fetch(endpoint,{
       method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({password})
     });

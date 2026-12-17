@@ -147,6 +147,9 @@ class Handler(
         self.send_header("Content-Length", str(len(payload)))
         for k, v in out_extra.items():
             self.send_header(k, v)
+        for cookie in getattr(self, "_pending_cookies", []):
+            self.send_header("Set-Cookie", cookie)
+        self._pending_cookies = []
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
@@ -199,6 +202,129 @@ class Handler(
         cc = "public, max-age=31536000, immutable" if has_version else "no-cache"
         return self.serve_static_file(target, cache_control=cc)
 
+
+    # --- Relay access enforcement (pairing / paired-read / full) ---
+    # Origin is classified from the direct TCP peer only; forwarding
+    # headers are never consulted for privilege (spec 4A).
+    def _queue_cookie(self, value: str) -> None:
+        pending = getattr(self, "_pending_cookies", None)
+        if pending is None:
+            pending = self._pending_cookies = []
+        pending.append(value)
+
+    def _cookie_value(self, name: str) -> str:
+        raw = self.headers.get("Cookie", "") or ""
+        if len(raw) > 8192:
+            return ""
+        try:
+            from http.cookies import SimpleCookie
+            jar = SimpleCookie()
+            jar.load(raw)
+            item = jar.get(name)
+            return item.value if item else ""
+        except Exception:
+            return ""
+
+    def _device_credential(self) -> str:
+        auth = (self.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()[:512]
+        return self._cookie_value("lantern_device")[:512]
+
+    def _access_session_cookie(self) -> str:
+        header = (self.headers.get("X-Lantern-Access-Session") or "").strip()
+        return (header or self._cookie_value("lantern_access_session"))[:512]
+
+    def _cookie_flags(self) -> str:
+        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto", "").lower() == "https") else ""
+        return f"; HttpOnly; SameSite=Lax; Path=/{secure}"
+
+    def _queue_session_cookie(self, session_id: str) -> None:
+        if session_id and session_id != self._access_session_cookie():
+            self._queue_cookie(f"lantern_access_session={session_id}{self._cookie_flags()}")
+
+    def _access_session_info(self) -> dict:
+        ctrl = getattr(self.app, "access", None)
+        if ctrl is None:
+            return {"role": "admin", "origin": "admin-local", "scopes": []}
+        info = ctrl.session_info(self.client_address[0], self._device_credential(),
+                                 self._access_session_cookie())
+        self._queue_session_cookie(str(info.get("session_id") or ""))
+        return info
+
+    def _access_gate(self, method: str, path: str) -> bool:
+        ctrl = getattr(self.app, "access", None)
+        if ctrl is None:
+            return True
+        decision = ctrl.authorize(method, path, self.client_address[0],
+                                  token=self._device_credential(),
+                                  session_id=self._access_session_cookie())
+        self._access_decision = decision
+        self._queue_session_cookie(decision.session_id)
+        if decision.allowed:
+            return True
+        if method in ("GET", "HEAD") and not path.startswith("/api/") \
+                and decision.role == "unpaired":
+            # Browser navigation by an unpaired device gets the pair
+            # screen, never file content.
+            self.serve_pair_page()
+            return False
+        self.send_json(decision.status, {
+            "error": decision.reason or "access denied",
+            "role": decision.role, "origin": decision.origin,
+            "required": decision.required,
+        })
+        return False
+
+    def serve_pair_page(self) -> None:
+        target = self.app.static_dir / "pair.html"
+        try:
+            body = target.read_bytes()
+        except OSError:
+            self.send_error(404, "pair page not found"); return
+        self.send_bytes(200, body, "text/html; charset=utf-8",
+                        {"Cache-Control": "no-store"})
+
+    def api_identity(self) -> None:
+        ctrl = getattr(self.app, "access", None)
+        info = self._access_session_info()
+        device_id = ctrl.host_device_id if ctrl else ""
+        from lantern.relay_access import fingerprint as _fp
+        self.send_json(200, {
+            "device_id": device_id,
+            "fingerprint": _fp(device_id),
+            "name": (ctrl.config.device_name if ctrl else "") or self.app.config.title,
+            "title": self.app.config.title,
+            "publish": bool(ctrl.config.publish) if ctrl else False,
+            "role": info.get("role"), "origin": info.get("origin"),
+            "scopes": info.get("scopes", []),
+            "lock_engaged": info.get("lock_engaged", False),
+            "lock_scope": info.get("lock_scope", "full"),
+            "full_password_configured": info.get("full_password_configured", False),
+            "pair_required": info.get("role") == "unpaired",
+        })
+
+    def api_access(self, method: str, path: str) -> None:
+        ctrl = getattr(self.app, "access", None)
+        if ctrl is None:
+            self.send_json(503, {"error": "access controller not ready"}); return
+        body = {}
+        if method == "POST" and int(self.headers.get("Content-Length") or 0) > 0:
+            body = self.read_json(max_bytes=65536)
+        status, payload = ctrl.handle_api(
+            method, path, self.client_address[0], body=body,
+            token=self._device_credential(),
+            session_id=self._access_session_cookie())
+        cred = payload.get("device_token") if isinstance(payload, dict) else None
+        if cred:
+            # 90-day device credential: HttpOnly cookie for the browser;
+            # the body copy is handed out exactly once for API clients.
+            self._queue_cookie(
+                f"lantern_device={cred}; Max-Age={90 * 24 * 60 * 60}{self._cookie_flags()}")
+        if isinstance(payload, dict) and payload.get("session_id"):
+            self._queue_session_cookie(str(payload["session_id"]))
+        self.send_json(status, payload)
+
     def do_HEAD(self) -> None:
         self.do_GET()
 
@@ -210,12 +336,34 @@ class Handler(
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path == "/favicon.ico":
                 self.send_response(204); self.end_headers(); return
+            if parsed.path.startswith("/static/"):
+                return self.serve_app_asset(parsed.path, parsed.query)
+            if parsed.path == "/pair":
+                return self.serve_pair_page()
             if parsed.path == "/ws":
                 if self.app.terminal is None or self.app.scm is None or self.app.terminal_access is None:
                     self.send_error(503, "runtime not initialized"); return
-                return upgrade_websocket(self, self.app.ws, self.app.terminal, self.app.scm, self.app.terminal_access, self.app.bot, self.app.pi_native)
-            if parsed.path.startswith("/static/"):
-                return self.serve_app_asset(parsed.path, parsed.query)
+                # Paired-read may upgrade so the terminal popup can take
+                # the full password; per-message scope gates in ws.py
+                # keep terminal/bot/scm locked until unlock. Unpaired
+                # (or admin lock-all) never upgrades.
+                info = self._access_session_info()
+                if info.get("role") == "unpaired":
+                    self.send_json(401, {"error": info.get("reason") or "pairing required",
+                                         "role": "unpaired", "required": "read"})
+                    return
+                return upgrade_websocket(
+                    self, self.app.ws, self.app.terminal, self.app.scm,
+                    self.app.terminal_access, self.app.bot, self.app.pi_native,
+                    access_controller=getattr(self.app, "access", None),
+                    device_credential=self._device_credential(),
+                    access_session_id=str(info.get("session_id") or self._access_session_cookie()))
+            if not self._access_gate("GET", parsed.path):
+                return
+            if parsed.path == "/api/identity":
+                return self.api_identity()
+            if parsed.path.startswith("/api/access/"):
+                return self.api_access("GET", parsed.path)
             if parsed.path == "/api/terminal/auth":
                 return self.api_terminal_auth()
             if parsed.path == "/api/info":
@@ -307,6 +455,10 @@ class Handler(
                 return
             parsed = urllib.parse.urlsplit(self.path)
             route = parsed.path
+            if not self._access_gate("POST", route):
+                return
+            if route.startswith("/api/access/"):
+                return self.api_access("POST", route)
             if route == "/api/terminal/login": return self.api_terminal_login()
             if route == "/api/terminal/logout": return self.api_terminal_logout()
             if route == "/api/upload": return self.api_upload(parsed.query)
