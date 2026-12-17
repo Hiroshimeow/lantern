@@ -698,7 +698,11 @@ def same_origin(handler):
         parsed = urllib.parse.urlsplit(origin)
     except Exception:
         return False
-    return parsed.scheme in {"http", "https"} and parsed.netloc.lower() == host
+    # Lantern serves plain HTTP only (no TLS/proxy scheme handling), so an
+    # https Origin is cross-origin here and must not pass as same-origin.
+    return (parsed.scheme == "http" and parsed.netloc.lower() == host
+            and not parsed.path.strip("/") and not parsed.query
+            and not parsed.fragment)
 
 
 def _legacy_snapshot_payload(terminal):

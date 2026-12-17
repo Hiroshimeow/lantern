@@ -153,20 +153,31 @@ class P1P2UxRegressions(unittest.TestCase):
             return fa.evaluate("""(txt)=>{const c=[...document.querySelectorAll('td')]
                 .find(c=>c.textContent.trim()===txt&&c.getBoundingClientRect().width>0);
                 if(!c)return null;const r=c.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}""", txt)
-        iframe_box = p.evaluate("""()=>{const f=document.querySelectorAll('iframe')[0];
-            const r=f.getBoundingClientRect();return [r.x,r.y]}""")
-        b1, b2 = cell_box("rowone"), cell_box("rowtwo")
-        self.assertIsNotNone(b1); self.assertIsNotNone(b2)
-        p.mouse.click(iframe_box[0] + b1[0] + 20, iframe_box[1] + b1[1] + b1[3] / 2)
+        def iframe_box():
+            return p.evaluate("""()=>{const f=document.querySelectorAll('iframe')[0];
+                const r=f.getBoundingClientRect();return [r.x,r.y]}""")
+        b1 = cell_box("rowone")
+        self.assertIsNotNone(b1)
+        box = iframe_box()
+        p.mouse.click(box[0] + b1[0] + 20, box[1] + b1[1] + b1[3] / 2)
+        # Recompute geometry after the click because the edit-mode layout
+        # shift invalidates pre-click coordinates (flaky stale boxes).
         fa.wait_for_timeout(800)
-        x, y = iframe_box[0] + b2[0] + 4, iframe_box[1] + b2[1] + b2[3] / 2
+        b2 = cell_box("rowtwo"); box = iframe_box()
+        self.assertIsNotNone(b2)
+        x, y = box[0] + b2[0] + 4, box[1] + b2[1] + b2[3] / 2
         p.mouse.move(x, y); p.mouse.down(); p.mouse.move(x + 52, y, steps=12); p.mouse.up()
-        fa.wait_for_timeout(500)
+        fa.wait_for_function(
+            "() => document.querySelector('.md-selection-focus')?.textContent === 'rowtwo'"
+            " && String(getSelection()).length > 0",
+            timeout=10000)
         sel = fa.evaluate("""()=>({sel:String(getSelection()),
             focus:document.querySelector('.md-selection-focus')?.textContent,
             line:document.documentElement.dataset.mdSelectionLine})""")
         self.assertEqual(sel["focus"], "rowtwo", f"REG-MD-SELECTION-ENDPOINT-FOCUS {sel}")
-        p.keyboard.press("Delete"); fa.wait_for_timeout(1600)
+        p.keyboard.press("Delete")
+        fa.wait_for_function(
+            "() => document.body.innerText.includes('diff hunk')", timeout=10000)
         text = fa.evaluate("()=>document.body.innerText")
         self.assertIn("diff hunk", text, "selection Delete creates diff hunk")
         # image drop (synthetic File drop at document) + lightbox

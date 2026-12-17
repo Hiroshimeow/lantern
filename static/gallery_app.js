@@ -2066,6 +2066,17 @@
 
   // Internal drag source plus background folder/OS upload target.
   if (grid) {
+    grid.addEventListener('keydown', (e) => {
+      // Split mode: Page keys scroll only pane A, instantly like pane B.
+      // The native default animates (smooth) and can escape to siblings.
+      if (!explorerUsesPaneScroll()) return;
+      if (e.key !== 'PageDown' && e.key !== 'PageUp') return;
+      e.preventDefault();
+      const distance = Math.max(1, Math.floor(grid.clientHeight * 0.9));
+      const maxScroll = Math.max(0, grid.scrollHeight - grid.clientHeight);
+      const delta = e.key === 'PageDown' ? distance : -distance;
+      grid.scrollTop = Math.max(0, Math.min(maxScroll, grid.scrollTop + delta));
+    });
     grid.addEventListener('dragstart', (e) => {
       const card = e.target instanceof Element ? e.target.closest('.card[data-rel]') : null;
       const rel = card?.dataset?.rel || '';

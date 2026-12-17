@@ -164,12 +164,26 @@ class PanelRegressionsE2E(unittest.TestCase):
           document.querySelector('#splitPaneB .split-pane-grid').scrollTop]""")
         a_sel = "#paneAContainer #grid"
         b_sel = "#splitPaneB .split-pane-grid"
+
+        def wait_scroll(page, index, threshold, greater=True):
+            # Poll the real scroll position instead of a fixed sleep: native
+            # smooth scrolling starts late under load (flaky 250ms waits).
+            page.wait_for_function(
+                "([index, threshold, greater]) => {"
+                " const values = ["
+                "  document.querySelector('#paneAContainer #grid').scrollTop,"
+                "  document.querySelector('#splitPaneB .split-pane-grid').scrollTop];"
+                " return greater ? values[index] > threshold"
+                "                : values[index] < threshold; }",
+                arg=[index, threshold, greater], timeout=10000)
+            page.wait_for_timeout(300)  # settle, then isolation is asserted
+
         for sel, target_index, other_index in ((a_sel, 0, 1), (b_sel, 1, 0)):
             before = scroll(p)
             box = p.locator(sel).bounding_box()
             p.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             p.mouse.wheel(0, 650)
-            p.wait_for_timeout(250)
+            wait_scroll(p, target_index, before[target_index])
             values = scroll(p)
             self.assertGreater(values[target_index], before[target_index], (sel, before, values))
             self.assertEqual(values[other_index], before[other_index], (sel, before, values))
@@ -177,14 +191,14 @@ class PanelRegressionsE2E(unittest.TestCase):
             p.locator(sel).focus()
             before = scroll(p)
             p.keyboard.press("PageDown")
-            p.wait_for_timeout(250)
+            wait_scroll(p, target_index, before[target_index])
             after = scroll(p)
             self.assertGreater(after[target_index], before[target_index], (sel, before, after))
             self.assertEqual(after[other_index], before[other_index], (sel, before, after))
         before = scroll(p)
         p.locator(b_sel).focus()
         p.keyboard.press("PageUp")
-        p.wait_for_timeout(250)
+        wait_scroll(p, 1, before[1], greater=False)
         after = scroll(p)
         self.assertLess(after[1], before[1], ("PageUp B", before, after))
         self.assertEqual(after[0], before[0], ("PageUp B", before, after))
