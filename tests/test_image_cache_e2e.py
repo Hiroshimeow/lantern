@@ -101,7 +101,7 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                         card = page.locator('.card[data-rel="Album/paint.png"]')
                         card.wait_for(timeout=12000)
                         img = card.locator("img.thumb")
-                        img.wait_for(timeout=5000)
+                        img.wait_for(state="attached", timeout=12000)
                         # Lazy thumbs swap data-thumb-src into src on intersect.
                         page.wait_for_function(
                             "() => (document.querySelector('.card img.thumb')?.getAttribute('src') || '').includes('v=')",

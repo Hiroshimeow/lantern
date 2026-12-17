@@ -913,7 +913,6 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(pending_sysstats.value.method, "GET")
         self.assertEqual(len(held_sysstats_routes), 1)
         # Keep the request in flight so the deliberate navigation cancels this exact GET.
-        self.page.goto("about:blank")
         # A held route can survive navigation on some Chromium builds;
         # aborting it surfaces the same ERR_ABORTED requestfailed event.
         for held in held_sysstats_routes:
@@ -921,6 +920,7 @@ class ListRefreshE2E(unittest.TestCase):
                 held.abort("aborted")
             except Exception:
                 pass
+        self.page.goto("about:blank")
         # requestfailed delivery is async on some Chromium builds; poll.
         for _ in range(60):
             if self.expected_request_failure_rules[-1]["seen"] == 1:
