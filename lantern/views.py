@@ -50,6 +50,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     xterm_css = asset_url("vendor/xterm.css")
     terminal_css = asset_url("terminal_scm.css")
     chat_css = asset_url("chatbot.css")
+    pwa_css = asset_url("pwa.css")
 
     gallery_perf_cache_js = asset_url("gallery_perf_cache.js")
     gallery_dragdrop_js = asset_url("gallery_dragdrop.js")
@@ -70,6 +71,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     fit_js = asset_url("vendor/addon-fit.js")
     terminal_js = asset_url("terminal_scm.js")
     chat_js = asset_url("chatbot.js")
+    pwa_js = asset_url("pwa.js")
 
     app = {
         "currentPath": current_path.strip("/"),
@@ -110,11 +112,20 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#0b0e14">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Lantern">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
 <title>{files.html_escape(title)}</title>
 <link rel="stylesheet" href="{gallery_css}">
 <link rel="stylesheet" href="{xterm_css}">
 <link rel="stylesheet" href="{terminal_css}">
 <link rel="stylesheet" href="{chat_css}">
+<link rel="stylesheet" href="{pwa_css}">
 </head>
 <body>
 {body}
@@ -138,6 +149,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <script src="{fit_js}"></script>
 <script src="{terminal_js}"></script>
 <script src="{chat_js}"></script>
+<script src="{pwa_js}"></script>
 </body>
 </html>"""
     return html_doc.encode("utf-8", "surrogateescape")

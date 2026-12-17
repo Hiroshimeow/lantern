@@ -1,0 +1,65 @@
+/* Lantern PWA + phone UX (spec 13.2). Loaded after gallery.css;
+   only additive rules: install/offline/update banner, standalone
+   safe-area, and phone input zoom guard. No layout restructuring. */
+
+.pwa-banner {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(17, 22, 34, 0.97);
+  border: 1px solid rgba(104, 227, 122, 0.45);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  color: #f3f6fb;
+  font-size: 14px;
+}
+.pwa-banner-text { flex: 1 1 auto; line-height: 1.4; }
+.pwa-banner-action {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 9px;
+  background: #68e37a;
+  color: #07130a;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pwa-banner-close {
+  flex: 0 0 auto;
+  min-width: 40px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #9aa7bd;
+  cursor: pointer;
+}
+
+/* Installed app: keep chrome clear of notch / home indicator. */
+html.pwa-standalone .top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+html.pwa-standalone body {
+  overscroll-behavior-y: none;
+}
+
+@media (max-width: 640px) {
+  .pwa-banner {
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: none;
+  }
+  /* >=16px inputs stop iOS Safari auto-zoom on focus. */
+  #q, #addressInput, .search input, .address-wrap input {
+    font-size: 16px;
+  }
+}

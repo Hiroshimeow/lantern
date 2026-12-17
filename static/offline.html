@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<title>Lantern — offline</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{background:#0b0e14;color:#f3f6fb;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+       display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+  main{max-width:420px;text-align:center}
+  .logo{width:72px;height:72px;margin:0 auto 16px;border-radius:18px;background:#131926;
+        border:1px solid rgba(104,227,122,.45);display:flex;align-items:center;justify-content:center;
+        font-size:34px}
+  h1{font-size:22px;margin:0 0 8px}
+  p{color:#9aa7bd;line-height:1.5;margin:0 0 8px}
+  #lastPath{color:#68e37a;word-break:break-all}
+  button{margin-top:16px;background:#68e37a;color:#07130a;border:0;border-radius:10px;
+         padding:12px 22px;font-size:16px;font-weight:700;cursor:pointer;min-height:48px}
+</style>
+</head>
+<body>
+<main>
+  <div class="logo" aria-hidden="true">🏮</div>
+  <h1 id="offlineTitle">Lantern is offline</h1>
+  <p id="offlineMsg">No connection to this Lantern host right now. Your files are
+     not cached on this device; reconnect and Lantern will reopen where you left off.</p>
+  <p id="lastPathWrap" hidden>Last workspace: <span id="lastPath"></span></p>
+  <button id="retryBtn" type="button">Retry</button>
+</main>
+<script>
+(function () {
+  var last = "/";
+  try { last = localStorage.getItem("lantern-pwa-last-path") || "/"; } catch (e) {}
+  if (last && last !== "/") {
+    document.getElementById("lastPath").textContent = last;
+    document.getElementById("lastPathWrap").hidden = false;
+  }
+  function go() { location.replace(last || "/"); }
+  document.getElementById("retryBtn").addEventListener("click", go);
+  window.addEventListener("online", go);
+})();
+</script>
+</body>
+</html>

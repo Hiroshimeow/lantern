@@ -45,6 +45,7 @@ mimetypes.add_type("image/heic", ".heic")
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("audio/flac", ".flac")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 VALID_SORTS = {
     "name-asc", "name-desc",
     "mtime-desc", "mtime-asc",

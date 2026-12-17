@@ -1695,6 +1695,14 @@ document.addEventListener('keydown',e=>{{if((e.ctrlKey||e.metaKey)&&e.key.toLowe
                                cache_control="no-cache" if mime.startswith("image/") else None)
 
     def serve_static_file(self, path: Path, download: bool = False, ctype: Optional[str] = None, cache_control: Optional[str] = None) -> None:
+        # PWA (REG-PWA-INSTALL): the service worker script lives under
+        # /static/ but must control the root scope, which browsers only
+        # allow with Service-Worker-Allowed. Exact app asset only, never
+        # a user file that happens to be named sw.js.
+        try:
+            is_service_worker = path.resolve() == (self.app.static_dir / "sw.js").resolve()
+        except Exception:
+            is_service_worker = False
         st = path.stat()
         ctype = ctype or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         raw_etag = f'"{self.app.files.file_etag(path, st)}"'
@@ -1716,6 +1724,8 @@ document.addEventListener('keydown',e=>{{if((e.ctrlKey||e.metaKey)&&e.key.toLowe
             self.send_header("ETag", etag)
             if cache_control:
                 self.send_header("Cache-Control", cache_control)
+            if is_service_worker:
+                self.send_header("Service-Worker-Allowed", "/")
             self.end_headers(); return
 
         range_header = self.headers.get("Range")
@@ -1739,6 +1749,8 @@ document.addEventListener('keydown',e=>{{if((e.ctrlKey||e.metaKey)&&e.key.toLowe
                 self.send_header("Last-Modified", email.utils.formatdate(st.st_mtime, usegmt=True))
                 if cache_control:
                     self.send_header("Cache-Control", cache_control)
+                if is_service_worker:
+                    self.send_header("Service-Worker-Allowed", "/")
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(gz_bytes)
@@ -1773,6 +1785,8 @@ document.addEventListener('keydown',e=>{{if((e.ctrlKey||e.metaKey)&&e.key.toLowe
         self.send_header("Last-Modified", email.utils.formatdate(st.st_mtime, usegmt=True))
         if cache_control:
             self.send_header("Cache-Control", cache_control)
+        if is_service_worker:
+            self.send_header("Service-Worker-Allowed", "/")
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{st.st_size}")
         if download:
