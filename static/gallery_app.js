@@ -2229,7 +2229,9 @@
   window.changeFoldersFirst = el => { state.foldersFirst = Boolean(el.checked); savePrefs({ folders_first: state.foldersFirst }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
   window.changeRecursiveDepth = sel => { state.recursiveDepth = String(sel.value || '0'); setPref('recursive_depth', state.recursiveDepth); const other = sel.id === 'recursiveDepth' ? $('#mobileRecursiveDepth') : $('#recursiveDepth'); if (other) other.value = state.recursiveDepth; syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true).then(() => updateSearchModeUI()); };
   window.changeThumbFit = sel => { state.thumbFit = sel.value === 'cover' ? 'cover' : 'contain'; savePrefs({ thumb_fit: state.thumbFit, folder_preview_fit: state.thumbFit }); applyView(); };
-  window.toggleFolderPreview = el => { state.folderPreview = Boolean(el.checked); savePrefs({ folder_preview_enabled: state.folderPreview }); refreshFolder(); };
+  // Render directly: a listing refresh with unchanged items skips
+  // render(), so toggling the mosaic off/on never repainted the cards.
+  window.toggleFolderPreview = el => { state.folderPreview = Boolean(el.checked); savePrefs({ folder_preview_enabled: state.folderPreview }); render(); };
   window.changePreviewAnimation = sel => { state.previewAnimation = sel.value || 'fade'; savePrefs({ folder_preview_animation: state.previewAnimation }); setupFolderPreviews(); };
   window.changeUploadConflict = sel => { state.uploadConflict = sel.value || 'ask'; savePrefs({ upload_conflict: state.uploadConflict }); };
   window.selectVisible = selectVisible;

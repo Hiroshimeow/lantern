@@ -292,7 +292,7 @@
         return `<div class="explorer-tab${selected ? ' active' : ''}" data-tab-id="${id}">`
           + `<button type="button" class="explorer-tab-main" role="tab" id="explorer-tab-${id}" data-tab-switch="${id}" aria-selected="${selected ? 'true' : 'false'}" tabindex="${selected ? '0' : '-1'}" title="${fullPath}">`
           + `<span class="explorer-tab-icon" aria-hidden="true">&#128193;</span><span class="explorer-tab-label">${label}</span></button>`
-          + `<button type="button" class="explorer-tab-inline-close" data-tab-close="${id}" aria-label="Close ${label}" title="Close tab"${model.tabs.length === 1 ? ' disabled' : ''}>&#10005;</button>`
+          + `<button type="button" class="explorer-tab-inline-close" data-tab-close="${id}" aria-label="Close ${label}" title="${model.tabs.length === 1 ? 'Close tab (opens a fresh Root tab)' : 'Close tab'}">&#10005;</button>`
           + `</div>`;
       }).join('');
       const activeButton = list.querySelector?.('[role="tab"][aria-selected="true"]');
@@ -311,7 +311,13 @@
       }).join('');
       select.value = model.activeId;
     }
-    if (closeCurrent) closeCurrent.disabled = model.tabs.length <= 1;
+    if (closeCurrent) {
+      // Closing the sole tab is a real affordance (fresh Root tab), never a
+      // dead disabled button.
+      closeCurrent.disabled = model.tabs.length === 0;
+      closeCurrent.title = model.tabs.length === 1
+        ? 'Close tab (opens a fresh Root tab)' : 'Close tab';
+    }
     const atLimit = model.tabs.length >= maxTabs;
     if (duplicate) duplicate.disabled = atLimit;
     if (create) create.disabled = atLimit;
@@ -514,9 +520,50 @@
 
   function closeTab(id, options = {}) {
     return enqueue(async () => {
-      if (!model || model.tabs.length <= 1) return false;
+      if (!model || !model.tabs.length) return false;
       const index = model.tabs.findIndex(tab => tab.id === id);
       if (index < 0) return false;
+      if (model.tabs.length === 1) {
+        // Closing the last tab resets to a fresh Root tab (display prefs
+        // kept; path/history/search/panes cleared) instead of doing
+        // nothing. A failed restore rolls back to the tab being closed.
+        const current = captureActive({ renderTabs: false }) || model.tabs[0];
+        const fresh = normalizeTab({
+          id: createId(),
+          path: '',
+          title: titleForPath(''),
+          navHistory: [''],
+          navIndex: 0,
+          panes: [{ path: '' }],
+          activePaneId: '',
+          closedPanes: [],
+          query: '',
+          recursiveDepth: '0',
+          scrollY: 0,
+          gridScrollTop: 0,
+          sort: current.sort,
+          view: current.view,
+          foldersFirst: current.foldersFirst,
+          mediaFilter: current.mediaFilter,
+          appMode: current.appMode,
+          showHidden: current.showHidden,
+        }, {});
+        const restored = await restoreTab(fresh, { initial: false, reason: 'close-last' });
+        if (!restored) {
+          await restoreTab(current, { initial: false, reason: 'close-last-rollback' });
+          persist();
+          render();
+          if (options.focus) {
+            document.getElementById(`explorer-tab-${current.id}`)?.focus?.();
+          }
+          return false;
+        }
+        model.tabs = [fresh];
+        model.activeId = fresh.id;
+        captureActive({ renderTabs: true });
+        if (options.focus) document.getElementById(`explorer-tab-${fresh.id}`)?.focus?.();
+        return true;
+      }
       const wasActive = model.activeId === id;
       if (!wasActive) {
         model.tabs.splice(index, 1);

@@ -80,11 +80,23 @@
     },
   };
 
+  // setLanguage persists via LanternSettings (gallery_settings.js,
+  // loaded after this module), so read it dynamically at call time;
+  // the legacy lanDrive:lang key is only a pre-migration fallback.
+  // Reading legacy alone left labels in English after switching to vi.
+  const currentLang = () => {
+    try {
+      const saved = window.LanternSettings?.get?.('lang', null);
+      if (saved === 'vi' || saved === 'en') return saved;
+    } catch (_) {}
+    try { return localStorage.getItem('lanDrive:lang') === 'vi' ? 'vi' : 'en'; }
+    catch (_) { return 'en'; }
+  };
   window.LanternI18n = {
     dict: I18N,
-    lang: () => (localStorage.getItem('lanDrive:lang') === 'vi' ? 'vi' : 'en'),
+    lang: currentLang,
     t: (key, fallback = '') => {
-      const l = localStorage.getItem('lanDrive:lang') === 'vi' ? 'vi' : 'en';
+      const l = currentLang();
       return (I18N[l] && I18N[l][key]) || (I18N.en && I18N.en[key]) || fallback || key;
     },
   };
@@ -409,8 +421,18 @@
       renderTree(false, hadFocus);
       return;
     }
+    // Clearing nodes drops every expanded branch's children; the
+    // ancestors fetch only restores the active path, so expanded
+    // non-active branches vanished. Refetch each expanded node.
+    const expanded = [...treeState.expanded].filter(Boolean);
     treeState.nodes.clear();
     treeState.errors.clear();
+    // Refetch expanded branches before syncToPath renders, so they
+    // never flash away mid-refresh.
+    await Promise.all(expanded.map(async (rel) => {
+      try { await fetchNode(rel, false); }
+      catch (e) { treeState.errors.set(rel, e?.message || 'Failed'); }
+    }));
     await syncToPath(treeState.activePath, true);
     if (hadFocus) focusTreeRow(treeState.focusedPath);
   }

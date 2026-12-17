@@ -1533,20 +1533,21 @@
   };
 
   // --- Apply Layout & Split Push ---
-  // REG-BOT-STATUS-BAR: the bot (drawer, FAB, auto-hide edge strip) must
-  // sit above the CPU/RAM status line, never cover it. Measure the real
-  // status bar instead of assuming a fixed height; pages without one
-  // (markdown preview, standalone chat) get a 0 inset.
-  function syncStatusBarInset() {
+  // REG-BOT-STATUS-BAR: height of the CPU/RAM status bar, measured
+  // (0 on pages without one: markdown preview, standalone chat). The
+  // drawer, FAB and edge strip stop above it via
+  // --lantern-status-bar-height (see chatbot.css).
+  function statusBarHeight() {
+    if (IS_STANDALONE_CHAT) return 0;
     const bar = document.getElementById('statusBar') || document.querySelector('.status-bar');
-    let height = 0;
-    if (bar) {
-      const rect = bar.getBoundingClientRect();
-      const style = window.getComputedStyle(bar);
-      if (rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden') {
-        height = Math.ceil(rect.height);
-      }
-    }
+    if (!bar || drawer.contains(bar)) return 0;
+    const rect = bar.getBoundingClientRect();
+    const style = window.getComputedStyle(bar);
+    if (!(rect.height > 0) || style.display === 'none' || style.visibility === 'hidden') return 0;
+    return Math.max(0, Math.min(96, Math.ceil(rect.height)));
+  }
+  function syncStatusBarInset() {
+    const height = statusBarHeight();
     document.documentElement.style.setProperty('--lantern-status-bar-height', `${height}px`);
     return height;
   }
@@ -1563,9 +1564,14 @@
     const statusBarEl = document.getElementById('statusBar') || document.querySelector('.status-bar');
     if (statusBarEl) new ResizeObserver(scheduleStatusBarLayout).observe(statusBarEl);
   }
-
+  // Lowest FAB top that keeps the 46px FAB clear of the status bar.
+  function fabMaxTop() {
+    const statusH = statusBarHeight();
+    const gap = statusH > 0 ? 8 : 16;
+    return Math.max(16, window.innerHeight - 46 - statusH - gap);
+  }
   function applyLayout() {
-    const statusBarHeight = syncStatusBarInset();
+    const statusBarH = syncStatusBarInset();
     const effectiveWidth = prefs.expanded ? Math.min(window.innerWidth * 0.5, 860) : prefs.width;
     document.documentElement.style.setProperty('--lantern-chat-width', `${Math.round(effectiveWidth)}px`);
     const inputH = Math.max(106, Math.min(360, Number(prefs.inputHeight) || 110));
@@ -1586,11 +1592,12 @@
     els.contextToggle.textContent = prefs.autoContext ? '👁 Context: ON' : '👁 Context: OFF';
     els.contextToggle.style.color = prefs.autoContext ? '#68e37a' : '#9fb1c5';
 
-    const topPx = Math.max(16, Math.min(window.innerHeight - statusBarHeight - 62, Math.round(prefs.fabTopRatio * window.innerHeight)));
+    document.body.dataset.chatMode = prefs.autoHide ? 'autohide' : 'push';
+    const topPx = Math.max(16, Math.min(fabMaxTop(), Math.round(prefs.fabTopRatio * window.innerHeight)));
     fab.style.top = `${topPx}px`;
     fab.style.bottom = 'auto';
     if (els.edgeStrip) {
-      els.edgeStrip.style.top = `${Math.max(8, Math.min(window.innerHeight - statusBarHeight - 218, topPx - 80))}px`;
+      els.edgeStrip.style.top = `${Math.max(8, Math.min(window.innerHeight - statusBarH - 218, topPx - 80))}px`;
       els.edgeStrip.style.bottom = 'auto';
       els.edgeStrip.style.height = '210px';
     }
@@ -2129,7 +2136,7 @@
     const dy = e.clientY - dragState.startY;
     if (Math.hypot(dx, dy) > 5) dragState.moved = true;
     if (!dragState.moved) return;
-    const nextTop = Math.max(16, Math.min(window.innerHeight - 62, dragState.origTop + dy));
+    const nextTop = Math.max(16, Math.min(fabMaxTop(), dragState.origTop + dy));
     fab.style.top = `${nextTop}px`;
     fab.style.left = `${Math.max(10, Math.min(window.innerWidth - 56, dragState.origLeft + dx))}px`;
     fab.style.right = 'auto';
@@ -7436,6 +7443,14 @@ ${subThinking}` : subThinking;
   if (IS_STANDALONE_CHAT) {
     prefs.open = true;
   }
+  let layoutResizeRaf = 0;
+  window.addEventListener('resize', () => {
+    if (layoutResizeRaf) return;
+    layoutResizeRaf = requestAnimationFrame(() => {
+      layoutResizeRaf = 0;
+      applyLayout();
+    });
+  });
   applyLayout();
   renderContextBar();
   requestAnimationFrame(() => {
