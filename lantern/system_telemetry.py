@@ -313,22 +313,34 @@ def _query_cpu_temperature() -> float | None:
                 "errors": "replace",
                 "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
             }
+            # Try every sensor source Windows may expose: perf thermal zone
+            # (tenths of Kelvin, often 0 on laptops), ACPI thermal zone
+            # (tenths of Kelvin), then Libre/Open Hardware Monitor WMI
+            # (already Celsius) when the user runs one of them.
+            script = (
+                "$vals=@();"
+                "Get-CimInstance -Namespace root/CIMV2 -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue | ForEach-Object { $vals += [double]$_.HighPrecisionTemperature };"
+                "Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | ForEach-Object { $vals += [double]$_.CurrentTemperature };"
+                "$vals | Where-Object { $_ -gt 1000 } | Select-Object -First 1;"
+                "foreach ($ns in @('root/LibreHardwareMonitor','root/OpenHardwareMonitor')) {"
+                " Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue |"
+                " Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value -gt 5 -and $_.Value -lt 130 } |"
+                " Sort-Object Value -Descending | Select-Object -First 1 -ExpandProperty Value }"
+            )
             res = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "(Get-CimInstance -Namespace root/CIMV2 -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty HighPrecisionTemperature)",
-                ],
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                 **kwargs,
             )
             if res.returncode == 0 and res.stdout.strip():
-                raw_k = float(res.stdout.strip().splitlines()[0].strip())
-                # HighPrecisionTemperature is in tenths of Kelvin (e.g. 3182 -> 318.2K -> 45.0C)
-                temp_c = (raw_k / 10.0) - 273.15 if raw_k > 1000 else raw_k - 273.15
-                if 5.0 <= temp_c <= 130.0:
-                    return round(temp_c, 1)
+                for line in res.stdout.strip().splitlines():
+                    try:
+                        raw = float(line.strip())
+                    except ValueError:
+                        continue
+                    # >1000: tenths of Kelvin; 200..1000: Kelvin; else Celsius.
+                    temp_c = (raw / 10.0) - 273.15 if raw > 1000 else (raw - 273.15 if raw > 200 else raw)
+                    if 5.0 <= temp_c <= 130.0:
+                        return round(temp_c, 1)
         except Exception:
             pass
     return None

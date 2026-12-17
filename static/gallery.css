@@ -761,7 +761,8 @@ body.operations-open { overflow: hidden; }
 /* ---------------- Responsive Mobile P0 Fixes (320px - 900px) ---------------- */
 @media (max-width: 900px) {
   .mobile-only { display: inline-flex; }
-  .brand-meta, .logo, .nav-cluster, .sys-telemetry-pill, .status-hint { display: none !important; }
+  .brand-meta, .logo, .nav-cluster, .status-hint, #buildStamp { display: none !important; }
+  .status-bar .sys-telemetry-pill { display: inline-flex !important; flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
   .top-inner { padding: 6px 8px; gap: 6px; flex-wrap: nowrap; min-height: 54px; }
   .address-wrap { flex: 1 1 auto; min-width: 0; height: 44px; }
   .search { display: none; }

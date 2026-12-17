@@ -2015,10 +2015,9 @@
         const t = Number(ram.totalGb ?? ram.ramTotalGb ?? 0).toFixed(1);
         parts.push(`RAM ${u}/${t}G`);
       }
-      const tempVal = d.tempC ?? gpu?.tempC ?? cpu?.tempC;
-      if (tempVal !== null && tempVal !== undefined && Number.isFinite(Number(tempVal))) {
-        parts.push(`${Math.round(Number(tempVal))}°C`);
-      }
+      const tempVal = d.tempC ?? d.temperatureC ?? gpu?.tempC ?? gpu?.temperatureC ?? cpu?.tempC ?? cpu?.temperatureC;
+      parts.push(tempVal !== null && tempVal !== undefined && Number.isFinite(Number(tempVal))
+        ? `${Math.round(Number(tempVal))}°C` : '--°C');
       const label = parts.join(' · ') || 'System OK';
       pill.innerHTML = `<span>${hasGpu ? '🎮' : '💻'}</span><span class="sys-vram-bar"><span class="sys-vram-fill ${barCls}" style="width:${barPct}%"></span></span><span>${escHtml(label)}</span>`;
       pill.title = (hasGpu && gpu?.name ? `${gpu.name} · ` : '') + (cpu?.cores ? `${cpu.cores} cores · ` : '') + label;
