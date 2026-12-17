@@ -8,6 +8,7 @@ restarts the old code. Writes progress to status_file for the UI.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -37,8 +38,14 @@ def pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        if exc.errno == errno.ESRCH:
+            return False
+        return True
 
 
 def health(url: str, expect_head: str, timeout_s: float = 60) -> bool:

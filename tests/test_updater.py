@@ -1,4 +1,5 @@
 """REG-SETTINGS-AUTO-UPDATE: safe self-update core (bare-remote fixture)."""
+import errno
 import json
 import os
 import subprocess
@@ -263,6 +264,28 @@ class UpdaterFixture(unittest.TestCase):
             def required(self, ip): return False
             def permitted(self, ip, cookie): return True
         self.assertFalse(updater.authorized_update("192.168.1.5", Unlocked(), "good")[0])
+
+    def test_pid_alive_fails_closed_on_ambiguous_os_errors(self):
+        cases = (
+            ("permission denied means alive", PermissionError(), 123, True),
+            ("process lookup error means dead", ProcessLookupError(), 123, False),
+            ("ESRCH means dead", OSError(errno.ESRCH, "no such process"), 123, False),
+            ("other OS error fails closed", OSError(errno.EACCES, "permission denied"), 123, True),
+        )
+        for label, error, pid, expected in cases:
+            with self.subTest(label=label), patch(
+                    "lantern.update_helper.os.kill", side_effect=error) as kill:
+                self.assertIs(update_helper.pid_alive(pid), expected)
+                kill.assert_called_once_with(pid, 0)
+
+        for pid in (0, -1):
+            with self.subTest(pid=pid), patch("lantern.update_helper.os.kill") as kill:
+                self.assertFalse(update_helper.pid_alive(pid))
+                kill.assert_not_called()
+
+        with patch("lantern.update_helper.os.kill") as kill:
+            self.assertTrue(update_helper.pid_alive(123))
+            kill.assert_called_once_with(123, 0)
 
     def test_helper_refuses_spawn_while_old_alive(self):
         status = Path(self.tmp.name) / "status.json"
