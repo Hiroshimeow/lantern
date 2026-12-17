@@ -167,6 +167,11 @@ class AppHttpContractTests(unittest.TestCase):
         committed_chat_hash = "f61bfc94a6b5c11b00de162b41d50e004cc2f35bfd05704d6a28cbf4b90254c1"
         self.assertEqual(expected["chat_asset"]["sha256"], frozen_chat_hash)
         self.assertEqual(hashlib.sha256((ROOT / "static" / "chatbot.js").read_bytes()).hexdigest(), committed_chat_hash)
+        # Intentional 2026-12-17 change: HTML/JSON are no-store so a cached
+        # index cannot pin old assets; oracle predates it.
+        for _k in ("info", "plugin_info", "list", "work", "md_document", "browse", "plugin_preview"):
+            if _k in expected:
+                expected[_k]["cache_control"] = "no-store"
         for key in expected:
             with self.subTest(key=key):
                 if key == "chat_asset":
