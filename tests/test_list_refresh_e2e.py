@@ -482,14 +482,11 @@ class ListRefreshE2E(unittest.TestCase):
           };
         }""")
         self.assertLessEqual(layout["width"], layout["viewport"] + 1, layout)
-        if layout["splitOpen"]:
-            self.assertEqual(layout["documentScrollTop"], 0, layout)
-            self.assertGreater(layout["gridExtent"], 100, layout)
-            self.assertEqual(layout["gridOverflowY"], "auto", layout)
-        else:
-            self.assertGreater(layout["documentScrollTop"], 100, layout)
-            self.assertGreater(layout["documentExtent"], 100, layout)
-            self.assertEqual(layout["gridOverflowY"], "visible", layout)
+        # Fluid full-edge: document never scrolls, pane grid always does.
+        self.assertEqual(layout["documentScrollTop"], 0, layout)
+        self.assertEqual(layout["documentExtent"], 0, layout)
+        self.assertGreater(layout["gridExtent"], 100, layout)
+        self.assertEqual(layout["gridOverflowY"], "auto", layout)
         self.diagnostics = {
             "wheel_input": {"x": x, "y": y, "before": before_wheel, "after": after_wheel},
             "page_down": {"before": before_key, "after": self.root_scroll_top()},
@@ -736,7 +733,7 @@ class ListRefreshE2E(unittest.TestCase):
         )
         self.assertFalse(self.page.locator("#quickLookModal.show").count())
         self.assertFalse(self.page.evaluate("document.body.classList.contains('quick-look-open')"))
-        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "hidden")
 
         outer_scroll = self.page.evaluate("window.scrollY")
         bounds = iframe.bounding_box()
@@ -759,7 +756,7 @@ class ListRefreshE2E(unittest.TestCase):
             "() => document.querySelector('#paneAContainer .panel-content')?.hidden === true"
         )
         self.assertTrue(self.page.locator("#grid").is_visible())
-        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "hidden")
         self.diagnostics = {
             "preview_scroll": {"before": before_preview, "after": after_preview},
             "outer_scroll_unchanged": outer_scroll == self.page.evaluate("window.scrollY"),
@@ -778,7 +775,7 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(self.root_scroll_top(), locked_scroll)
         self.page.locator("#uploadCloseBtn").click()
         self.page.wait_for_function("!document.querySelector('#uploadModal').classList.contains('show')")
-        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "visible")
+        self.assertEqual(self.page.evaluate("getComputedStyle(document.body).overflowY"), "hidden")
         after_close = self.root_scroll_top()
         x, y = self.grid_hit_point()
         self.page.mouse.move(x, y)
@@ -956,7 +953,7 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(self.page.evaluate("document.querySelectorAll('#explorerTabsList [role=tab]').length"), 2)
         duplicate_anchor = self.focus_file()
         duplicate_scroll = duplicate_anchor["scroll"]
-        self.assertEqual(duplicate_anchor["owner"], "document")
+        self.assertEqual(duplicate_anchor["owner"], "grid")
         self.assertGreater(duplicate_scroll, 100)
         self.page.evaluate(
             "id => window.LanternExplorerTabs.switchTab(id, {focus:false})",
