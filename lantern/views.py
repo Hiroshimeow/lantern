@@ -66,6 +66,8 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     gallery_favorites_js = asset_url("gallery_favorites.js")
     gallery_settings_js = asset_url("gallery_settings.js")
     gallery_update_js = asset_url("gallery_update.js")
+    gallery_workspace_js = asset_url("gallery_workspace.js")
+    gallery_workspace_css = asset_url("gallery_workspace.css")
     gallery_app_js = asset_url("gallery_app.js")
     xterm_js = asset_url("vendor/xterm.js")
     fit_js = asset_url("vendor/addon-fit.js")
@@ -126,6 +128,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <link rel="stylesheet" href="{terminal_css}">
 <link rel="stylesheet" href="{chat_css}">
 <link rel="stylesheet" href="{pwa_css}">
+<link rel="stylesheet" href="{gallery_workspace_css}">
 </head>
 <body>
 {body}
@@ -144,6 +147,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <script src="{gallery_favorites_js}"></script>
 <script src="{gallery_settings_js}"></script>
 <script src="{gallery_update_js}"></script>
+<script src="{gallery_workspace_js}"></script>
 <script src="{gallery_app_js}"></script>
 <script src="{xterm_js}"></script>
 <script src="{fit_js}"></script>
