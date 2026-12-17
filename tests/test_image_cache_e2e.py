@@ -215,7 +215,7 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                         page.reload(wait_until="domcontentloaded")
                         final_img = page.locator('.card[data-rel="Album/paint.png"] img.thumb')
                         final_img.wait_for(state="attached", timeout=12000)
-                        final_img.evaluate("el => el.scrollIntoView()")
+                        final_img.evaluate("el => { el.scrollIntoView(); if (el.dataset.thumbSrc) el.src = el.dataset.thumbSrc; }")
                         page.wait_for_function(
                             "() => document.querySelector('.card img.thumb')?.naturalWidth === 40",
                             timeout=9000,

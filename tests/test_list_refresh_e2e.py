@@ -911,6 +911,10 @@ class ListRefreshE2E(unittest.TestCase):
             self.page.evaluate("url => { void fetch(url).catch(() => {}); }", sysstats_url)
         self.assertEqual(pending_sysstats.value.url, sysstats_url)
         self.assertEqual(pending_sysstats.value.method, "GET")
+        for _ in range(60):
+            if held_sysstats_routes:
+                break
+            self.page.wait_for_timeout(50)
         self.assertEqual(len(held_sysstats_routes), 1)
         # Keep the request in flight so the deliberate navigation cancels this exact GET.
         # A held route can survive navigation on some Chromium builds;

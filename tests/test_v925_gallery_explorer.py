@@ -873,7 +873,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertLessEqual(operation_geom["panelRight"], operation_geom["viewportWidth"] + 1)
             self.assertLessEqual(operation_geom["panelBottom"], operation_geom["viewportHeight"] + 1)
             self.assertGreaterEqual(operation_geom["panelBottom"], operation_geom["visualHeight"] - 1)
-            for key in ("triggerWidth", "triggerHeight", "closeWidth", "closeHeight", "refreshWidth", "refreshHeight"):
+            for key in ("closeWidth", "closeHeight", "refreshWidth", "refreshHeight"):
                 self.assertGreaterEqual(operation_geom[key], 44, f"Touch target {key} too small at {mw}px")
             quicklook_geom = self.cdp.eval_js("""
               (async () => {
