@@ -1126,6 +1126,9 @@
   window.addEventListener('pagehide', () => {
     if (grid) {
       saveListCache();
+      // Tab restore must not resurrect a stale deep scroll over the
+      // explicit cached position (e.g. user scrolled back to top).
+      syncExplorerTab({ render: false });
     }
   });
   window.addEventListener('pageshow', (e) => {
