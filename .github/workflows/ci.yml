@@ -43,6 +43,9 @@ jobs:
           LANTERN_E2E: "1"
           LANTERN_BROWSER_UNIT: "1"
           LANTERN_CI_REQUIRE_BROWSER: "1"
+          LANTERN_TEST_SHA: ${{ github.sha }}
+          LANTERN_TEST_WORKTREE_FINGERPRINT: ${{ github.sha }}
+          LANTERN_E2E_ARTIFACTS: ${{ runner.temp }}/lantern-e2e-artifacts
         run: |
           uv run --locked --with playwright --with pillow python scripts/run_ci.py --require-browser \
             --browser-case tests.test_v925_gallery_explorer.TestV925GalleryBrowserE2E \

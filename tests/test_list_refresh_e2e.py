@@ -914,6 +914,11 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(len(held_sysstats_routes), 1)
         # Keep the request in flight so the deliberate navigation cancels this exact GET.
         self.page.goto("about:blank")
+        # requestfailed delivery is async on some Chromium builds; poll.
+        for _ in range(60):
+            if self.expected_request_failure_rules[-1]["seen"] == 1:
+                break
+            self.page.wait_for_timeout(50)
         self.assertEqual(self.expected_request_failure_rules[-1]["seen"], 1)
         self.page.unroute(sysstats_url, hold_sysstats)
         (self.folder / "file0450.txt").unlink()

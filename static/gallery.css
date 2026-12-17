@@ -1682,6 +1682,14 @@ body.panel-file-focused #subToolbar #galleryFilterBar{display:none!important}
 @media (max-width:560px){
   #favoritesBtn{display:none!important}
   .address-wrap{min-width:0}
+  /* Phone width: one active pane full-width, switch via pane tabs.
+     Side-by-side resumes at 561-900px. */
+  body.split-panes-open[data-split-active="B"] #paneAContainer,
+  body.split-panes-open[data-split-active="B"] #grid,
+  body.split-panes-open[data-split-active="A"] #splitPaneB{display:none!important}
+  body.split-panes-open #paneAContainer,
+  body.split-panes-open #splitPaneB{flex:1 1 100%!important;min-width:0!important}
+  body.split-panes-open .split-pane-divider{display:none!important}
 }
 
 /* Shared toolbar: ONE compact row, overflow scrolls (2026-12-16) */

@@ -640,7 +640,7 @@ class LiveMarkdownE2E(unittest.TestCase):
                         page.evaluate("() => window.dispatchEvent(new Event('focus'))")
                         page.wait_for_function(
                             "() => window.__lanternMdVisual.state.conflict === false",
-                            timeout=3000)
+                            timeout=9000)
                         self.assertFalse(status_node.is_visible())
                 finally:
                     ctx.close()

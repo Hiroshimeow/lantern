@@ -102,6 +102,11 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                         card.wait_for(timeout=12000)
                         img = card.locator("img.thumb")
                         img.wait_for(timeout=5000)
+                        # Lazy thumbs swap data-thumb-src into src on intersect.
+                        page.wait_for_function(
+                            "() => (document.querySelector('.card img.thumb')?.getAttribute('src') || '').includes('v=')",
+                            timeout=8000,
+                        )
                         original_url = img.get_attribute("src")
                         self.assertIn("v", urllib.parse.parse_qs(urllib.parse.urlsplit(original_url).query))
                         page.wait_for_function(
