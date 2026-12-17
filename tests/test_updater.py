@@ -108,15 +108,22 @@ class UpdaterFixture(unittest.TestCase):
     def test_post_merge_head_mismatch_rolls_back_to_previous_commit(self):
         self.advance_remote()
         previous = updater.status(self.repo)["head"]
-        hooks = self.repo / ".git" / "hooks"
-        hooks.mkdir(parents=True, exist_ok=True)
-        hook = hooks / "post-merge"
-        hook.write_text(f"#!/bin/sh\ngit reset --hard {previous} >/dev/null\n",
-                        encoding="utf-8")
+        # Simulate HEAD moving between the ff-merge and the provenance
+        # re-read. A post-merge hook cannot do this portably: git ignores
+        # non-executable hooks on POSIX and fast-forwards may skip it.
+        original_git = updater.git
+
+        def merge_then_rewind(repo, *args, **kwargs):
+            outcome = original_git(repo, *args, **kwargs)
+            if args and args[0] == "merge" and outcome[0] == 0:
+                original_git(repo, "reset", "--hard", previous)
+            return outcome
+
         restart_calls = []
-        result = updater.apply_update(
-            self.repo, uv_cmd=self.ok_uv,
-            restart=lambda new, old: restart_calls.append((new, old)) or (True, "ok"))
+        with patch("lantern.updater.git", side_effect=merge_then_rewind):
+            result = updater.apply_update(
+                self.repo, uv_cmd=self.ok_uv,
+                restart=lambda new, old: restart_calls.append((new, old)) or (True, "ok"))
         self.assertFalse(result["ok"], result)
         self.assertEqual(result["step"], "provenance")
         self.assertIn("provenance", result["error"].lower())
