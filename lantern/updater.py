@@ -465,7 +465,7 @@ def apply_update(repo: Optional[Path] = None, *,
     try:
         result = _apply_locked(repo, restart=restart, uv_cmd=uv_cmd)
         # The detached helper releases only its transferred token/owner.
-        # A pending handoff is never age-stolen if the helper fails to claim it.
+        # A dead pending handoff is protected during the 1800-second grace period, then reclaimable.
         transferred = bool(lock_transferred_on_restart and result.get("ok")
                            and result.get("new_head") != result.get("prev_head"))
         return result
