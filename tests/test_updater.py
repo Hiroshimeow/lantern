@@ -50,16 +50,80 @@ class UpdaterFixture(unittest.TestCase):
         st = updater.status(self.repo, fetch=True)
         self.assertEqual(st["behind"], 1)
         self.assertTrue(st["update_available"])
+        self.assertRegex(st["upstream_sha"], r"^[0-9a-f]{40}$")
         self.assertEqual(st["commits"][0]["subject"], "v2 subject")
         self.assertEqual(st["version"], "1.0.0")
+        expected_target = st["upstream_sha"]
         seen = []
         result = updater.apply_update(
             self.repo, uv_cmd=self.ok_uv,
             restart=lambda new, prev: seen.append((new, prev)) or (True, "ok"))
         self.assertTrue(result["ok"], result)
         self.assertEqual((self.repo / "app.txt").read_text(), "v2\n")
+        self.assertEqual(result["new_head"], expected_target)
+        self.assertEqual(updater.status(self.repo)["head"], expected_target)
         self.assertEqual(seen[0][0], result["new_head"])
         self.assertNotEqual(result["prev_head"], result["new_head"])
+
+    def test_upstream_ref_moved_after_status_snapshot_fails_before_merge(self):
+        self.advance_remote()
+        previous = updater.status(self.repo)["head"]
+        root_tree = subprocess.run(
+            ["git", "rev-parse", f"{previous}^{{tree}}"], cwd=self.repo,
+            check=True, capture_output=True, text=True).stdout.strip()
+        alternate = subprocess.run(
+            ["git", "commit-tree", root_tree, "-m", "unrelated target"],
+            cwd=self.repo, check=True, capture_output=True, text=True,
+            env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}).stdout.strip()
+        original_status = updater.status
+        original_git = updater.git
+        status_calls = 0
+        merge_calls = []
+
+        def status_with_ref_race(repo, *, fetch=False):
+            nonlocal status_calls
+            snapshot = original_status(repo, fetch=fetch)
+            status_calls += 1
+            if status_calls == 2:
+                original_git(repo, "update-ref", "refs/remotes/origin/main", alternate)
+            return snapshot
+
+        def observe_git(repo, *args, **kwargs):
+            if args and args[0] == "merge":
+                merge_calls.append(args)
+            return original_git(repo, *args, **kwargs)
+
+        with patch("lantern.updater.status", side_effect=status_with_ref_race):
+            with patch("lantern.updater.git", side_effect=observe_git):
+                result = updater.apply_update(self.repo, uv_cmd=self.ok_uv)
+
+        self.assertFalse(result["ok"], result)
+        self.assertIn("provenance", result["error"].lower())
+        self.assertIn("nothing was merged", result["error"].lower())
+        self.assertEqual(merge_calls, [])
+        self.assertEqual(updater.status(self.repo)["head"], previous)
+        self.assertEqual((self.repo / "app.txt").read_text(), "v1\n")
+
+    def test_post_merge_head_mismatch_rolls_back_to_previous_commit(self):
+        self.advance_remote()
+        previous = updater.status(self.repo)["head"]
+        hooks = self.repo / ".git" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        hook = hooks / "post-merge"
+        hook.write_text(f"#!/bin/sh\ngit reset --hard {previous} >/dev/null\n",
+                        encoding="utf-8")
+        restart_calls = []
+        result = updater.apply_update(
+            self.repo, uv_cmd=self.ok_uv,
+            restart=lambda new, old: restart_calls.append((new, old)) or (True, "ok"))
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["step"], "provenance")
+        self.assertIn("provenance", result["error"].lower())
+        self.assertIn("rolled back", result["rollback"])
+        self.assertEqual(updater.status(self.repo)["head"], previous)
+        self.assertEqual((self.repo / "app.txt").read_text(), "v1\n")
+        self.assertEqual(restart_calls, [(previous, previous)])
 
     def test_dirty_tracked_refused_untracked_ignored(self):
         self.advance_remote()

@@ -133,18 +133,23 @@ def status(repo: Optional[Path] = None, *, fetch: bool = False) -> dict[str, Any
         rc, _, err = git(repo, "fetch", "--prune", remote, timeout=180)
         if rc != 0:
             fetch_error = err.strip()[-500:]
+    upstream_sha = ""
+    if upstream:
+        candidate = _out(repo, "rev-parse", "--verify", f"{upstream}^{{commit}}")
+        if re.fullmatch(r"[0-9a-fA-F]{40}", candidate):
+            upstream_sha = candidate.lower()
     ahead = behind = 0
     commits: list[dict[str, str]] = []
     diverged = False
-    if upstream and head:
-        counts = _out(repo, "rev-list", "--left-right", "--count", f"HEAD...{upstream}")
+    if upstream_sha and head:
+        counts = _out(repo, "rev-list", "--left-right", "--count", f"HEAD...{upstream_sha}")
         parts = counts.split()
         if len(parts) == 2:
             ahead, behind = int(parts[0]), int(parts[1])
         diverged = ahead > 0 and behind > 0
         if behind:
             log = _out(repo, "log", "--max-count=20",
-                       "--format=%H%x1f%ad%x1f%s", "--date=iso-strict", f"HEAD..{upstream}")
+                       "--format=%H%x1f%ad%x1f%s", "--date=iso-strict", f"HEAD..{upstream_sha}")
             for line in log.splitlines():
                 bits = line.split("\x1f")
                 if len(bits) == 3:
@@ -160,6 +165,7 @@ def status(repo: Optional[Path] = None, *, fetch: bool = False) -> dict[str, Any
         "head_subject": _out(repo, "log", "-1", "--format=%s") if head else "",
         "head_date": _out(repo, "log", "-1", "--format=%ad", "--date=iso-strict") if head else "",
         "upstream": upstream,
+        "upstream_sha": upstream_sha,
         "remote": remote,
         "ahead": ahead,
         "behind": behind,
@@ -519,11 +525,28 @@ def _apply_locked(repo: Path, *, restart, uv_cmd) -> dict[str, Any]:
     if rc != 0:
         return _fail("fetching", "git fetch failed.", err)
     st = status(repo)
+    pinned_target = _out(repo, "rev-parse", "--verify", f"{st['upstream']}^{{commit}}")
+    if (not re.fullmatch(r"[0-9a-fA-F]{40}", pinned_target)
+            or not st.get("upstream_sha")
+            or pinned_target.lower() != st["upstream_sha"]):
+        return _fail("checking", "Provenance/target verification failed; nothing was merged.",
+                     prev_head=prev, pinned_target=pinned_target or "")
+    pinned_target = pinned_target.lower()
     if st["diverged"]:
         return _fail("checking", f"History diverged (ahead {st['ahead']}, behind {st['behind']}): "
                                  "fast-forward impossible, update refused.")
     if st["behind"] > 0:
-        conflicts = untracked_conflicts(repo, st["upstream"])
+        ancestor_rc, _, ancestor_err = git(repo, "merge-base", "--is-ancestor", prev, pinned_target)
+        ahead_count = _out(repo, "rev-list", "--count", f"{pinned_target}..{prev}")
+        behind_count = _out(repo, "rev-list", "--count", f"{prev}..{pinned_target}")
+        if (ancestor_rc != 0 or not ahead_count.isdigit() or not behind_count.isdigit()
+                or int(ahead_count) != st["ahead"] or int(behind_count) != st["behind"]):
+            detail = ancestor_err.strip() or (
+                f"pinned target counts differ from status (ahead={ahead_count!r}, "
+                f"behind={behind_count!r}; status ahead={st['ahead']}, behind={st['behind']})")
+            return _fail("checking", f"Provenance/target verification failed; nothing was merged. {detail}",
+                         prev_head=prev, pinned_target=pinned_target)
+        conflicts = untracked_conflicts(repo, pinned_target)
         if conflicts:
             return _fail("checking", "Untracked user data conflicts with the update target; "
                                      "update refused without modifying those files.",
@@ -533,10 +556,16 @@ def _apply_locked(repo: Path, *, restart, uv_cmd) -> dict[str, Any]:
         return {"ok": True, "phase": "done", "step": "done", "already_up_to_date": True,
                 "prev_head": prev, "new_head": prev, "status": st}
     _set_state(phase="pulling", step="pulling")
-    rc, _, err = git(repo, "merge", "--ff-only", st["upstream"], timeout=180)
+    rc, _, err = git(repo, "merge", "--ff-only", pinned_target, timeout=180)
     if rc != 0:
         return _fail("pulling", "Fast-forward merge failed.", err, prev_head=prev)
     new_head = _out(repo, "rev-parse", "HEAD")
+    if new_head.lower() != pinned_target:
+        rb = _rollback(repo, prev, uv_cmd, restart)
+        _set_state(rollback=rb, new_head=new_head)
+        return _fail("provenance", "Provenance verification failed: post-merge HEAD does not "
+                     "equal the pinned target; rollback attempted.", prev_head=prev,
+                     new_head=new_head, pinned_target=pinned_target, rollback=rb)
     _set_state(new_head=new_head, phase="syncing", step="syncing")
     rc, out, err = run_argv(uv_cmd, repo, timeout=600)
     if rc != 0:
