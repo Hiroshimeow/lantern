@@ -1,5 +1,6 @@
 import os
 import platform
+import ssl
 from typing import Any, Dict
 
 from lantern.config import (APP_NAME, config_to_dict, normalize_animation, normalize_conflict, normalize_fit, normalize_page_limit, normalize_sort, normalize_view, write_config_file)
@@ -162,7 +163,9 @@ class AppRoutes:
         origin = (self.headers.get("Origin") or "").strip()
         host = (self.headers.get("Host") or "").strip().lower()
         parsed = _up.urlsplit(origin)
-        if not origin or parsed.scheme not in ("http", "https") or parsed.netloc.lower() != host:
+        request_scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
+        if (not origin or parsed.scheme != request_scheme
+                or parsed.netloc.lower() != host):
             return False, "Update requires a same-origin browser request (Origin header)."
         return updater.authorized_update(
             self.client_address[0], getattr(self.app, "terminal_access", None),

@@ -47,7 +47,7 @@ class UpdateHttpSecurityTests(unittest.TestCase):
         self.thread.join(timeout=3)
         self.temp.cleanup()
 
-    def request(self, route, *, origin_marker="same", token=None, cookie=None):
+    def request(self, route, *, origin_marker="same", token=None, cookie=None, forwarded_proto=None):
         headers = {}
         if origin_marker == "same":
             headers["Origin"] = self.base
@@ -63,6 +63,8 @@ class UpdateHttpSecurityTests(unittest.TestCase):
             headers["X-Lantern-Update-Token"] = token
         if cookie is not None:
             headers["Cookie"] = cookie
+        if forwarded_proto is not None:
+            headers["X-Forwarded-Proto"] = forwarded_proto
         req = urllib.request.Request(self.base + route, data=b"", headers=headers, method="POST")
         try:
             response = urllib.request.urlopen(req, timeout=3)
@@ -99,7 +101,9 @@ class UpdateHttpSecurityTests(unittest.TestCase):
              patch("lantern.updater.apply_update", return_value={"ok": True}) as apply_update:
             for route in ("/api/update/check", "/api/update/apply"):
                 with self.subTest(route=route):
-                    code, payload = self.request(route, origin_marker="wrong-scheme", token="route-secret")
+                    code, payload = self.request(
+                        route, origin_marker="wrong-scheme", token="route-secret",
+                        forwarded_proto="https")
                     self.assertEqual(code, 403, payload)
             status.assert_not_called()
             apply_update.assert_not_called()
@@ -109,6 +113,16 @@ class UpdateHttpSecurityTests(unittest.TestCase):
              patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status, \
              patch("lantern.updater.apply_update") as apply_update:
             code, payload = self.request("/api/update/check", token="route-secret")
+        self.assertEqual(code, 200, payload)
+        status.assert_called_once_with(fetch=True)
+        apply_update.assert_not_called()
+
+    def test_forwarded_proto_does_not_override_direct_http_transport(self):
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": "route-secret"}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status, \
+             patch("lantern.updater.apply_update") as apply_update:
+            code, payload = self.request(
+                "/api/update/check", token="route-secret", forwarded_proto="https")
         self.assertEqual(code, 200, payload)
         status.assert_called_once_with(fetch=True)
         apply_update.assert_not_called()
