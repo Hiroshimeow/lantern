@@ -40,6 +40,10 @@ def _env() -> dict[str, str]:
     env = dict(os.environ)
     env.pop("PYTHONHOME", None)
     env.pop("PYTHONPATH", None)
+    env.pop("GIT_SSL_NO_VERIFY", None)
+    env.pop("GIT_SSL_CERT", None)
+    env.pop("GIT_SSL_KEY", None)
+    env.pop("GIT_SSL_CAINFO", None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
 
@@ -130,7 +134,9 @@ def status(repo: Optional[Path] = None, *, fetch: bool = False) -> dict[str, Any
     remote = upstream.split("/", 1)[0] if "/" in upstream else ""
     fetch_error = ""
     if fetch and remote:
-        rc, _, err = git(repo, "fetch", "--prune", remote, timeout=180)
+        rc, _, err = git(repo, "-c", "http.sslVerify=true",
+                         "-c", "protocol.ext.allow=never",
+                         "fetch", "--prune", remote, timeout=180)
         if rc != 0:
             fetch_error = err.strip()[-500:]
     upstream_sha = ""
@@ -541,7 +547,9 @@ def _apply_locked(repo: Path, *, restart, uv_cmd) -> dict[str, Any]:
                      dirty=st["dirty"])
     prev = st["head"]
     _set_state(prev_head=prev, phase="fetching", step="fetching")
-    rc, _, err = git(repo, "fetch", "--prune", st["remote"], timeout=180)
+    rc, _, err = git(repo, "-c", "http.sslVerify=true",
+                     "-c", "protocol.ext.allow=never",
+                     "fetch", "--prune", st["remote"], timeout=180)
     if rc != 0:
         return _fail("fetching", "git fetch failed.", err)
     st = status(repo)

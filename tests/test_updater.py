@@ -24,6 +24,38 @@ def git(cwd, *args):
 
 
 class UpdaterFixture(unittest.TestCase):
+    def test_env_strips_git_ssl_overrides_and_disables_terminal_prompt(self):
+        names = ("GIT_SSL_NO_VERIFY", "GIT_SSL_CERT", "GIT_SSL_KEY", "GIT_SSL_CAINFO")
+        supplied = {name: "inherited-value" for name in names}
+        with patch.dict(os.environ, supplied, clear=False):
+            env = updater._env()
+        for name in names:
+            self.assertNotIn(name, env)
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_fetch_calls_force_tls_and_disable_ext_transport(self):
+        captured = []
+        original = updater.run_argv
+
+        def observe(argv, cwd, timeout=120):
+            if len(argv) > 1 and argv[1:] and "fetch" in argv:
+                captured.append(list(argv))
+            return original(argv, cwd, timeout)
+
+        with patch("lantern.updater.run_argv", side_effect=observe):
+            updater.status(self.repo, fetch=True)
+            result = updater.apply_update(
+                self.repo, uv_cmd=self.ok_uv,
+                restart=lambda new, prev: (True, "ok"))
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(captured), 2, captured)
+        for argv in captured:
+            fetch_index = argv.index("fetch")
+            self.assertEqual(argv[1:fetch_index], [
+                "-c", "http.sslVerify=true", "-c", "protocol.ext.allow=never"])
+            self.assertEqual(argv[fetch_index:fetch_index + 2], ["fetch", "--prune"])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
