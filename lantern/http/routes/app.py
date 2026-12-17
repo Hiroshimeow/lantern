@@ -155,6 +155,19 @@ class AppRoutes:
         self.send_json(200, data)
 
     # --- Settings auto-update (REG-SETTINGS-AUTO-UPDATE) ---
+    def _update_has_proxy_forwarding_headers(self) -> bool:
+        """Fail closed on forwarding metadata; values are never trusted.
+
+        Header presence counts even when the value is empty/whitespace-only.
+        Host/proto/port are included because proxies commonly rewrite request
+        authority and transport metadata alongside client-address headers.
+        """
+        names = (
+            "X-Forwarded-For", "X-Real-IP", "Forwarded",
+            "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
+        )
+        return any(name in self.headers for name in names)
+
     def _update_authorized(self):
         """(ok, reason). Origin required + same-origin for POST update
         actions; LAN IP alone is not auth (see updater.authorized_update)."""
@@ -170,7 +183,8 @@ class AppRoutes:
         return updater.authorized_update(
             self.client_address[0], getattr(self.app, "terminal_access", None),
             self.headers.get("Cookie", ""),
-            self.headers.get("X-Lantern-Update-Token", ""))
+            self.headers.get("X-Lantern-Update-Token", ""),
+            forwarded_headers=self._update_has_proxy_forwarding_headers())
 
     def _update_status_payload(self, fetch=False):
         from lantern import updater
@@ -178,7 +192,8 @@ class AppRoutes:
         ok, reason = updater.authorized_update(
             self.client_address[0], getattr(self.app, "terminal_access", None),
             self.headers.get("Cookie", ""),
-            self.headers.get("X-Lantern-Update-Token", ""))
+            self.headers.get("X-Lantern-Update-Token", ""),
+            forwarded_headers=self._update_has_proxy_forwarding_headers())
         data["can_update"] = ok
         data["update_auth_reason"] = "" if ok else reason
         try:

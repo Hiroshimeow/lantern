@@ -10,6 +10,7 @@ the target cannot overwrite untracked data.
 from __future__ import annotations
 
 import errno
+import hashlib
 import ipaddress
 import json
 import os
@@ -471,25 +472,65 @@ def release_file_lock(path: Optional[Path], token: str, *,
         pass
 
 
+def _terminal_session_matches_peer(access: Any, ip: str, cookie: str) -> bool:
+    """Validate a terminal cookie without TerminalAccess's local bypass.
+
+    A same-host reverse proxy makes the socket peer loopback even for remote
+    clients. In that case the regular ``permitted`` method intentionally
+    bypasses cookie checks for local UX, so validate its existing session
+    record directly and keep the original peer-IP binding.
+    """
+    if access is None or not getattr(access, "configured", False):
+        return False
+    cookie_token = getattr(access, "cookie_token", None)
+    sessions = getattr(access, "sessions", None)
+    lock = getattr(access, "lock", None)
+    if not callable(cookie_token) or not isinstance(sessions, dict) or lock is None:
+        return False
+    token = cookie_token(cookie or "")
+    if not token:
+        return False
+    digest = hashlib.sha256(token.encode("ascii", "ignore")).hexdigest()
+    with lock:
+        entry = sessions.get(digest)
+        if not entry:
+            return False
+        expiry, binding = entry
+        if expiry <= time.time():
+            sessions.pop(digest, None)
+            return False
+        return isinstance(binding, str) and secrets.compare_digest(binding, ip)
+
+
 def authorized_update(ip: str, access: Any = None, cookie: str = "",
-                      token_header: str = "") -> tuple[bool, str]:
-    """Fail-closed auth for check/apply. Trusted-network IP alone is NOT
-    auth: allow loopback (host), an authenticated terminal-password LAN
-    session (password configured + LAN locked + valid cookie), or the
-    LANTERN_UPDATE_TOKEN env token via X-Lantern-Update-Token."""
+                      token_header: str = "", *,
+                      forwarded_headers: bool = False) -> tuple[bool, str]:
+    """Fail-closed auth for check/apply.
+
+    Forwarding headers are never parsed or trusted. Their presence disables
+    only the loopback shortcut; token and valid terminal sessions still work.
+    """
     expected = os.environ.get("LANTERN_UPDATE_TOKEN", "")
     if expected and token_header and secrets.compare_digest(token_header, expected):
         return True, "token"
     try:
-        if ipaddress.ip_address(ip).is_loopback:
-            return True, "loopback"
+        is_loopback = ipaddress.ip_address(ip).is_loopback
     except ValueError:
         return False, "Invalid client address."
+    if is_loopback:
+        if not forwarded_headers:
+            return True, "loopback"
+        if _terminal_session_matches_peer(access, ip, cookie or ""):
+            return True, "terminal-password session"
+        return False, ("Proxy-forwarded headers are present; loopback alone is not "
+                       "update authorization. Use a valid terminal-password session "
+                       "or LANTERN_UPDATE_TOKEN.")
     if access is not None and getattr(access, "configured", False) \
             and access.required(ip) and access.permitted(ip, cookie or ""):
         return True, "terminal-password session"
-    return False, ("Update requires localhost, a terminal-password sign-in, "
-                   "or LANTERN_UPDATE_TOKEN. LAN/trusted-network alone is not auth.")
+    return False, ("Update requires localhost without proxy-forwarded headers, a "
+                   "terminal-password sign-in, or LANTERN_UPDATE_TOKEN. "
+                   "LAN/trusted-network alone is not auth.")
 
 
 def apply_update(repo: Optional[Path] = None, *,

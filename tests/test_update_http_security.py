@@ -34,12 +34,21 @@ class UpdateHttpSecurityTests(unittest.TestCase):
             config=SimpleNamespace(cache_dir=self.root / "cache", port=0),
             files=SimpleNamespace(json_dumps=lambda value: json.dumps(value)),
         )
-        self.server = _NonLoopbackServer(("127.0.0.1", 0), Handler, self.app)
+        self._start_server(_NonLoopbackServer)
+
+    def _start_server(self, server_type):
+        self.server = server_type(("127.0.0.1", 0), Handler, self.app)
         self.port = self.server.server_address[1]
         self.app.config.port = self.port
         self.base = f"http://127.0.0.1:{self.port}"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+
+    def _switch_to_loopback_peer(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+        self._start_server(LanternHTTPServer)
 
     def tearDown(self):
         self.server.shutdown()
@@ -47,7 +56,8 @@ class UpdateHttpSecurityTests(unittest.TestCase):
         self.thread.join(timeout=3)
         self.temp.cleanup()
 
-    def request(self, route, *, origin_marker="same", token=None, cookie=None, forwarded_proto=None):
+    def request(self, route, *, origin_marker="same", token=None, cookie=None,
+                forwarded_proto=None, forwarded_headers=None, method="POST"):
         headers = {}
         if origin_marker == "same":
             headers["Origin"] = self.base
@@ -65,7 +75,11 @@ class UpdateHttpSecurityTests(unittest.TestCase):
             headers["Cookie"] = cookie
         if forwarded_proto is not None:
             headers["X-Forwarded-Proto"] = forwarded_proto
-        req = urllib.request.Request(self.base + route, data=b"", headers=headers, method="POST")
+        if forwarded_headers:
+            headers.update(forwarded_headers)
+        req = urllib.request.Request(
+            self.base + route, data=b"" if method == "POST" else None,
+            headers=headers, method=method)
         try:
             response = urllib.request.urlopen(req, timeout=3)
         except urllib.error.HTTPError as error:
@@ -161,6 +175,79 @@ class UpdateHttpSecurityTests(unittest.TestCase):
         with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}):
             self.assertTrue(updater.authorized_update("127.0.0.1")[0])
             self.assertFalse(updater.authorized_update("192.0.2.44")[0])
+
+
+    def test_loopback_with_forwarded_for_denies_check_apply_and_status(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}), \
+             patch("lantern.updater.apply_update") as apply_update:
+            for route in ("/api/update/check", "/api/update/apply"):
+                code, payload = self.request(
+                    route, forwarded_headers={"X-Forwarded-For": "198.51.100.10"})
+                self.assertEqual(code, 403, payload)
+                self.assertRegex(payload["error"], "(?i)(proxy|forwarded)")
+            code, payload = self.request(
+                "/api/update/status", method="GET",
+                forwarded_headers={"X-Forwarded-For": "198.51.100.10"})
+        self.assertEqual(code, 200, payload)
+        self.assertFalse(payload["can_update"])
+        self.assertRegex(payload["update_auth_reason"], "(?i)(proxy|forwarded)")
+        apply_update.assert_not_called()
+
+    def test_loopback_with_forwarded_or_x_real_ip_is_denied(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}):
+            for header in ("Forwarded", "X-Real-IP"):
+                with self.subTest(header=header):
+                    code, payload = self.request(
+                        "/api/update/check", forwarded_headers={header: "198.51.100.10"})
+                    self.assertEqual(code, 403, payload)
+
+    def test_forwarded_header_presence_is_fail_closed_even_when_empty(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}):
+            for header in ("X-Forwarded-For", "X-Real-IP", "Forwarded",
+                           "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port"):
+                with self.subTest(header=header):
+                    code, payload = self.request(
+                        "/api/update/check", forwarded_headers={header: "   "})
+                    self.assertEqual(code, 403, payload)
+
+    def test_loopback_with_forwarded_header_and_valid_token_is_allowed(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": "route-secret"}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status, \
+             patch("lantern.updater.apply_update", return_value={"ok": True}) as apply_update:
+            headers = {"X-Forwarded-For": "198.51.100.10"}
+            code, payload = self.request("/api/update/check", token="route-secret",
+                                         forwarded_headers=headers)
+            self.assertEqual(code, 200, payload)
+            code, payload = self.request("/api/update/apply", token="route-secret",
+                                         forwarded_headers=headers)
+            self.assertEqual(code, 200, payload)
+        status.assert_called_once_with(fetch=True)
+        apply_update.assert_called_once()
+
+    def test_loopback_with_forwarded_header_and_valid_terminal_session_is_allowed(self):
+        self._switch_to_loopback_peer()
+        code, token = self.access.login("127.0.0.1", "correct-horse")
+        self.assertEqual(code, 200)
+        cookie = self.access.cookie_header(token, secure=False)
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}):
+            code, payload = self.request(
+                "/api/update/check", cookie=cookie,
+                forwarded_headers={"Forwarded": "for=198.51.100.10"})
+        self.assertEqual(code, 200, payload)
+
+    def test_direct_loopback_without_forwarded_headers_stays_allowed(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status:
+            code, payload = self.request("/api/update/check")
+        self.assertEqual(code, 200, payload)
+        status.assert_called_once_with(fetch=True)
 
 
 if __name__ == "__main__":
