@@ -76,6 +76,9 @@ class HostAuthorityTests(unittest.TestCase):
                 send_error=lambda code, message=None: calls.append(("error", code, message)),
                 api_info=lambda: calls.append(("route", "api_info")),
                 api_terminal_login=lambda: calls.append(("route", "api_terminal_login")),
+                # Access enforcement has its own REG suite; this fake
+                # isolates the host-authority gate before routing.
+                _access_gate=lambda method, path: True,
             )
             getattr(Handler, method)(handler)
             self.assertEqual(calls, [("route", "api_info" if method == "do_GET" else "api_terminal_login")])

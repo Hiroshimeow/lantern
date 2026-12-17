@@ -842,7 +842,10 @@ def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None,
         info = _access_info()
         if info.get("role") == "admin":
             # Admin (localhost/Tailscale) still obeys the existing
-            # terminal-password gate for terminal/bot.
+            # terminal-password gate for terminal/bot; read/write (SCM
+            # Git view) keep their pre-relay behaviour.
+            if scope not in ("terminal", "bot"):
+                return True
             return bool(access.permitted(
                 handler.client_address[0], handler.headers.get("Cookie", ""))) if access else True
         # Paired: scope comes only from the unlock grant (full YAML
@@ -1040,7 +1043,12 @@ def dispatch(peer, msg, terminal, scm, hub=None, chat=None, pi=None):
         # SCM status/history/diff are read; commit is write. Admin peers
         # keep the existing terminal-password gate via can_scope.
         needed = "write" if typ == "scm_commit" else "read"
-        allowed = can_scope(needed) if can_scope else getattr(peer, "can_terminal", lambda: True)()
+        if can_scope:
+            allowed = can_scope(needed)
+        elif needed == "read":
+            allowed = True  # legacy peers: Git view read was never gated
+        else:
+            allowed = getattr(peer, "can_terminal", lambda: True)()
         # Read-scope SCM for paired-read must not require the terminal
         # password: can_scope('read') is True for paired, and for admin
         # it follows terminal auth (existing behaviour for Git view).
