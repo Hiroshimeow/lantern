@@ -1,0 +1,239 @@
+"""Lantern 10 regressions (Duong 2026-12-17), one scripted real-user pass.
+
+REG-HEAVY-FOLDER, REG-SINGLE-PANE-FULLWIDTH, REG-MD-CHROME-HIDDEN,
+REG-DIFF-NO-JITTER, REG-POLL-BACKOFF, REG-TWO-PANEL-SYNC,
+REG-CHANGE-NAV, REG-UNDO-REDO, REG-MD-LOCK, REG-HUNK-ANCHORED.
+Run: LANTERN_E2E=1 python -m unittest tests.test_lantern10_regressions_e2e -v
+Mutations only inside the temp fixture root.
+"""
+from __future__ import annotations
+import os, socket, subprocess, sys, tempfile, time, unittest, urllib.request
+from pathlib import Path
+ROOT = Path(__file__).resolve().parent.parent
+
+def md_doc(title, marker):
+    return f"# {title}\n\n{marker} first paragraph.\n\n" + "\n\n".join(
+        f"para {i} hello world" for i in range(40)) + "\n"
+
+@unittest.skipUnless(os.environ.get("LANTERN_E2E") == "1", "set LANTERN_E2E=1")
+class Lantern10RegressionsE2E(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import sync_playwright
+        cls.tmp = tempfile.TemporaryDirectory(prefix="lantern10-e2e-", ignore_cleanup_errors=True)
+        cls.root = Path(cls.tmp.name) / "files"; cls.root.mkdir()
+        heavy = cls.root / "heavy"; heavy.mkdir()
+        for i in range(1500):
+            (heavy / f"f{i:04d}.txt").write_text("x" * 120)
+        for name in ("doc", "lock", "sync", "undo", "hunk"):
+            (cls.root / f"{name}.md").write_text(md_doc(name.title(), name.upper()))
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); cls.port = s.getsockname()[1]
+        cls.base = f"http://127.0.0.1:{cls.port}"
+        env = dict(os.environ); env["LANTERN_WORK_DIR"] = str(Path(cls.tmp.name) / "work")
+        env.pop("PYTHONHOME", None); env.pop("PYTHONPATH", None)
+        cls.proc = subprocess.Popen(
+            [str(ROOT / ".venv" / "Scripts" / "python.exe") if (ROOT / ".venv" / "Scripts" / "python.exe").exists() else sys.executable, str(ROOT / "main.py"), "--root", str(cls.root),
+             "--host", "127.0.0.1", "--port", str(cls.port)],
+            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(cls.base + "/api/info", timeout=.5): break
+            except OSError: time.sleep(.1)
+        else: raise RuntimeError("server did not start")
+        cls.play = sync_playwright().start()
+        try:
+            cls.browser = cls.play.chromium.launch(headless=True, channel=os.environ.get("LANTERN_E2E_CHANNEL", "msedge"))
+        except Exception:
+            cls.browser = cls.play.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        try: cls.browser.close()
+        except Exception: pass
+        try: cls.play.stop()
+        except Exception: pass
+        cls.proc.kill()
+        try: cls.tmp.cleanup()
+        except Exception: pass
+
+    def page(self, w=1600, h=950):
+        ctx = self.browser.new_context(viewport={"width": w, "height": h})
+        self.addCleanup(ctx.close)
+        p = ctx.new_page(); p.set_default_timeout(15000)
+        p.goto(self.base + "/", wait_until="domcontentloaded")
+        p.wait_for_function("() => Boolean(window.LanternPanes?.openInPanel && window.LanternSplitPanes?.snapshot)")
+        p.wait_for_selector('.card[data-rel="doc.md"]', timeout=20000)
+        return p
+
+    def open_md(self, p, name, panel="A", mode=None):
+        p.evaluate("([panel, name, mode]) => LanternPanes.openInPanel(panel, name, {kind:'markdown', mode: mode || 'preview'})",
+                   [panel, name, mode])
+        sel = "#paneAContainer" if panel == "A" else "#splitPaneB"
+        p.wait_for_selector(f"{sel} .panel-content:not([hidden]) iframe", timeout=20000)
+        frame = p.frame_locator(f"{sel} .panel-content iframe")
+        frame.locator("article.md-preview").wait_for(timeout=20000)
+        return frame
+
+    def frame_of(self, p, panel="A"):
+        frames = [f for f in p.frames if f != p.main_frame]
+        return frames[0] if panel == "A" else frames[-1]
+
+    def edit_mode(self, p):
+        p.locator("#panelSharedToolbar button", has_text="Edit").first.click()
+        p.wait_for_timeout(1800)
+
+    def type_in_frame(self, frame, text):
+        # Real visual-edit flow: click block -> inline contenteditable ->
+        # type -> blur commits the block edit.
+        frame.locator(".md-docx-surface p").first.click()
+        edit = frame.locator('[contenteditable="true"]').first
+        edit.wait_for(timeout=15000)
+        edit.press("End")
+        edit.press_sequentially(text)
+        frame.locator(".md-docx-surface h1").first.click()
+        edit.page.wait_for_timeout(800)
+
+    def wait_file_contains(self, name, needle, timeout=15):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if needle in (self.root / name).read_text(encoding="utf-8", errors="ignore"):
+                return True
+            time.sleep(.3)
+        return False
+
+    # REG-HEAVY-FOLDER
+    def test_reg_heavy_folder(self):
+        p = self.page()
+        urls = []
+        p.on("request", lambda r: urls.append(r.url))
+        t0 = time.time()
+        p.locator('.card[data-rel="heavy"] .card-main').click()
+        p.wait_for_selector('.card[data-rel="heavy/f0000.txt"]', timeout=20000)
+        first_ms = (time.time() - t0) * 1000
+        print(f"REG-HEAVY-FOLDER first-card {first_ms:.0f}ms")
+        self.assertLess(first_ms, 4000)
+        p.wait_for_function("() => document.querySelectorAll('#grid .card').length >= 200", timeout=20000)
+        list_urls = [u for u in urls if "/api/list" in u and "heavy" in u]
+        self.assertTrue(list_urls)
+        self.assertNotIn("fresh=1", list_urls[0], "navigate must reuse listing snapshot")
+
+    # REG-SINGLE-PANE-FULLWIDTH
+    def test_reg_single_pane_fullwidth(self):
+        p = self.page()
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        p.wait_for_timeout(800)
+        split_w = p.evaluate("() => document.getElementById('paneAContainer').getBoundingClientRect().width")
+        p.locator("#splitPaneBtn").click()  # toggle closes
+        p.wait_for_function("() => !window.LanternSplitPanes.snapshot().open")
+        p.wait_for_timeout(500)
+        w = p.evaluate("""() => ({a: document.getElementById('paneAContainer').getBoundingClientRect().width,
+            b: getComputedStyle(document.getElementById('splitPaneB')).display, inner: innerWidth})""")
+        self.assertEqual(w["b"], "none")
+        self.assertGreater(w["a"], split_w * 1.5)
+        self.assertGreater(w["a"], w["inner"] * 0.7)
+
+    # REG-MD-CHROME-HIDDEN + REG-MD-LOCK (button) + REG-POLL-BACKOFF
+    def test_reg_md_chrome_lock_poll(self):
+        p = self.page()
+        reqs = []
+        p.on("request", lambda r: reqs.append(r.url))
+        self.open_md(p, "doc.md")
+        p.wait_for_timeout(600)
+        self.assertFalse(p.locator(".top-inner").is_visible(), "LD/path/root chrome hidden in md view")
+        self.assertFalse(p.locator("#favoritesBtn").is_visible())
+        bar = p.locator("#panelSharedToolbar")
+        self.assertTrue(bar.is_visible())
+        self.assertLess(bar.bounding_box()["y"], 70)
+        for label in ("Preview", "Edit", "Source"):
+            self.assertTrue(p.locator("#panelSharedToolbar button", has_text=label).first.is_visible(), label)
+        self.assertEqual(p.locator("#panelSharedToolbar button", has_text="Diff").count(), 0)
+        lock = p.locator("#panelSharedToolbar .md-lock-btn")
+        self.assertEqual(lock.get_attribute("aria-pressed"), "true")
+        bg = lock.evaluate("e => getComputedStyle(e).backgroundColor")
+        r, g, b = [int(x) for x in bg.replace("rgb(", "").replace(")", "").split(",")[:3]]
+        self.assertGreater(r, g + 40, f"lock ON must be red, got {bg}")
+        reqs.clear(); p.wait_for_timeout(7000)
+        work = [u for u in reqs if "/api/work" in u]
+        print(f"REG-POLL-BACKOFF /api/work in 7s preview: {len(work)}")
+        self.assertLessEqual(len(work), 2)
+
+    # REG-MD-LOCK autosync on/off
+    def test_reg_md_lock_autosync(self):
+        p = self.page()
+        frame = self.open_md(p, "lock.md")
+        self.edit_mode(p)
+        self.type_in_frame(frame, " LOCKEDSYNC1")
+        self.assertTrue(self.wait_file_contains("lock.md", "LOCKEDSYNC1"),
+                        "lock ON edit must autosync to original without Save")
+        p.locator("#panelSharedToolbar .md-lock-btn").click()
+        p.wait_for_timeout(400)
+        self.type_in_frame(frame, " STAGEDONLY2")
+        p.wait_for_timeout(3000)
+        self.assertNotIn("STAGEDONLY2", (self.root / "lock.md").read_text())
+        p.locator("#panelSharedToolbar .md-lock-btn").click()
+        self.assertTrue(self.wait_file_contains("lock.md", "STAGEDONLY2"),
+                        "turning lock ON flushes staged user_temp to original")
+
+    # REG-TWO-PANEL-SYNC
+    def test_reg_two_panel_sync(self):
+        p = self.page()
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        fa = self.open_md(p, "sync.md", "A")
+        fb = self.open_md(p, "sync.md", "B")
+        p.evaluate("() => LanternPanes.openInPanel('A', 'sync.md', {kind:'markdown', mode:'visual'})")
+        p.wait_for_timeout(1500)
+        self.type_in_frame(fa, " FROMPANELA")
+        fb.locator("article.md-preview").get_by_text("FROMPANELA").wait_for(timeout=15000)
+        p.evaluate("() => LanternPanes.openInPanel('B', 'sync.md', {kind:'markdown', mode:'visual'})")
+        p.wait_for_timeout(1500)
+        self.type_in_frame(fb, " FROMPANELB")
+        self.assertTrue(self.wait_file_contains("sync.md", "FROMPANELA"))
+        self.assertTrue(self.wait_file_contains("sync.md", "FROMPANELB"),
+                        "both panel edits must survive (no lost update)")
+
+    # REG-UNDO-REDO + REG-DIFF-NO-JITTER
+    def test_reg_undo_redo_no_jitter(self):
+        p = self.page()
+        frame = self.open_md(p, "undo.md")
+        self.edit_mode(p)
+        self.type_in_frame(frame, " UNDOTOKEN")
+        p.wait_for_timeout(1600)  # diff render after typing pause
+        fr = self.frame_of(p)
+        focused = fr.evaluate("() => Boolean(document.activeElement?.closest?.('.md-docx-studio, [contenteditable=\"true\"], textarea'))")
+        self.assertTrue(focused, "diff render must not steal focus")
+        self.assertIn("UNDOTOKEN", fr.evaluate("() => document.body.innerText"))
+        fr.evaluate("() => document.querySelector('.md-docx-surface p')?.click()")
+        p.keyboard.press("Control+z")
+        p.wait_for_timeout(1500)
+        self.assertNotIn("UNDOTOKEN", fr.evaluate("() => document.body.innerText"))
+        p.keyboard.press("Control+y")
+        p.wait_for_timeout(1500)
+        self.assertIn("UNDOTOKEN", fr.evaluate("() => document.body.innerText"))
+
+    # REG-HUNK-ANCHORED + REG-CHANGE-NAV (AI edit stays green pending)
+    def test_reg_hunk_anchored_change_nav(self):
+        p = self.page()
+        frame = self.open_md(p, "hunk.md")
+        p.wait_for_timeout(800)
+        # External (AI) edit: real file changes vs accepted baseline.
+        text = (self.root / "hunk.md").read_text()
+        (self.root / "hunk.md").write_text(text.replace("para 3 hello world", "para 3 AIEDITED world")
+                                           .replace("para 20 hello world", "para 20 AIEDITED world"))
+        fr = self.frame_of(p)
+        fr.evaluate("() => window.dispatchEvent(new Event('focus'))")
+        frame.locator("#mdStickyDiffBar").wait_for(state="visible", timeout=20000)
+        box = frame.locator("#mdStickyDiffBar").bounding_box()
+        print(f"REG-HUNK-ANCHORED bar y={box['y']:.0f} w={box['width']:.0f}")
+        self.assertLess(box["y"], 120, "pending bar anchored to panel top, not mid-screen")
+        self.assertIn("AIEDITED", fr.evaluate("() => document.body.innerText"))
+        idx0 = fr.evaluate("() => window.__lanternMdVisual.state.currentHunkIdx")
+        p.locator("#panelSharedToolbar button", has_text="↓ Change").click()
+        p.wait_for_timeout(800)
+        idx1 = fr.evaluate("() => window.__lanternMdVisual.state.currentHunkIdx")
+        self.assertNotEqual(idx0, idx1, "Change must jump to next hunk")
+
+if __name__ == "__main__":
+    unittest.main()

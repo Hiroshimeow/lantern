@@ -1,0 +1,61 @@
+"""Lantern 10 frontend contracts (Duong 2026-12-17)."""
+import pathlib, unittest
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+def read(p): return (ROOT / p).read_text(encoding="utf-8")
+
+class Lantern10Frontend(unittest.TestCase):
+    def test_reg_single_pane_fullwidth_and_split_toggle(self):
+        assert "if (model.snapshot().open) close();" in read("static/gallery_split.js")
+        css = read("static/gallery.css")
+        assert "body:not(.split-panes-open) #paneAContainer{flex:1 1 100%!important" in css
+
+
+    def test_reg_md_chrome_hidden(self):
+        css = read("static/gallery.css")
+        assert "body.panel-file-focused .top>*:not(#subToolbar){display:none!important}" in css
+        assert "body.panel-file-focused #subToolbar>*:not(#panelSharedToolbar){display:none!important}" in css
+
+
+    def test_reg_md_lock_replaces_diff(self):
+        panes = read("static/gallery_panes.js")
+        assert "md-lock-btn" in panes and "lantern-md-lock:" in panes
+        assert "🔀 Diff" not in panes
+        assert "jumpToDiffHunk" in panes  # REG-CHANGE-NAV functional
+        assert '.md-lock-btn[aria-pressed="true"]{background:#7f1d1d' in read("static/gallery.css")
+        shell = read("static/markdown_visual_shell.js")
+        assert "scheduleLockSync" in shell and "hasBotHunks" in shell
+        assert "setLock" in shell
+
+
+    def test_reg_two_panel_sync_and_rebase(self):
+        shell = read("static/markdown_visual_shell.js")
+        assert "BroadcastChannel('lantern-md-doc:' + path)" in shell
+        assert "Rebase onto the current real version" in read("lantern/live_markdown.py")
+
+
+    def test_reg_undo_redo_doc_scoped(self):
+        shell = read("static/markdown_visual_shell.js")
+        assert "docUndoRedo" in shell and "docRedoStack" in shell
+        assert "Restored previous saved version (Ctrl+Z)" not in shell
+
+
+    def test_reg_poll_backoff(self):
+        shell = read("static/markdown_visual_shell.js")
+        assert "scheduleDiskPoll" in shell and "pollDelayMs" in shell
+        assert "refreshDiskBaseline({quiet:true}); }, 2500" not in shell
+        assert "refreshSysTelemetry(); }, 30000" in read("static/gallery_app.js")
+
+
+    def test_reg_heavy_folder_chunked_no_fresh_navigate(self):
+        app = read("static/gallery_app.js")
+        assert "renderChunkToken" in app and "CHUNK = 80" in app
+        assert "listing_meta: '1',\n      fresh: '1'," not in app
+
+
+    def test_reg_hunk_anchored_and_diff_no_jitter(self):
+        assert ".md-sticky-diff-bar{top:0!important;width:fit-content" in read("static/markdown_visual_shell.css")
+        shell = read("static/markdown_visual_shell.js")
+        assert "900 - idleFor" in shell and "restoreCaret" in shell
+
+if __name__ == "__main__":
+    unittest.main()

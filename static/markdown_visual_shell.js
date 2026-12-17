@@ -558,10 +558,10 @@
   const mdBarEl = document.querySelector('.bar.md-bar');
   const syncMdBarHeightVar = () => {
     if (!mdBarEl) return;
-    const h = Math.ceil(mdBarEl.getBoundingClientRect().height || mdBarEl.offsetHeight || 82);
-    if (h > 20) {
-      document.documentElement.style.setProperty('--md-bar-height', `${h}px`);
-    }
+    const h = Math.ceil(mdBarEl.getBoundingClientRect().height || mdBarEl.offsetHeight || 0);
+    // Embedded panel: the md bar is hidden, so sticky diff/ribbon anchor
+    // to the panel top (0), not float 82px down mid-screen.
+    document.documentElement.style.setProperty('--md-bar-height', `${h > 20 ? h : 0}px`);
   };
   syncMdBarHeightVar();
   window.addEventListener('resize', syncMdBarHeightVar, { passive: true });
@@ -630,7 +630,9 @@
     sourceHost: null, visualDiffFallback: null, hunks: [],
     workHash: null, workState: 'clean', ackedText: '', realText: '', realVersion: null, userDraftText: null, piTurn: null, applyingPi: false,
     savedSincePreview: false, switchingFromPaged: false,
-    botUndoStack: [], undoHistoryStack: [], activeConflicts: [], currentHunkIdx: 0, curtainOpen: false,
+    botUndoStack: [], undoHistoryStack: [], docRedoStack: [], activeConflicts: [], currentHunkIdx: 0, curtainOpen: false,
+    lockOn: true, lockTimer: 0, lastEditAt: 0, lastRecordedText: null, lastRecordedAt: 0,
+    applyingUndo: false, applyingRemote: false, broadcastTimer: 0, pollDelayMs: 4000,
     botWatchdogTimer: 0, paneBaseVersion: null,
   };
   const pushUndoSnapshot = (textToSave) => {
@@ -641,6 +643,127 @@
       view.undoHistoryStack.push({ text: snap, at: Date.now() });
       if (view.undoHistoryStack.length > 30) view.undoHistoryStack.shift();
     }
+  };
+  // ---- Lantern 10: Lock autosync, cross-panel sync, doc undo/redo ----
+  try { view.lockOn = localStorage.getItem('lantern-md-lock:' + path) !== 'off'; } catch (_) {}
+  // AI pending = real file diverged from accepted baseline beyond the
+  // user's own acked draft (hunk source attribution is unreliable for
+  // pane drafts, so compare texts, not hunk.source).
+  const hasBotHunks = () => (view.hunks || []).some(h => h && h.botText)
+    || (cleanLineEndings(view.realText || view.baseline) !== cleanLineEndings(view.baseline)
+        && cleanLineEndings(view.realText || '') !== cleanLineEndings(view.ackedText || ''));
+  const scheduleLockSync = () => {
+    clearTimeout(view.lockTimer);
+    if (!view.lockOn) return;
+    view.lockTimer = setTimeout(() => {
+      // User edits autosync to the original; pending AI (bot) hunks stay
+      // as the green diff and are never accepted by Lock autosync.
+      if (!view.lockOn || view.saving || view.conflict || view.piTurn || hasBotHunks()) return;
+      if (!view.dirty && cleanLineEndings(view.ackedText) === cleanLineEndings(view.baseline)) return;
+      void save(false);
+    }, 900);
+  };
+  const setLock = on => {
+    view.lockOn = Boolean(on);
+    try { localStorage.setItem('lantern-md-lock:' + path, view.lockOn ? 'on' : 'off'); } catch (_) {}
+    if (view.lockOn) scheduleLockSync();
+    else clearTimeout(view.lockTimer);
+    return view.lockOn;
+  };
+  let docChannel = null;
+  try { docChannel = new BroadcastChannel('lantern-md-doc:' + path); } catch (_) {}
+  const broadcastDoc = text => {
+    if (!docChannel || view.applyingRemote) return;
+    try { docChannel.postMessage({ type: 'doc-text', path, text: String(text ?? ''), from: paneInstanceId || 'main', at: Date.now() }); } catch (_) {}
+  };
+  const queueBroadcast = () => {
+    clearTimeout(view.broadcastTimer);
+    view.broadcastTimer = setTimeout(() => {
+      if (view.active && view.instance) broadcastDoc(getEditorText());
+    }, 300);
+  };
+  if (docChannel) {
+    docChannel.onmessage = async ev => {
+      const msg = ev.data || {};
+      if (msg.type !== 'doc-text' || msg.path !== path || msg.from === (paneInstanceId || 'main')) return;
+      if (typeof msg.text !== 'string' || view.loading || view.saving) return;
+      const local = view.active && view.instance ? getEditorText() : (view.ackedText || '');
+      if (cleanLineEndings(local) === cleanLineEndings(msg.text)) return;
+      let next = msg.text;
+      const locallyEdited = view.active && view.instance && !matchesLastSaved(local);
+      if (locallyEdited) {
+        const merge = diffApi()?.merge3(view.ackedText || view.baseline || '', local, msg.text);
+        if (!merge || merge.conflicts?.length) {
+          status('Other panel edited the same lines; both versions retained, resolve before saving.', 'warn');
+          return;
+        }
+        next = merge.text;
+      }
+      view.applyingRemote = true;
+      try {
+        await applyWorkingText(next, view.workHash, { backed: false });
+        view.lastRecordedText = next;
+        if (view.active && view.instance) queueDraft();
+        scheduleLockSync();
+      } finally { view.applyingRemote = false; }
+    };
+  }
+  const recordDocEdit = text => {
+    if (view.applyingUndo || view.applyingRemote) return;
+    const cur = String(text ?? '');
+    if (view.lastRecordedText === null) {
+      view.lastRecordedText = view.ackedText || view.baseline || cur;
+      view.lastRecordedAt = Date.now();
+    }
+    if (cleanLineEndings(cur) === cleanLineEndings(view.lastRecordedText)) return;
+    // Coalesce a typing burst into one undo step.
+    if (Date.now() - view.lastRecordedAt > 900 || !view.undoHistoryStack.length) {
+      pushUndoSnapshot(view.lastRecordedText);
+      view.docRedoStack = [];
+    }
+    view.lastRecordedText = cur;
+    view.lastRecordedAt = Date.now();
+  };
+  const docUndoRedo = async redo => {
+    const stack = redo ? view.docRedoStack : view.undoHistoryStack;
+    const other = redo ? view.undoHistoryStack : view.docRedoStack;
+    const cur = view.active && view.instance ? getEditorText() : (view.ackedText || view.baseline || '');
+    let target = null;
+    while (stack.length) {
+      const cand = stack.pop();
+      const text = typeof cand === 'string' ? cand : cand?.text;
+      if (typeof text === 'string' && cleanLineEndings(text) !== cleanLineEndings(cur)) { target = text; break; }
+    }
+    if (target === null) { status(redo ? 'Nothing to redo.' : 'Nothing to undo.', 'info'); return false; }
+    other.push({ text: cur, at: Date.now() });
+    view.applyingUndo = true;
+    try {
+      if (view.active && view.instance) {
+        await applyWorkingText(target, view.workHash, { backed: false });
+        await flushWorkingCopy(target);
+        view.instance?.focus?.();
+      } else {
+        const state = await fetchWorkState().catch(() => null);
+        const res = await api('/api/work/write', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, content: target, expectHash: state?.work?.hash || view.workHash || null,
+            baseVersion: state?.saved?.version || view.version, allowConcurrent: true, userDraft: true }),
+        });
+        view.workHash = res.hash || null;
+        view.currentVersion = res.currentVersion;
+        view.ackedText = typeof res.mergedContent === 'string' ? res.mergedContent : target;
+        view.lastSaved = view.ackedText;
+        view.dirty = cleanLineEndings(view.ackedText) !== cleanLineEndings(view.baseline);
+        await renderDraftPreview(view.ackedText);
+        renderDraftDiff();
+      }
+      view.lastRecordedText = target;
+      view.lastRecordedAt = Date.now();
+      broadcastDoc(target);
+      scheduleLockSync();
+      status(redo ? 'Redo.' : 'Undo.', 'info');
+      return true;
+    } finally { view.applyingUndo = false; }
   };
   const key = location.origin + ':' + path + (paneInstanceId ? ':pane:' + paneInstanceId : '');
   const escapeCss = s => s.replace(/[^A-Za-z0-9_-]/g, '-');
@@ -2293,6 +2416,21 @@
 
   const renderVisualDiff = (hunks, draftText) => {
     if (!view.instance) return;
+    const sel = window.getSelection?.();
+    const hadFocus = Boolean(document.activeElement?.closest?.('[contenteditable="true"], .cm-editor'));
+    const anchorNode = hadFocus && sel?.anchorNode?.isConnected ? sel.anchorNode : null;
+    const anchorOffset = sel?.anchorOffset || 0;
+    const focusNode = hadFocus && sel?.focusNode?.isConnected ? sel.focusNode : null;
+    const focusOffset = sel?.focusOffset || 0;
+    const scrollBefore = window.scrollY;
+    const restoreCaret = () => {
+      if (anchorNode?.isConnected && focusNode?.isConnected) {
+        try { sel.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset); } catch (_) {}
+      } else if (hadFocus && !document.activeElement?.closest?.('[contenteditable="true"], .cm-editor')) {
+        view.instance?.focus?.();
+      }
+      if (hadFocus && Math.abs(window.scrollY - scrollBefore) > 2) window.scrollTo(0, scrollBefore);
+    };
     clearVisualHunkTools();
     if (!hunks.length) {
       view.instance.clearPendingDiff?.();
@@ -2301,6 +2439,7 @@
         view.visualDiffFallback.textContent = '';
       }
       document.documentElement.dataset.mdVisualDiff = 'clean';
+      restoreCaret();
       return;
     }
     // Pass raw Milkdown text to setPendingDiff so LT(t, e) never fails on e !== t.getMarkdown()
@@ -2316,6 +2455,7 @@
       }
       document.documentElement.dataset.mdVisualDiff =
         result.unanchored ? 'mapped-partial' : 'mapped';
+      restoreCaret();
       return;
     }
     renderVisualDiffFallback(hunks, String(result.reason || 'unmapped'));
@@ -2349,7 +2489,12 @@
   const DIFF_SOURCE_FAST_DEBOUNCE_MS = 120;
   const queueDiff = () => {
     clearTimeout(view.diffTimer);
-    const delay = view.mode === 'source' ? DIFF_SOURCE_DEBOUNCE_MS : 180;
+    // While typing, diff ghost insertion must not reflow under the caret:
+    // render only after a 900ms typing pause (source keeps its debounce).
+    const idleFor = Date.now() - (view.lastEditAt || 0);
+    const delay = view.mode === 'source'
+      ? Math.max(DIFF_SOURCE_DEBOUNCE_MS, 900 - idleFor)
+      : Math.max(180, 900 - idleFor);
     view.diffTimer = setTimeout(renderDraftDiff, delay);
   };
   const fetchWorkState = () => api('/api/work?p=' + encodeURIComponent(path));
@@ -2783,6 +2928,8 @@
           view.conflict = false;
           view.dirty = cleanLineEndings(persistedText) !== cleanLineEndings(view.baseline);
           renderDraftDiff();
+          broadcastDoc(persistedText);
+          scheduleLockSync();
         } catch (error) {
           view.instance?.rejectPatches?.(batch);
           const local = getEditorText();
@@ -2869,6 +3016,32 @@
         } catch (error) {
           if (error.status !== 409) throw error;
           if (paneInstanceId) {
+            // Other panel saved first: merge against the new real text and
+            // rebase this pane draft (server CAS on draft hash + new base),
+            // then retry once. No lost update, no blind overwrite.
+            try {
+              const state = await fetchWorkState();
+              const realText = state.realContent ?? state.work?.realContent ?? state.saved?.content ?? '';
+              const merge = diffApi()?.merge3(view.ackedText || view.baseline || '', text, realText);
+              if (merge && !merge.conflicts?.length) {
+                view.paneBaseVersion = state.realVersion;
+                view.realVersion = state.realVersion;
+                view.workHash = state.userDraft?.hash || view.workHash;
+                view.baseline = state.saved?.content ?? view.baseline;
+                view.version = state.saved?.version ?? view.version;
+                const rebased = await put(merge.text, view.workHash, state.realVersion);
+                view.workHash = rebased.hash || null;
+                view.currentVersion = rebased.currentVersion;
+                view.ackedText = merge.text;
+                view.lastSaved = merge.text;
+                view.conflict = false;
+                if (merge.text !== text) await applyWorkingText(merge.text, view.workHash, { backed: false });
+                renderDraftDiff();
+                broadcastDoc(merge.text);
+                scheduleLockSync();
+                return true;
+              }
+            } catch (_) {}
             view.conflict = true;
             status('Pane draft revision conflict; local edits retained without a speculative merge.', 'error');
             await drafts.write(text).catch(() => {});
@@ -2909,6 +3082,8 @@
         view.dirty = cleanLineEndings(persistedText) !== cleanLineEndings(view.baseline);
         await drafts.clear().catch(() => {});
         renderDraftDiff();
+        broadcastDoc(persistedText);
+        scheduleLockSync();
         return true;
       } catch (error) {
         await drafts.write(text).catch(() => {});
@@ -2943,6 +3118,8 @@
     }
     view.dirty = true;
     view.revision += 1;
+    view.lastEditAt = Date.now();
+    queueBroadcast();
     if (view.conflict) {
       status('Concurrent file edit: reviewing changes before writing.', 'error');
     }
@@ -2952,6 +3129,7 @@
     view.checkTimer = setTimeout(() => {
       if (!view.active || !view.instance || observedRevision !== view.revision) return;
       const curText = getEditorText();
+      recordDocEdit(curText);
       if (matchesLastSaved(curText)) {
         view.dirty = cleanLineEndings(curText) !== cleanLineEndings(view.baseline);
         queueDraft();
@@ -3928,7 +4106,7 @@
 
   // Ctrl+S accepts a diff checkpoint; it never commits edits to the real
   // .md because every prior edit has already been written there.
-  async function save(manual) {
+  async function save(manual, _retried = false) {
     if (window.__lanternMdPaged?.active) {
       return window.__lanternMdPaged.save(true);
     }
@@ -3990,6 +4168,11 @@
       if (manual) status('Saved version.', 'info');
       void refreshImageAudit();
     } catch (error) {
+      if (error.status === 409 && !_retried) {
+        view.saving = false;
+        await refreshDiskBaseline();
+        if (!view.conflict) return save(manual, true);
+      }
       status('Could not accept diff: ' + error.message, 'error');
     } finally {
       view.saving = false;
@@ -6276,6 +6459,8 @@
         await renderDraftPreview(renderedMd);
       }
       void refreshImageAudit();
+      broadcastDoc(renderedMd);
+      scheduleLockSync();
       status(statusMsg, 'info');
     };
 
@@ -7476,117 +7661,18 @@
       }
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    const undoKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z';
+    const redoKey = (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'));
+    if (undoKey || redoKey) {
       const inFormInput = e.target instanceof Element && Boolean(e.target.closest('input, textarea, #lanternChatDrawer'));
       if (inFormInput) return;
       const inCm = e.target instanceof Element && Boolean(e.target.closest('.cm-editor'));
-      const inPm = e.target instanceof Element && Boolean(e.target.closest('.ProseMirror'));
-      if (view.mode === 'source' && typeof view.instance?.undo === 'function') {
-        // If focus is NOT inside CodeMirror, call view.instance.undo(); if focus IS inside CodeMirror,
-        // let CodeMirror undo if it has local history, or fall through to cross-mode undoHistoryStack if none!
-        if (!inCm && view.instance.undo()) {
-          e.preventDefault();
-          view.instance.focus?.();
-          return;
-        }
-        if (inCm && view.instance?.hasPendingPatches?.()) {
-          return;
-        }
-      }
-      if (view.mode === 'visual' && inPm && typeof view.instance?.isCleanFromMount === 'function' && !view.instance.isCleanFromMount()) {
-        return;
-      }
-      if (!inCm || !view.instance?.hasPendingPatches?.()) {
-        const curNow = cleanLineEndings(view.active ? getEditorText() : (view.ackedText || view.baseline || ''));
-        let prevSnap = null;
-        while (view.undoHistoryStack.length > 0) {
-          const cand = view.undoHistoryStack.pop();
-          if (cand && typeof cand.text === 'string' && cleanLineEndings(cand.text) !== curNow) {
-            prevSnap = cand;
-            break;
-          }
-        }
-        if (!prevSnap && view.baseline && cleanLineEndings(view.baseline) !== curNow) {
-          prevSnap = { text: view.baseline, at: Date.now() };
-        }
-        if (prevSnap) {
-          e.preventDefault();
-          void (async () => {
-            if (view.active && view.instance) {
-              await applyWorkingText(prevSnap.text, view.workHash, { backed: false });
-              await flushWorkingCopy(prevSnap.text);
-            } else {
-              const state = await fetchWorkState().catch(() => null);
-              if (state?.saved) {
-                view.version = state.saved.version;
-                view.baseline = state.saved.content;
-                view.realText = state.realContent ?? state.work?.realContent ?? state.saved.content;
-                view.realVersion = state.realVersion || state.work?.realHash || state.currentVersion;
-              }
-              const baseVer = state?.saved?.version || view.version;
-              const expHash = state?.work?.hash || view.workHash || null;
-              view.userDraftText = prevSnap.text;
-              const res = await api('/api/work/write', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  path,
-                  content: prevSnap.text,
-                  expectHash: expHash,
-                  baseVersion: baseVer,
-                  allowConcurrent: true,
-                  userDraft: true,
-                }),
-              });
-              const renderedMd = typeof res.mergedContent === 'string' ? res.mergedContent : prevSnap.text;
-              view.workHash = res.hash || null;
-              view.currentVersion = res.currentVersion;
-              view.realVersion = res.realVersion || view.realVersion || res.currentVersion;
-              view.workState = res.state;
-              if (res.state === 'clean') view.userDraftText = null;
-              view.ackedText = renderedMd;
-              view.lastSaved = renderedMd;
-              view.dirty = cleanLineEndings(renderedMd) !== cleanLineEndings(view.baseline);
-              restoreButtons();
-              await renderDraftPreview(renderedMd);
-            }
-            status('Restored previous edit state (Ctrl+Z).', 'info');
-          })();
-          return;
-        }
-        if (view.mode === 'preview') {
-          e.preventDefault();
-          void (async () => {
-            try {
-              const vData = await api('/api/md/versions?p=' + encodeURIComponent(path));
-              const allItems = [];
-              (vData.groups || []).forEach(g => (g.items || []).forEach(it => allItems.push(it)));
-              const prevVer = allItems.find(it => !it.isCurrent && it.version !== view.currentVersion) || allItems[1];
-              if (prevVer) {
-                const res = await api('/api/md/versions/restore', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ path, versionId: prevVer.id, version: prevVer.version }),
-                });
-                const nextText = res.work?.content ?? res.saved?.content ?? '';
-                if (res.saved) {
-                  view.version = res.saved.version;
-                  view.baseline = res.saved.content;
-                }
-                view.currentVersion = res.currentVersion || prevVer.version;
-                view.workHash = paneDraftHash(res);
-                view.workState = res.state || (view.workHash ? 'pending' : 'clean');
-                view.ackedText = nextText;
-                view.lastSaved = nextText;
-                view.dirty = Boolean(res.work);
-                await renderDraftPreview(nextText);
-                status('Restored previous saved version (Ctrl+Z).', 'info');
-              }
-            } catch (_) {}
-          })();
-          return;
-        }
-      }
+      // Source editor keeps its own precise history while patches pending;
+      // everywhere else the doc-scoped stack is authoritative (REG-UNDO-REDO).
+      if (undoKey && view.mode === 'source' && inCm && view.instance?.hasPendingPatches?.()) return;
+      e.preventDefault();
+      void docUndoRedo(redoKey);
+      return;
     }
     if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
     e.preventDefault();
@@ -7605,7 +7691,17 @@
     if (!document.hidden) void refreshDiskBaseline();
   });
   window.addEventListener('focus', () => { void refreshDiskBaseline(); });
-  setInterval(() => { if (!document.hidden) void refreshDiskBaseline({quiet:true}); }, 2500);
+  const scheduleDiskPoll = () => {
+    setTimeout(async () => {
+      if (!document.hidden) {
+        const changed = await refreshDiskBaseline({ quiet: true });
+        const base = view.active ? 4000 : 10000;
+        view.pollDelayMs = changed ? base : Math.min(30000, Math.max(base, view.pollDelayMs * 1.5));
+      }
+      scheduleDiskPoll();
+    }, view.pollDelayMs);
+  };
+  scheduleDiskPoll();
   const scrollKey = 'lantern-md-scroll:' + path;
   const priorScroll = sessionStorage.getItem(scrollKey);
   const priorAnchor = sessionStorage.getItem(anchorKey);
@@ -7625,6 +7721,6 @@
   document.body?.setAttribute('data-md-shell-ready', '1');
   window.__lanternMdVisual = { get state() { return view; }, open: start,
     show: start, save: () => save(true), preview: close, flushNow: saveDraft,
-    beginBotTurn, cancelBotTurn, touchBotTurn, onWorkLocked, onWorkChanged, undoLastBotTurn, jumpToDiffHunk,
+    beginBotTurn, cancelBotTurn, touchBotTurn, onWorkLocked, onWorkChanged, undoLastBotTurn, jumpToDiffHunk, setLock, get lockOn() { return view.lockOn; }, docUndoRedo,
     reconcileVisualMarkdown, syncSplitScrollFrom, refreshImageAudit };
 })();

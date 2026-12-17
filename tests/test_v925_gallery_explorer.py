@@ -532,7 +532,7 @@ class TestV925GalleryBackend(unittest.TestCase):
         # GAL-02: cardHTML uses event delegation, no inline JSON.stringify
         app_js = (ROOT / "static" / "gallery_app.js").read_text(encoding="utf-8")
         self.assertNotIn('onclick="toggleSelect(${JSON.stringify', app_js)
-        self.assertIn("visibleList.map(cardHTML).join", app_js)
+        self.assertIn("visibleList.slice(0, CHUNK).map(cardHTML).join", app_js)  # chunked render (REG-HEAVY-FOLDER)
 
 
 class TestV925GalleryBrowserE2E(unittest.TestCase):

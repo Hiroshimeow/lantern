@@ -992,7 +992,9 @@
 
   function bindControls() {
     elements.openButton?.addEventListener('click', () => {
-      if (model.snapshot().open) setActivePane('B');
+      // Split is a toggle: clicking again closes B so the single pane
+      // returns to full width (Duong 2026-12-17: stuck half-width).
+      if (model.snapshot().open) close();
       else void open(undefined, { activate: true });
     });
     elements.aButton?.addEventListener('click', () => setActivePane('A'));

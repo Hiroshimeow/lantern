@@ -283,8 +283,12 @@ class LiveMarkdownStore:
             meta = {"paneInstanceId": pane_id, "baseVersion": current["version"],
                     "updatedAt": time.time()}
         elif base_version != meta["baseVersion"]:
-            raise WorkingCopyError(409, "Pane source revision changed",
-                                   reason="stale", currentVersion=meta["baseVersion"])
+            if base_version != current["version"]:
+                raise WorkingCopyError(409, "Pane source revision changed",
+                                       reason="stale", currentVersion=meta["baseVersion"])
+            # Rebase onto the current real version (other panel saved
+            # first); draft-hash CAS below still guards ownership.
+            meta["baseVersion"] = base_version
         before = self._read_real(draft_path)
         if not new_draft and expect_hash != before["version"]:
             raise WorkingCopyError(409, "Pane draft changed in another editor",

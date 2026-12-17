@@ -1774,3 +1774,23 @@ body.split-panes-open #splitPaneB.panel-showing-file #splitPaneOpenOtherBtn{disp
   body.split-panes-open #grid{flex:1 1 auto;min-height:0}
   #browserArea #grid{flex:1 1 auto;min-height:calc(100dvh - 175px);width:100%}
 }
+
+/* Lantern 10 (2026-12-17) REG-SINGLE-PANE-FULLWIDTH: non-split single
+   pane always takes the full browser-area width; hidden B/divider take
+   no flex space. */
+body:not(.split-panes-open) #paneAContainer{flex:1 1 100%!important;min-width:0!important}
+body:not(.split-panes-open) #splitPaneB,body:not(.split-panes-open) .split-pane-divider{display:none!important}
+/* REG-MD-CHROME-HIDDEN: in a panel file (md) view the LD/path/root top
+   chrome and Explorer toolbar controls hide; only the shared
+   Preview/Edit/Source toolbar row stays, moved to the very top. */
+body.panel-file-focused .top>*:not(#subToolbar){display:none!important}
+body.panel-file-focused .top{border-bottom:0!important}
+body.panel-file-focused #subToolbar{top:0!important}
+body.panel-file-focused #subToolbar>*:not(#panelSharedToolbar){display:none!important}
+body.panel-file-focused .explorer-shell{margin-top:0!important}
+/* REG-MD-LOCK: Lock toggle is red while ON (autosync to original). */
+#panelSharedToolbar .md-lock-btn[aria-pressed="true"]{background:#7f1d1d!important;border-color:#ef4444!important;color:#fecaca!important;font-weight:800}
+#panelSharedToolbar .md-lock-btn[aria-pressed="false"]{opacity:.75}
+/* REG-HEAVY-FOLDER: immediate busy feedback on folder click. */
+#grid[aria-busy="true"]{cursor:progress}
+#grid[aria-busy="true"] .card{pointer-events:none}

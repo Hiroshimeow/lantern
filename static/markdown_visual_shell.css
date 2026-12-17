@@ -1169,3 +1169,9 @@ article.md-preview.md-docx-surface .md-docx-active-block {
 .md-image-lightbox-bar{display:flex;gap:6px}
 .md-image-lightbox-bar button{min-height:36px;padding:4px 14px;border-radius:8px;cursor:pointer}
 .md-selection-focus{outline:2px solid #65d79d!important;outline-offset:-2px;background:rgba(101,215,157,.08)!important}
+
+/* Lantern 10 REG-HUNK-ANCHORED: pending-diff bar anchors to the top of
+   its panel as a compact fit-content tool, never a wide mid-screen float. */
+.md-sticky-diff-bar{top:0!important;width:fit-content;max-width:100%;justify-content:flex-start}
+body.md-embedded .md-docx-ribbon{top:0!important}
+body.md-embedded .md-docx-table-bar{top:42px!important}

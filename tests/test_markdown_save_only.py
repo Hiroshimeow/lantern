@@ -9,7 +9,10 @@ class MarkdownLiveEditingContractTests(unittest.TestCase):
         script = (ROOT / "static" / "markdown_visual_shell.js").read_text(encoding="utf-8")
         self.assertNotIn("queueSave(", script)
         self.assertNotIn("saveTimer", script)
-        self.assertNotIn("save(false)", script)
+        # Lock autosync (2026-12-17) is the ONE non-manual save path:
+        # user_temp -> original after debounce, never while AI hunks pending.
+        self.assertEqual(script.count("save(false)"), 1)
+        self.assertIn("scheduleLockSync", script)
         self.assertIn("saveHeader?.addEventListener('click', () => { void save(true); })", script)
         self.assertIn("void save(true)", script)
         self.assertIn("flushWorkingCopy", script)

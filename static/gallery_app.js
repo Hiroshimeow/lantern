@@ -445,6 +445,7 @@
       : null;
     const searchVal = opts.keepSearch ? (q?.value || '') : '';
     const myNavGen = ++navGen;
+    grid?.setAttribute('aria-busy', 'true');
     if (navAbortCtrl) { try { navAbortCtrl.abort(); } catch (_) {} }
     const ctrl = new AbortController();
     navAbortCtrl = ctrl;
@@ -460,7 +461,6 @@
       show_hidden: state.showHidden ? '1' : '0',
       show_system: state.showHidden ? '1' : '0',
       listing_meta: '1',
-      fresh: '1',
     });
     const mf = activeMediaFilterParam();
     if (mf) params.set('media_filter', mf);
@@ -554,6 +554,7 @@
       syncExplorerTab({ render: false });
       return true;
     }
+    grid?.removeAttribute('aria-busy');
     render({ settled: true });
     if (!historyCache) {
       resetExplorerScroll();
@@ -925,6 +926,7 @@
   }
 
   let lastRenderSignature = '';
+  let renderChunkToken = 0;
   function renderSignature(visibleList) {
     return [state.view, state.appMode, state.mediaFilter, state.folderPreview ? 1 : 0,
       visibleList.map(it => [it.rel || '', it.mtimeText || it.mtime_text || '',
@@ -955,8 +957,26 @@
     }
     const signature = renderSignature(visibleList);
     if (signature !== lastRenderSignature || !grid.querySelector('.card')) {
-      grid.innerHTML = listHeaderHTML() + visibleList.map(cardHTML).join('');
       lastRenderSignature = signature;
+      const token = ++renderChunkToken;
+      const CHUNK = 80;
+      grid.innerHTML = listHeaderHTML() + visibleList.slice(0, CHUNK).map(cardHTML).join('');
+      if (visibleList.length > CHUNK) {
+        let at = CHUNK;
+        const step = () => {
+          if (token !== renderChunkToken || !grid.isConnected) return;
+          const slice = visibleList.slice(at, at + CHUNK);
+          at += CHUNK;
+          const loader = $('#loader');
+          const html = slice.map(cardHTML).join('');
+          if (loader) loader.insertAdjacentHTML('beforebegin', html);
+          else grid.insertAdjacentHTML('beforeend', html);
+          wireGridCardDropTargets();
+          if (at < visibleList.length) requestAnimationFrame(step);
+          else { ensureLoader(); updateSelectionUI(); setupFolderPreviews(); }
+        };
+        requestAnimationFrame(step);
+      }
     }
     ensureLoader();
     applyView();
@@ -1097,7 +1117,7 @@
       && !$('#termDrawer')?.classList.contains('show');
   }
 
-  function refreshWhenActive(minAgeMs = 5000) {
+  function refreshWhenActive(minAgeMs = 15000) {
     if (canLazyRefresh() && Date.now() - lastListFetchAt >= minAgeMs) {
       void softRefresh();
     }
@@ -1145,7 +1165,7 @@
           limit: String(limit),
           listing_meta: '1',
         });
-        if (offset === 0 && (kind === 'reset' || kind === 'refresh')) params.set('fresh', '1');
+        if (offset === 0 && kind === 'reset') params.set('fresh', '1');
         const r = await fetch('/api/list?' + params.toString(), { cache: 'no-store' });
         const j = await r.json().catch(() => ({}));
         if (!isCurrent()) return;
@@ -1319,7 +1339,7 @@
 
   function wireGridCardDropTargets() {
     if (!grid) return;
-    $$('.card[data-isdir="1"]').forEach(card => {
+    $$('.card[data-isdir="1"]:not([data-drop-wired])').forEach(card => {
       if (card.dataset.dropWired) return;
       card.dataset.dropWired = '1';
       const targetRel = card.dataset.rel || '';
@@ -2560,7 +2580,7 @@
         syncExplorerTab({ render: false });
       }
       void refreshSysTelemetry();
-      setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 15000);
+      setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 30000);
     })();
   }
 })();

@@ -623,6 +623,7 @@
           doc?.addEventListener('pointerdown', mark, { passive: true });
           // Restore per-panel MD mode after (re)load.
           const cur = panelContent[panel];
+          applyMdLock(panel);
           if (cur?.kind === 'markdown' && cur.mode && cur.mode !== 'preview') {
             doc?.querySelector('[data-action="' + (cur.mode === 'visual' ? 'visual-edit' : 'mode-source') + '"]')?.click();
           }
@@ -747,6 +748,23 @@
     if (panelContent[target]) showPanelContent(target, false);
     else syncSharedToolbar();
   }
+  const mdLockKey = path => 'lantern-md-lock:' + cleanPath(path);
+  function mdLockOn(path) {
+    try { return localStorage.getItem(mdLockKey(path)) !== 'off'; } catch (_) { return true; }
+  }
+  function applyMdLock(panel) {
+    const cur = panelContent[panel];
+    if (!cur || cur.kind !== 'markdown') return;
+    try {
+      panelHosts[panel]?.frame?.contentWindow?.__lanternMdVisual?.setLock?.(mdLockOn(cur.path));
+    } catch (_) {}
+  }
+  function setMdLock(path, on) {
+    try { localStorage.setItem(mdLockKey(path), on ? 'on' : 'off'); } catch (_) {}
+    for (const panel of ['A', 'B']) {
+      if (panelContent[panel]?.path === cleanPath(path)) applyMdLock(panel);
+    }
+  }
   function focusedPanelContent() {
     const panel = activePaneId();
     const cur = panelContent[panel];
@@ -828,16 +846,28 @@
       proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
       [['up','↑'],['down','↓'],['dup','⧉'],['del','🗑']].map(([cmd, text]) =>
         mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only md-edit-only');
-    const diffOps = group('Diff (focused panel)', [
-      mk('🔀 Diff', 'Toggle diff visual/raw in focused panel', proxy('#mdGlobalDiffViewModeBtn')),
-      mk('↑ Change', 'Previous diff change', () => {
-        try { panelHosts[focusedPanelContent()?.panel]?.frame?.contentDocument
-          ?.querySelectorAll('.md-sticky-diff-actions button')[0]?.click(); } catch (_) {}
-      }),
-      mk('↓ Change', 'Next diff change', () => {
-        try { const btns = panelHosts[focusedPanelContent()?.panel]?.frame?.contentDocument
-          ?.querySelectorAll('.md-diff-nav-group button'); btns?.[btns.length - 1]?.click(); } catch (_) {}
-      }),
+    // REG-MD-LOCK / REG-CHANGE-NAV: Lock replaces the old Diff button.
+    // Lock ON (red, default): user edits stage in user_temp and autosync
+    // to the original file after a short debounce; AI edits stay as the
+    // green pending diff. Change jumps between pending hunks directly.
+    const lockBtn = mk('🔒 Lock', 'Lock ON: your edits autosync to the original file', () => {
+      const f = focusedPanelContent(); if (!f) return;
+      const next = !mdLockOn(f.cur.path);
+      setMdLock(f.cur.path, next);
+      syncSharedToolbar();
+    }, { sharedMdLock: '1' });
+    lockBtn.classList.add('md-lock-btn');
+    const jumpChange = delta => () => {
+      const f = focusedPanelContent(); if (!f) return;
+      try {
+        const shell = panelHosts[f.panel]?.frame?.contentWindow?.__lanternMdVisual;
+        if (shell?.jumpToDiffHunk) shell.jumpToDiffHunk((shell.state?.currentHunkIdx || 0) + delta);
+      } catch (_) {}
+    };
+    const diffOps = group('Lock and changes (focused panel)', [
+      lockBtn,
+      mk('↑ Change', 'Previous pending change', jumpChange(-1)),
+      mk('↓ Change', 'Next pending change', jumpChange(1)),
     ], 'md-only');
     const panelOps = group('Panel', [
       mk('⇄ Other panel', 'Open this file in the other panel', () => {
@@ -897,6 +927,15 @@
     sharedToolbar.querySelectorAll('[data-md-only-btn]').forEach(el => { el.hidden = !isMd; });
     for (const btn of sharedToolbar.querySelectorAll('[data-shared-md-mode]')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.sharedMdMode === (f.cur.mode || 'preview')));
+    }
+    const lockBtn = sharedToolbar.querySelector('[data-shared-md-lock]');
+    if (lockBtn && isMd) {
+      const on = mdLockOn(f.cur.path);
+      lockBtn.textContent = on ? '🔒 Lock: ON' : '🔓 Lock: OFF';
+      lockBtn.setAttribute('aria-pressed', String(on));
+      lockBtn.title = on
+        ? 'Lock ON: your edits autosync to the original file (click to stage only)'
+        : 'Lock OFF: your edits stage in user_temp until Save (click to autosync)';
     }
     const wrapBtn = sharedToolbar.querySelector('[data-shared-md-wrap]');
     if (wrapBtn) {
