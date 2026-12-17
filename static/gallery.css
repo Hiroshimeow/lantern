@@ -1796,3 +1796,18 @@ body.panel-file-focused .explorer-shell{margin-top:0!important}
 /* REG-HEAVY-FOLDER: immediate busy feedback on folder click. */
 #grid[aria-busy="true"]{cursor:progress}
 #grid[aria-busy="true"] .card{pointer-events:none}
+
+/* REG-PANE-FILL-HEIGHT + REG-PANE-BORDER-MUTED (Duong 2026-12-17):
+   document-scroll align-items:flex-start left a dead gap below the pane
+   when a folder had few items (pane height = content, app min-height
+   100dvh, status sticky at bottom). Stretch shell -> browser area ->
+   pane so the pane border fills to just above the status bar; long
+   folders still grow the document (content height wins). Active-pane
+   border uses a muted green, not the bright accent. */
+:root{--accent-muted:rgba(104,227,122,.38)}
+.explorer-shell{align-items:stretch}
+#browserArea{align-self:stretch;align-items:stretch}
+.tree-pane,.side-preview{align-self:flex-start}
+.lantern-pane{align-self:stretch}
+body[data-active-pane="A"] #paneAContainer,body[data-active-pane="B"] #splitPaneB{border-color:var(--accent-muted)}
+body.split-panes-open #grid.split-pane-active,body.split-panes-open #splitPaneB.split-pane-active{border-color:var(--accent-muted);box-shadow:none}

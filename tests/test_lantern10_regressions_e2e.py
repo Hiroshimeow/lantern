@@ -165,6 +165,21 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         self.assertGreater(w3["a"]["right"], w3["inner"] - 20)
 
     # REG-MD-CHROME-HIDDEN + REG-MD-LOCK (button) + REG-POLL-BACKOFF
+    # REG-PANE-FILL-HEIGHT / REG-PANE-BORDER-MUTED (Duong 2026-12-17):
+    # few-item folder must not leave a dead gap below the pane; active
+    # pane border is muted green, not solid bright accent.
+    def test_reg_pane_fills_height_muted_border(self):
+        p = self.page(w=1920, h=1080)
+        d = p.evaluate("""() => { const r = s => document.querySelector(s).getBoundingClientRect();
+          const pane = document.getElementById('paneAContainer');
+          return {paneBottom: r('#paneAContainer').bottom, statusTop: r('.status-bar').top,
+            gridBottom: r('#grid').bottom, border: getComputedStyle(pane).borderColor}; }""")
+        self.assertLessEqual(d["statusTop"] - d["paneBottom"], 16, d)
+        self.assertLessEqual(d["paneBottom"] - d["gridBottom"], 4, d)
+        self.assertIn("rgba", d["border"], d)
+        alpha = float(d["border"].rstrip(")").split(",")[-1])
+        self.assertLessEqual(alpha, 0.45, d)
+
     def test_reg_md_chrome_lock_poll(self):
         p = self.page()
         reqs = []

@@ -59,5 +59,14 @@ class Lantern10Frontend(unittest.TestCase):
         shell = read("static/markdown_visual_shell.js")
         assert "900 - idleFor" in shell and "restoreCaret" in shell
 
+    def test_reg_pane_fill_height_muted_border(self):
+        css = read("static/gallery.css")
+        assert "REG-PANE-FILL-HEIGHT" in css
+        assert ".explorer-shell{align-items:stretch}" in css
+        assert "#browserArea{align-self:stretch;align-items:stretch}" in css
+        assert "--accent-muted:rgba(104,227,122,.38)" in css
+        assert 'body[data-active-pane="A"] #paneAContainer' in css
+        assert "border-color:var(--accent-muted)" in css
+
 if __name__ == "__main__":
     unittest.main()
