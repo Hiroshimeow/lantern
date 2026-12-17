@@ -2590,3 +2590,9 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
     border-top: 0 !important;
   }
 }
+
+/* REG-MOBILE-FRIENDLY: bot FAB clears the status line on phones */
+@media (max-width:640px){
+  .lantern-chat-fab{right:max(12px,env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));width:52px;height:52px}
+  .lantern-chat-fab[data-dock="left"]{left:max(12px,env(safe-area-inset-left));right:auto}
+}
