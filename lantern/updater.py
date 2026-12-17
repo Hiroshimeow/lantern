@@ -52,8 +52,27 @@ def _env() -> dict[str, str]:
     for name in tuple(env):
         if name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_TRACE")):
             env.pop(name, None)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_SYSTEM"] = os.devnull
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
+
+
+# Fixed-name command/config execution hooks are neutralized for every updater Git call.
+# core.editor is intentionally omitted: updater merges are --ff-only and cannot invoke it.
+_GIT_CONFIG_OVERRIDES = (
+    ("core.sshCommand", "ssh"),
+    ("core.gitProxy", ""),
+    ("credential.helper", ""),
+    ("core.fsmonitor", "false"),
+    ("core.hooksPath", "NUL"),
+    ("core.alternateRefsCommand", ""),
+    ("core.pager", "cat"),
+    ("diff.external", ""),
+    ("http.sslVerify", "true"),
+    ("protocol.ext.allow", "never"),
+)
 
 
 def run_argv(argv: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str, str]:
@@ -68,7 +87,11 @@ def run_argv(argv: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str, 
 
 
 def git(repo: Path, *args: str, timeout: int = 120) -> tuple[int, str, str]:
-    return run_argv(["git", *args], repo, timeout)
+    # Repo-local parameterized command keys remain trusted: write access to this
+    # updater-managed checkout already grants write access to the updater code.
+    config_args = [part for key, value in _GIT_CONFIG_OVERRIDES
+                   for part in ("-c", f"{key}={value}")]
+    return run_argv(["git", *config_args, *args], repo, timeout)
 
 
 def _out(repo: Path, *args: str) -> str:
@@ -142,9 +165,7 @@ def status(repo: Optional[Path] = None, *, fetch: bool = False) -> dict[str, Any
     remote = upstream.split("/", 1)[0] if "/" in upstream else ""
     fetch_error = ""
     if fetch and remote:
-        rc, _, err = git(repo, "-c", "http.sslVerify=true",
-                         "-c", "protocol.ext.allow=never",
-                         "fetch", "--prune", remote, timeout=180)
+        rc, _, err = git(repo, "fetch", "--prune", remote, timeout=180)
         if rc != 0:
             fetch_error = err.strip()[-500:]
     upstream_sha = ""
@@ -555,9 +576,7 @@ def _apply_locked(repo: Path, *, restart, uv_cmd) -> dict[str, Any]:
                      dirty=st["dirty"])
     prev = st["head"]
     _set_state(prev_head=prev, phase="fetching", step="fetching")
-    rc, _, err = git(repo, "-c", "http.sslVerify=true",
-                     "-c", "protocol.ext.allow=never",
-                     "fetch", "--prune", st["remote"], timeout=180)
+    rc, _, err = git(repo, "fetch", "--prune", st["remote"], timeout=180)
     if rc != 0:
         return _fail("fetching", "git fetch failed.", err)
     st = status(repo)

@@ -18,7 +18,9 @@ from lantern import update_helper, updater  # noqa: E402
 def git(cwd, *args):
     env = dict(os.environ)
     env.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_SYSTEM": os.devnull})
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                    text=True, env=env)
 
@@ -29,8 +31,7 @@ class UpdaterFixture(unittest.TestCase):
             "PYTHONHOME", "PYTHONPATH", "GIT_SSL_NO_VERIFY", "GIT_SSL_CERT",
             "GIT_SSL_KEY", "GIT_SSL_CAINFO", "GIT_SSH", "GIT_SSH_COMMAND",
             "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_EXEC_PATH",
-            "GIT_TEMPLATE_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_DIR", "GIT_WORK_TREE",
+            "GIT_TEMPLATE_DIR", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE",
             "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_EXTERNAL_DIFF",
             "GIT_PAGER", "PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
@@ -40,6 +41,9 @@ class UpdaterFixture(unittest.TestCase):
             "GIT_CONFIG_KEY_0": "credential.helper",
             "GIT_CONFIG_VALUE_0": "!arbitrary-command",
             "GIT_TRACE_PACKET": "trace-target",
+            "GIT_CONFIG_GLOBAL": "inherited-global",
+            "GIT_CONFIG_SYSTEM": "inherited-system",
+            "GIT_CONFIG_NOSYSTEM": "inherited-nosystem",
             "GIT_AUTHOR_NAME": "Preserved Author",
             "HTTPS_PROXY": "http://proxy.example:8080",
         })
@@ -52,6 +56,68 @@ class UpdaterFixture(unittest.TestCase):
         self.assertEqual(env["GIT_AUTHOR_NAME"], "Preserved Author")
         self.assertEqual(env["HTTPS_PROXY"], "http://proxy.example:8080")
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_SYSTEM"], os.devnull)
+
+    def test_global_command_config_is_invisible_under_updater_env(self):
+        malicious = Path(self.tmp.name) / "global.gitconfig"
+        marker = self.repo / "credential-helper-ran.txt"
+        malicious.write_text(
+            "[credential]\n"
+            "helper = !cmd /c echo owned>credential-helper-ran.txt\n",
+            encoding="utf-8")
+        global_env = dict(os.environ)
+        global_env.update({"GIT_CONFIG_GLOBAL": str(malicious),
+                           "GIT_CONFIG_NOSYSTEM": "1"})
+        visible = subprocess.run(
+            ["git", "config", "--get-all", "credential.helper"], cwd=self.repo,
+            env=global_env, capture_output=True, text=True, check=False)
+        self.assertEqual(visible.returncode, 0, visible.stderr)
+        self.assertIn("!cmd /c echo owned", visible.stdout)
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(malicious)}):
+            env = updater._env()
+        result = subprocess.run(
+            ["git", "config", "--get-all", "credential.helper"], cwd=self.repo,
+            env=env, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(marker.exists())
+
+    def test_git_applies_all_fixed_config_overrides(self):
+        captured = []
+        with patch("lantern.updater.run_argv",
+                   side_effect=lambda argv, cwd, timeout=120:
+                   captured.append(list(argv)) or (0, "", "")):
+            updater.git(self.repo, "status", "--short")
+        expected = [part for key, value in updater._GIT_CONFIG_OVERRIDES
+                    for part in ("-c", f"{key}={value}")]
+        self.assertEqual(captured[0], ["git", *expected, "status", "--short"])
+
+    def test_local_credential_helper_is_reset_without_execution(self):
+        git(self.repo, "config", "credential.helper",
+            "!cmd /c echo owned>credential-helper-ran.txt")
+        config_args = [part for key, value in updater._GIT_CONFIG_OVERRIDES
+                       for part in ("-c", f"{key}={value}")]
+        result = subprocess.run(
+            ["git", *config_args, "credential", "fill"], cwd=self.repo,
+            env=updater._env(),
+            input="protocol=https\nhost=example.com\n\n",
+            capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("terminal prompts disabled", result.stderr)
+        self.assertFalse((self.repo / "credential-helper-ran.txt").exists())
+
+    def test_local_post_merge_hook_is_disabled(self):
+        self.advance_remote()
+        hook = self.repo / ".git" / "hooks" / "post-merge"
+        hook.write_text("#!/bin/sh\necho owned > post-merge-marker\n",
+                        encoding="utf-8")
+        rc, _, err = updater.git(self.repo, "fetch", "--prune", "origin")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = updater.git(self.repo, "merge", "--ff-only", "origin/main")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse((self.repo / "post-merge-marker").exists())
 
     def test_fetch_calls_force_tls_and_disable_ext_transport(self):
         captured = []
@@ -70,10 +136,11 @@ class UpdaterFixture(unittest.TestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertEqual(len(captured), 2, captured)
+        expected = [part for key, value in updater._GIT_CONFIG_OVERRIDES
+                    for part in ("-c", f"{key}={value}")]
         for argv in captured:
             fetch_index = argv.index("fetch")
-            self.assertEqual(argv[1:fetch_index], [
-                "-c", "http.sslVerify=true", "-c", "protocol.ext.allow=never"])
+            self.assertEqual(argv[1:fetch_index], expected)
             self.assertEqual(argv[fetch_index:fetch_index + 2], ["fetch", "--prune"])
 
     def setUp(self):
