@@ -2581,6 +2581,15 @@
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         restoreExplorerScroll(restoredScroll);
         syncExplorerTab({ render: false });
+        // Async refresh/anchor passes can re-scroll the pane after the
+        // initial restore; re-apply once settled unless the user scrolled.
+        let userScrolled = false;
+        const mark = () => { userScrolled = true; };
+        grid?.addEventListener('wheel', mark, { passive: true, once: true });
+        grid?.addEventListener('touchstart', mark, { passive: true, once: true });
+        setTimeout(() => {
+          if (!userScrolled) { restoreExplorerScroll(restoredScroll); syncExplorerTab({ render: false }); }
+        }, 600);
       }
       void refreshSysTelemetry();
       setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 30000);
