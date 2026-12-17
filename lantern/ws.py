@@ -19,6 +19,78 @@ _MAX_QUEUED_BYTES = 8 * 1024 * 1024
 _MAX_ACTIVE_REPLAY_CHARS = 800_000  # worst-case JSON escapes stay below peer queue budget
 
 
+def host_authority_allowed(host, client_ip) -> bool:
+    """Reject DNS-name Host authorities from loopback peers without resolving DNS.
+
+    Missing Host remains compatible with non-browser HTTP clients. Browser
+    requests always carry Host; WebSocket requests additionally require Origin.
+    """
+    if host is None or host == "":
+        return True
+    if not isinstance(host, str) or any(
+        ord(char) <= 32 or ord(char) >= 127 or char in "@/\\\\?#"
+        for char in host
+    ):
+        return False
+
+    try:
+        peer = ipaddress.ip_address(client_ip)
+    except (TypeError, ValueError):
+        return False
+
+    port = None
+    authority_host = host
+    if host.startswith("["):
+        closing = host.find("]")
+        if closing < 0:
+            return False
+        authority_host = host[1:closing]
+        suffix = host[closing + 1:]
+        if suffix:
+            if not suffix.startswith(":"):
+                return False
+            port = suffix[1:]
+        try:
+            ipaddress.IPv6Address(authority_host)
+        except ipaddress.AddressValueError:
+            return False
+        is_ip_literal = True
+    else:
+        if host.count(":") > 1:
+            return False
+        if ":" in host:
+            authority_host, port = host.rsplit(":", 1)
+        try:
+            ipaddress.ip_address(authority_host)
+            is_ip_literal = True
+        except ValueError:
+            is_ip_literal = False
+            if not authority_host:
+                return False
+            dns_name = authority_host[:-1] if authority_host.endswith(".") else authority_host
+            if not dns_name or len(dns_name) > 253:
+                return False
+            labels = dns_name.split(".")
+            if any(
+                not label or len(label) > 63
+                or not label[0].isalnum() or not label[-1].isalnum()
+                or any(not (char.isascii() and (char.isalnum() or char == "-")) for char in label)
+                for label in labels
+            ):
+                return False
+
+    if port is not None:
+        if not port or not port.isascii() or not port.isdigit():
+            return False
+        numeric_port = port.lstrip("0")
+        if not numeric_port or len(numeric_port) > 5 or not 1 <= int(numeric_port) <= 65535:
+            return False
+
+    if peer.is_loopback:
+        return is_ip_literal or authority_host.lower() in ("localhost", "localhost.")
+    return True
+
+
 def _frame(opcode: int, payload: bytes = b"") -> bytes:
     head = bytearray([0x80 | opcode])
     n = len(payload)
@@ -690,7 +762,10 @@ class WebSocketHub:
 
 
 def same_origin(handler):
-    host = (handler.headers.get("Host") or "").strip().lower()
+    raw_host = handler.headers.get("Host")
+    if not host_authority_allowed(raw_host, handler.client_address[0]):
+        return False
+    host = (raw_host or "").strip().lower()
     origin = (handler.headers.get("Origin") or "").strip()
     if not host or not origin:
         return False

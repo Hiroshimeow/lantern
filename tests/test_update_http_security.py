@@ -257,18 +257,17 @@ class UpdateHttpSecurityTests(unittest.TestCase):
         with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}), \
              patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status, \
              patch("lantern.updater.apply_update") as apply_update:
-            for route in ("/api/update/check", "/api/update/apply"):
-                code, payload = self.request(route, origin_marker="http://evil.example", host_override="evil.example")
+            for route, method in (("/api/update/check", "POST"), ("/api/update/apply", "POST"),
+                                  ("/api/update/status", "GET")):
+                code, payload = self.request(
+                    route, method=method, origin_marker="http://evil.example",
+                    host_override="evil.example")
                 self.assertEqual(code, 403, payload)
-                self.assertRegex(payload["error"], "(?i)(host|rebinding)")
-            code, payload = self.request("/api/update/status", method="GET", origin_marker=None, host_override="evil.example")
-            self.assertEqual(code, 200, payload)
-            self.assertFalse(payload["can_update"])
-            self.assertRegex(payload["update_auth_reason"], "(?i)(host|rebinding)")
-            code, empty_host_payload = self.request("/api/update/status", method="GET", origin_marker=None, host_override="")
+            code, empty_host_payload = self.request(
+                "/api/update/status", method="GET", origin_marker=None, host_override="")
         self.assertEqual(code, 200, empty_host_payload)
         self.assertFalse(empty_host_payload["can_update"])
-        status.assert_has_calls([unittest.mock.call(fetch=False), unittest.mock.call(fetch=False)])
+        status.assert_called_once_with(fetch=False)
         apply_update.assert_not_called()
 
     def test_loopback_host_authority_accepts_only_loopback_literals_and_localhost(self):
@@ -289,7 +288,15 @@ class UpdateHttpSecurityTests(unittest.TestCase):
         self._switch_to_loopback_peer()
         with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": "route-secret"}), \
              patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status:
-            code, payload = self.request("/api/update/check", origin_marker="http://evil.example", host_override="evil.example", token="route-secret")
+            code, payload = self.request(
+                "/api/update/check", origin_marker="http://evil.example",
+                host_override="evil.example", token="route-secret")
+            self.assertEqual(code, 403, payload)
+            status.assert_not_called()
+            valid_host = f"localhost:{self.port}"
+            code, payload = self.request(
+                "/api/update/check", origin_marker=f"http://{valid_host}",
+                host_override=valid_host, token="route-secret")
         self.assertEqual(code, 200, payload)
         status.assert_called_once_with(fetch=True)
 

@@ -9,7 +9,7 @@ from http.server import SimpleHTTPRequestHandler
 
 from lantern.config import (MAX_JSON_BODY)
 from lantern.filesystem import BadRequest
-from lantern.ws import same_origin, upgrade as upgrade_websocket
+from lantern.ws import host_authority_allowed, same_origin, upgrade as upgrade_websocket
 
 from lantern.http.routes.app import AppRoutes
 from lantern.http.routes.chatbot import ChatbotRoutes
@@ -204,6 +204,9 @@ class Handler(
 
     def do_GET(self) -> None:
         try:
+            if not host_authority_allowed(self.headers.get("Host"), self.client_address[0]):
+                self.send_error(403, "Host authority is not allowed for this peer")
+                return
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path == "/favicon.ico":
                 self.send_response(204); self.end_headers(); return
@@ -296,6 +299,9 @@ class Handler(
 
     def do_POST(self) -> None:
         try:
+            if not host_authority_allowed(self.headers.get("Host"), self.client_address[0]):
+                self.send_error(403, "Host authority is not allowed for this peer")
+                return
             if self.headers.get("Origin") and not same_origin(self):
                 self.send_error(403, "POST Origin must match Host")
                 return
