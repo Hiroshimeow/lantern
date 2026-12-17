@@ -2354,4 +2354,64 @@ body.lantern-chat-autohide.lantern-chat-open .lantern-chat-edge-strip.visible {
 @media (max-width:640px){
   .lantern-chat-fab{right:max(12px,env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));width:52px;height:52px}
   .lantern-chat-fab[data-dock="left"]{left:max(12px,env(safe-area-inset-left));right:auto}
+
+/* REG-LANBOT-PUSH-LAYOUT (Duong 2026-12-18): default bot open PUSHES
+   the Lantern UI aside (app and drawer side by side, no overlap).
+   Only Auto hide mode overlays the drawer on the fullscreen app and
+   hide/show-collapses it. The fluid shell made .app exactly 100dvw,
+   which silently defeated the old body-padding push — size the app
+   itself instead. */
+body.lantern-chat-open:not(.lantern-chat-autohide) .app.explorer-app {
+  width: calc(100dvw - min(var(--lantern-chat-width, 430px), 96vw));
+}
+body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .app.explorer-app {
+  margin-right: min(var(--lantern-chat-width, 430px), 96vw);
+  margin-left: 0;
+}
+body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .app.explorer-app {
+  margin-left: min(var(--lantern-chat-width, 430px), 96vw);
+  margin-right: 0;
+}
+body.lantern-chat-ready .app.explorer-app {
+  transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1),
+              margin-left 160ms cubic-bezier(0.22, 1, 0.36, 1),
+              margin-right 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+body.lantern-chat-autohide .app.explorer-app {
+  width: 100dvw;
+  margin-left: 0;
+  margin-right: 0;
+}
+@media (max-width: 768px) {
+  /* Phone default: side drawer pushes the app aside (visible strip
+     remains), never a fullscreen/bottom-sheet overlay. The bottom
+     sheet is reserved for Auto hide mode. */
+  body.lantern-chat-open:not(.lantern-chat-autohide) .lantern-chat-drawer {
+    width: min(var(--lantern-chat-width, 430px), 84vw) !important;
+    height: 100dvh !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    border-radius: 0;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .lantern-chat-drawer {
+    right: 0 !important;
+    left: auto !important;
+    border-left: 1px solid var(--lc-border) !important;
+    border-top: 0 !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .lantern-chat-drawer {
+    left: 0 !important;
+    right: auto !important;
+    border-right: 1px solid var(--lc-border) !important;
+    border-top: 0 !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide) .app.explorer-app {
+    width: calc(100dvw - min(var(--lantern-chat-width, 430px), 84vw));
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .app.explorer-app {
+    margin-right: min(var(--lantern-chat-width, 430px), 84vw);
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .app.explorer-app {
+    margin-left: min(var(--lantern-chat-width, 430px), 84vw);
+  }
 }
