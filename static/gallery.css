@@ -281,7 +281,7 @@ button, input, textarea, select { font: inherit; }
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   box-shadow: var(--shadow);
-  padding: 12px;
+  padding: 0 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -289,9 +289,9 @@ button, input, textarea, select { font: inherit; }
 .options-menu > * { flex: 0 0 auto; }
 .options-menu .opt-head {
   position: sticky;
-  top: -12px;
+  top: 0;
   z-index: 2;
-  margin: -12px -12px 0;
+  margin: 0 -12px 0;
   padding: 12px 12px 6px;
   background: #121826;
 }
@@ -304,9 +304,9 @@ button, input, textarea, select { font: inherit; }
 .opt-actions {
   display: flex; gap: 6px;
   position: sticky;
-  bottom: -12px;
+  bottom: 0;
   z-index: 2;
-  margin: 0 -12px -12px;
+  margin: 0 -12px 0;
   padding: 10px 12px 12px;
   background: #121826;
   border-top: 1px solid var(--line);
