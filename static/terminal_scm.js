@@ -157,6 +157,8 @@ async function lockTerminal(){
     return;
   }
   try{
+    // Paired-full: Lock Terminal also drops the unlock grant to read.
+    await fetch('/api/access/relock',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
     const r=await fetch('/api/terminal/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});
     if(!r.ok){
       const d=await r.json().catch(()=>({}));

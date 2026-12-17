@@ -127,14 +127,17 @@ class AppRoutes:
         )
 
     def api_info(self) -> None:
+        info = self._access_session_info() if hasattr(self, "_access_session_info") else {}
+        is_admin = info.get("role", "admin") == "admin"
         data = {
             "app": APP_NAME,
-            "root": str(self.app.config.root),
+            # Paired-read gets the root name, not host filesystem paths.
+            "root": str(self.app.config.root) if is_admin else self.app.config.root.name,
             "platform": platform.platform(),
             "pillow": HAS_PIL,
             "ffmpeg": bool(FFMPEG),
             "ffprobe": bool(FFPROBE),
-            "config": str(self.app.config.config_path),
+            "config": str(self.app.config.config_path) if is_admin else "",
             "defaults": {
                 "default_sort": self.app.config.default_sort,
                 "default_view": self.app.config.default_view,
@@ -159,7 +162,7 @@ class AppRoutes:
             },
             "plugin": {
                 "enabled": self.app.files.plugin_enabled(),
-                "config": str(self.app.files.plugin_config_path()),
+                "config": str(self.app.files.plugin_config_path()) if is_admin else "",
             },
         }
         self.send_json(200, data)
@@ -190,6 +193,11 @@ class AppRoutes:
         if (not origin or parsed.scheme != request_scheme
                 or parsed.netloc.lower() != host):
             return False, "Update requires a same-origin browser request (Origin header)."
+        if not self._update_has_proxy_forwarding_headers():
+            # Paired-full unlock grant carries the update scope.
+            info = self._access_session_info() if hasattr(self, "_access_session_info") else {}
+            if "update" in (info.get("scopes") or []):
+                return True, ""
         return updater.authorized_update(
             self.client_address[0], getattr(self.app, "terminal_access", None),
             self.headers.get("Cookie", ""),
@@ -208,6 +216,10 @@ class AppRoutes:
             forwarded_headers=self._update_has_proxy_forwarding_headers(),
             loopback_host_authority=updater.is_loopback_host_authority(
                 self.headers.get("Host")))
+        if not ok and not self._update_has_proxy_forwarding_headers():
+            info = self._access_session_info() if hasattr(self, "_access_session_info") else {}
+            if "update" in (info.get("scopes") or []):
+                ok, reason = True, ""
         data["can_update"] = ok
         data["update_auth_reason"] = "" if ok else reason
         try:
