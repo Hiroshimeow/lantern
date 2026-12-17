@@ -162,10 +162,11 @@ class AppHttpContractTests(unittest.TestCase):
         got = probe(ROOT / "main.py")
         # The frozen 2026-11-22 oracle predates the intentional 2026-12-04
         # chatbot.js commit (819fd2c), the 2026-12-17 Esc-close commit
-        # (5d4db49) and the 2026-12-18 bot-above-status-bar change;
+        # (5d4db49) the 2026-12-18 bot-above-status-bar change and the
+        # 2026-12-18 integration (bot push/status + relay unlock popup);
         # preserve the historical observation.
         frozen_chat_hash = "b38fde99881fb14126fcd83225ce2b27eded3c5049bcfc3566eba9a324ed2de0"
-        committed_chat_hash = "fd48762745b225ace2486cd82ec2cbfe4d456501f9e693f4abd02a235565c7a5"
+        committed_chat_hash = "4d5f2697c4a2f4506bc300134a0e2ccdd3c09a17d8c77ea077c15831496f8066"
         self.assertEqual(expected["chat_asset"]["sha256"], frozen_chat_hash)
         # Normalize CRLF checkouts (Windows) to the committed LF bytes.
         raw_chat_bytes = (ROOT / "static" / "chatbot.js").read_bytes()
@@ -177,6 +178,13 @@ class AppHttpContractTests(unittest.TestCase):
         for _k in ("info", "plugin_info", "list", "work", "md_document", "browse", "plugin_preview"):
             if _k in expected:
                 expected[_k]["cache_control"] = "no-store"
+        # Intentional 2026-12-18 relay wiring: terminal auth also reports
+        # access role/scopes so the popup can take the full password.
+        if "terminal_auth" in expected:
+            expected["terminal_auth"]["top_keys"] = sorted(
+                set(expected["terminal_auth"]["top_keys"]) | {
+                    "accessRole", "accessScopes", "fullPasswordConfigured",
+                    "accessLockEngaged"})
         for key in expected:
             with self.subTest(key=key):
                 if key == "chat_asset":
