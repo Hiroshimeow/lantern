@@ -557,7 +557,7 @@
     const body = document.getElementById('treeBody');
     if (!body) return;
     const signature = treeSignature();
-    if (signature === lastTreeSignature && body.childNodes.length) {
+    if (signature === lastTreeSignature && body.childNodes?.length) {
       if (scrollActive) body.querySelector('.tree-row.active')?.scrollIntoView?.({ block: 'nearest' });
       return;
     }

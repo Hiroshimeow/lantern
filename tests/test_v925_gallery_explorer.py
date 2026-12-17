@@ -1315,6 +1315,7 @@ const fs = require('fs');
 const vm = require('vm');
 const BASE = process.env.LANTERN_BASE;
 const ROOT = process.env.LANTERN_ROOT;
+process.on('unhandledRejection', (err) => { console.error('UNHANDLED', err && err.stack || err); });
 
 class MiniEl {
   constructor(tag = 'div', id = '') {
@@ -1342,6 +1343,7 @@ class MiniEl {
   get innerHTML() { return this._html; }
   set textContent(v) { this._text = String(v ?? ''); this._html = this._text; this.children = []; }
   get textContent() { return this._text; }
+  get childNodes() { return this.children; }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(n) { this.children.push(n); return n; }
   prepend(...nodes) { this.children.unshift(...nodes); }
@@ -1445,12 +1447,21 @@ for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'stat
 }
 
 (async () => {
-  await new Promise(r => setTimeout(r, 250));
+  // Boot is async (tabs initialize after several awaited steps); poll for
+  // readiness instead of a fixed sleep that flakes on slow CI runners.
+  const explorerTabs = sandbox.LanternExplorerTabs;
+  const deadline = Date.now() + 5000;
+  while ((!explorerTabs || explorerTabs.snapshot().tabs.length !== 1) && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 50));
+  }
 
   // Explorer tabs use the real navigation adapter and preserve independent paths.
-  const explorerTabs = sandbox.LanternExplorerTabs;
   if (!explorerTabs || explorerTabs.snapshot().tabs.length !== 1) {
-    throw new Error('Explorer tabs did not initialize');
+    throw new Error('Explorer tabs did not initialize: snapshot='
+      + JSON.stringify(explorerTabs && explorerTabs.snapshot())
+      + ' toast=' + JSON.stringify(byId.toast && byId.toast.textContent)
+      + ' nav=' + typeof sandbox.navigateToFolder
+      + ' appState=' + Boolean(sandbox.LanternAppState));
   }
   await sandbox.navigateToFolder('Docs');
   const docsTabId = explorerTabs.activeTab().id;
