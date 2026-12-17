@@ -21,10 +21,13 @@ class MarkdownRoutes:
         return self.app.work
 
     def api_work_get(self, query: str) -> None:
-        qs = urllib.parse.parse_qs(query)
+        qs = urllib.parse.parse_qs(query, keep_blank_values=True)
         rel = qs.get("p", [""])[0]
+        pane_id = qs.get("paneInstanceId", [None])[0]
         try:
-            self.send_json(200, {"ok": True, **self._work_store().get(rel)})
+            self.send_json(200, {"ok": True, **self._work_store().get(
+                rel, pane_instance_id=pane_id,
+            )})
         except WorkingCopyError as exc:
             self.send_json(exc.status, {"error": str(exc), **exc.details})
 
@@ -38,6 +41,7 @@ class MarkdownRoutes:
                 base_version=data.get("baseVersion"),
                 allow_concurrent=bool(data.get("allowConcurrent")),
                 user_draft=bool(data.get("userDraft")),
+                pane_instance_id=data.get("paneInstanceId"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -53,6 +57,7 @@ class MarkdownRoutes:
                 base_version=data.get("baseVersion"),
                 allow_concurrent=bool(data.get("allowConcurrent")),
                 user_draft=bool(data.get("userDraft")),
+                pane_instance_id=data.get("paneInstanceId"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -65,6 +70,7 @@ class MarkdownRoutes:
                 data.get("path"),
                 expect_hash=data.get("expectHash"),
                 expect_saved_version=data.get("expectSavedVersion"),
+                pane_instance_id=data.get("paneInstanceId"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -79,6 +85,8 @@ class MarkdownRoutes:
                 expect_current_version=data.get("expectCurrentVersion"),
                 next_real_content=data.get("nextRealContent"),
                 next_user_content=data.get("nextUserContent"),
+                expect_hash=data.get("expectHash"),
+                pane_instance_id=data.get("paneInstanceId"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -90,6 +98,7 @@ class MarkdownRoutes:
             result = self._work_store().discard(
                 data.get("path"),
                 expect_hash=data.get("expectHash"),
+                pane_instance_id=data.get("paneInstanceId"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:

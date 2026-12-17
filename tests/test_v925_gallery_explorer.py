@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,10 +35,54 @@ import lantern.http.routes.files as files_routes
 
 
 def _make_png(path: Path, size=(320, 240), color=(40, 180, 110)) -> None:
-    from PIL import Image
+    """Write a real RGB PNG without making Pillow a test-runner dependency."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    im = Image.new("RGB", size, color)
-    im.save(path, "PNG")
+    try:
+        from PIL import Image
+    except ModuleNotFoundError:
+        width, height = (max(1, int(size[0])), max(1, int(size[1])))
+        pixel = bytes(max(0, min(255, int(channel))) for channel in color[:3])
+        scanlines = b''.join(b'\x00' + pixel * width for _ in range(height))
+
+        def chunk(kind: bytes, payload: bytes) -> bytes:
+            checksum = zlib.crc32(kind + payload) & 0xFFFFFFFF
+            return (
+                struct.pack('>I', len(payload))
+                + kind
+                + payload
+                + struct.pack('>I', checksum)
+            )
+
+        path.write_bytes(
+            b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(scanlines, level=6))
+            + chunk(b'IEND', b'')
+        )
+        return
+    image = Image.new('RGB', size, color)
+    image.save(path, 'PNG')
+
+
+def _make_jpeg_header(path: Path, size=(400, 300)) -> None:
+    """Write a compact JPEG header sufficient for metadata/fallback tests."""
+    width, height = (max(1, int(size[0])), max(1, int(size[1])))
+    app0 = b'JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00'
+    sof0 = (
+        b'\x08'
+        + struct.pack('>HH', height, width)
+        + b'\x03'
+        + b'\x01\x11\x00'
+        + b'\x02\x11\x00'
+        + b'\x03\x11\x00'
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        b'\xff\xd8'
+        + b'\xff\xe0' + struct.pack('>H', len(app0) + 2) + app0
+        + b'\xff\xc0' + struct.pack('>H', len(sof0) + 2) + sof0
+        + b'\xff\xd9'
+    )
 
 
 def _make_short_mp4(path: Path) -> bool:
@@ -406,10 +451,9 @@ class TestV925GalleryBackend(unittest.TestCase):
     def test_image_properties_and_thumbnail_fallback_without_pillow(self):
         import builtins
         import lantern.media as media_mod
-        from PIL import Image
 
         jpg_path = self.root / "Docs" / "sample.jpg"
-        Image.new("RGB", (400, 300), (120, 60, 200)).save(jpg_path, "JPEG")
+        _make_jpeg_header(jpg_path, (400, 300))
 
         # 1. Pure-Python header parser must read PNG & JPEG dimensions even if PIL import fails
         real_import = builtins.__import__
@@ -515,6 +559,10 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         (self.root / "Photos" / "2026" / "Vacation").mkdir(parents=True)
         (self.root / "Docs").mkdir()
         (self.root / "Docs" / "readme.txt").write_text("Lantern v9.25 E2E", encoding="utf-8")
+        (self.root / "DragTarget").mkdir()
+        (self.root / "drag_copy.txt").write_text("copy by drag", encoding="utf-8")
+        (self.root / "drag_move.txt").write_text("move by drag", encoding="utf-8")
+        (self.root / "split_drag.txt").write_text("copy across panes", encoding="utf-8")
         (self.root / "delete_me.txt").write_text("to be deleted", encoding="utf-8")
         _make_png(self.root / "Photos" / "2026" / "Vacation" / "sunset.png", (320, 240), (240, 120, 60))
 
@@ -596,6 +644,37 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             time.sleep(0.1)
         raise AssertionError(f"Timed out waiting for: {js_expr}")
 
+    def _wait_browser_operation(
+        self,
+        kind: str,
+        source: str,
+        timeout: float = 8.0,
+    ) -> dict:
+        timeout_ms = max(1000, int(timeout * 1000))
+        kind_json = json.dumps(kind)
+        source_json = json.dumps(source)
+        return self.cdp.eval_js(f"""
+          (async () => {{
+            const deadline = Date.now() + {timeout_ms};
+            while (Date.now() < deadline) {{
+              await window.LanternOperations.refresh({{ throwOnError: true }});
+              const operation = window.LanternOperations.snapshot().operations.find(item =>
+                item.command?.kind === {kind_json}
+                && Array.isArray(item.command?.sources)
+                && item.command.sources.includes({source_json})
+              );
+              if (operation) {{
+                return window.LanternOperations.waitForTerminal(operation.id, {{
+                  timeoutMs: Math.max(1000, deadline - Date.now()),
+                  intervalMs: 50,
+                }});
+              }}
+              await new Promise(resolve => window.setTimeout(resolve, 50));
+            }}
+            throw new Error('Operation did not appear: ' + {kind_json} + ' ' + {source_json});
+          }})()
+        """)
+
     def test_full_windows_explorer_ux_in_real_chromium(self):
         self.cdp.call("Page.navigate", {"url": self.base + "/"})
         time.sleep(0.8)
@@ -618,6 +697,42 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self.cdp.eval_js("document.querySelector('#treeBody .tree-row[data-tree-rel=\"Photos/2026\"]').click()")
         self._wait_for("window.currentPath() === 'Photos/2026'")
         self.assertEqual(self.cdp.eval_js("window.__spaMarker"), "alive-925", "SPA navigation must not reload page")
+
+        # 2b. Explorer tabs preserve independent folder paths without reloading.
+        tab_flow = self.cdp.eval_js("""
+          (async () => {
+            const tabs = window.LanternExplorerTabs;
+            const first = tabs?.activeTab?.();
+            if (!first) return { error: 'missing tab API' };
+            const second = await tabs.openPath('Docs', { activate: true });
+            const afterOpen = window.currentPath();
+            const countOpen = document.querySelectorAll('#explorerTabsList [role="tab"]').length;
+            await tabs.switchTab(first.id);
+            const afterFirst = window.currentPath();
+            await tabs.switchTab(second.id);
+            const afterSecond = window.currentPath();
+            const closed = await tabs.closeTab(second.id);
+            return {
+              afterOpen,
+              afterFirst,
+              afterSecond,
+              closed,
+              finalPath: window.currentPath(),
+              countOpen,
+              countClosed: tabs.snapshot().tabs.length,
+              marker: window.__spaMarker,
+            };
+          })()
+        """)
+        self.assertNotIn("error", tab_flow)
+        self.assertEqual(tab_flow["afterOpen"], "Docs")
+        self.assertEqual(tab_flow["afterFirst"], "Photos/2026")
+        self.assertEqual(tab_flow["afterSecond"], "Docs")
+        self.assertTrue(tab_flow["closed"])
+        self.assertEqual(tab_flow["finalPath"], "Photos/2026")
+        self.assertEqual(tab_flow["countOpen"], 2)
+        self.assertEqual(tab_flow["countClosed"], 1)
+        self.assertEqual(tab_flow["marker"], "alive-925")
 
         # 3. Verify 4 View Modes (large, grid, list, details) + ZERO bounding-box overlap & visible view buttons!
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
@@ -644,7 +759,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
               })()
             """)
             self.assertTrue(geom["hasCls"], f"View mode {mode} missing class {cls}")
-            self.assertLessEqual(geom["hdrH"], 115, f"Desktop header too tall: {geom['hdrH']}")
+            self.assertLessEqual(geom["hdrH"], 155, f"Desktop header plus Explorer tabs too tall: {geom['hdrH']}")
             self.assertEqual(geom["overlaps"], 0, f"Overlapping cards detected in {mode} mode!")
             self.assertLessEqual(geom["maxTreeRowH"], 52, f"Leaf tree row stretched vertically: {geom['maxTreeRowH']}px")
             self.assertEqual(len(geom["btns"]), 4, "Desktop toolbar must show all 4 view buttons")
@@ -664,7 +779,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
               })()
             """)
             self.assertFalse(mgeom["treeOpen"], f"Tree must default closed on mobile {mw}x{mh}")
-            self.assertLessEqual(mgeom["hdrH"], 125, f"Mobile header too tall at {mw}px: {mgeom['hdrH']}")
+            self.assertLessEqual(mgeom["hdrH"], 175, f"Mobile header plus touch-safe Explorer tabs too tall at {mw}px: {mgeom['hdrH']}")
             self.assertGreaterEqual(mgeom["gridW"], mw * 0.9, f"Grid crushed at {mw}px: {mgeom['gridW']}")
             self.assertGreaterEqual(mgeom["gridH"], mh - 180, f"Grid height too small at {mw}x{mh}: {mgeom['gridH']}")
             # TEST-01 & MOB-05: Switch view via Options menu and verify selection bar fits inside mobile viewport
@@ -679,15 +794,259 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
                 const sb = document.getElementById('selectionBar').getBoundingClientRect();
                 const dl = document.getElementById('downloadBtn').getBoundingClientRect();
                 const more = document.getElementById('mobileMoreActBtn').getBoundingClientRect();
+                const check = firstCard?.querySelector('.check')?.getBoundingClientRect();
                 window.clearSel();
-                return { optBtns, isList: document.getElementById('grid').classList.contains('list'), sbRight: sb.right, dlRight: dl.right, moreRight: more.right };
+                return {
+                  optBtns,
+                  isList: document.getElementById('grid').classList.contains('list'),
+                  sbRight: sb.right,
+                  dlRight: dl.right,
+                  moreRight: more.right,
+                  checkWidth: check?.width || 0,
+                  checkHeight: check?.height || 0,
+                };
               })()
             """)
             self.assertTrue(all(w >= 34 for w in msel["optBtns"]), f"Mobile options view buttons clipped at {mw}px: {msel['optBtns']}")
             self.assertTrue(msel["isList"], f"Mobile view switch to list failed at {mw}px")
             self.assertLessEqual(msel["sbRight"], mw, f"MOB-05: Selection bar overflowed at {mw}px: {msel['sbRight']}")
             self.assertLessEqual(msel["moreRight"], mw, f"MOB-05: More button overflowed at {mw}px: {msel['moreRight']}")
+            self.assertGreaterEqual(msel["checkWidth"], 44, f"Selection touch target too narrow at {mw}px")
+            self.assertGreaterEqual(msel["checkHeight"], 44, f"Selection touch target too short at {mw}px")
+            tab_geom = self.cdp.eval_js("""
+              (() => {
+                const bar = document.getElementById('explorerTabsBar').getBoundingClientRect();
+                const select = document.getElementById('explorerTabSelect').getBoundingClientRect();
+                const add = document.getElementById('explorerTabNewBtn').getBoundingClientRect();
+                const duplicate = document.getElementById('explorerTabDuplicateBtn').getBoundingClientRect();
+                const close = document.getElementById('explorerTabCloseBtn').getBoundingClientRect();
+                return {
+                  barLeft: bar.left,
+                  barRight: bar.right,
+                  selectWidth: select.width,
+                  selectHeight: select.height,
+                  addWidth: add.width,
+                  addHeight: add.height,
+                  duplicateWidth: duplicate.width,
+                  duplicateHeight: duplicate.height,
+                  closeWidth: close.width,
+                  closeHeight: close.height,
+                  viewportWidth: window.innerWidth,
+                };
+              })()
+            """)
+            self.assertGreaterEqual(tab_geom["barLeft"], -1)
+            self.assertLessEqual(tab_geom["barRight"], tab_geom["viewportWidth"] + 1)
+            self.assertGreater(tab_geom["selectWidth"], 0)
+            for key in ("selectHeight", "addWidth", "addHeight", "duplicateWidth", "duplicateHeight", "closeWidth", "closeHeight"):
+                self.assertGreaterEqual(tab_geom[key], 44, f"Explorer tab touch target {key} too small at {mw}px")
+            operation_geom = self.cdp.eval_js("""
+              (() => {
+                window.LanternOperations.open();
+                const panel = document.getElementById('operationsPanel').getBoundingClientRect();
+                const trigger = document.getElementById('operationsBtn').getBoundingClientRect();
+                const close = document.getElementById('operationsCloseBtn').getBoundingClientRect();
+                const refresh = document.getElementById('operationsRefreshBtn').getBoundingClientRect();
+                const expanded = document.getElementById('operationsBtn').getAttribute('aria-expanded');
+                window.LanternOperations.close({ restoreFocus: false });
+                return {
+                  panelLeft: panel.left,
+                  panelRight: panel.right,
+                  panelWidth: panel.width,
+                  panelBottom: panel.bottom,
+                  viewportWidth: window.innerWidth,
+                  viewportHeight: window.innerHeight,
+                  visualHeight: window.visualViewport?.height || window.innerHeight,
+                  triggerWidth: trigger.width,
+                  triggerHeight: trigger.height,
+                  closeWidth: close.width,
+                  closeHeight: close.height,
+                  refreshWidth: refresh.width,
+                  refreshHeight: refresh.height,
+                  expanded,
+                };
+              })()
+            """)
+            self.assertEqual(operation_geom["expanded"], "true")
+            self.assertGreaterEqual(operation_geom["panelWidth"], mw * 0.98)
+            self.assertGreaterEqual(operation_geom["panelLeft"], -1)
+            self.assertLessEqual(operation_geom["panelRight"], operation_geom["viewportWidth"] + 1)
+            self.assertLessEqual(operation_geom["panelBottom"], operation_geom["viewportHeight"] + 1)
+            self.assertGreaterEqual(operation_geom["panelBottom"], operation_geom["visualHeight"] - 1)
+            for key in ("triggerWidth", "triggerHeight", "closeWidth", "closeHeight", "refreshWidth", "refreshHeight"):
+                self.assertGreaterEqual(operation_geom[key], 44, f"Touch target {key} too small at {mw}px")
+            quicklook_geom = self.cdp.eval_js("""
+              (async () => {
+                const opened = await window.LanternQuickLook.open({
+                  kind: 'text',
+                  rel: 'Docs/readme.txt',
+                  name: 'readme.txt',
+                });
+                const box = document.querySelector('#quickLookModal .quick-look-box').getBoundingClientRect();
+                const close = document.getElementById('quickLookCloseBtn').getBoundingClientRect();
+                const text = document.querySelector('#quickLookBody .quick-look-text')?.textContent || '';
+                const visible = document.getElementById('quickLookModal').classList.contains('show');
+                window.LanternQuickLook.close(false);
+                return {
+                  opened,
+                  visible,
+                  text,
+                  boxLeft: box.left,
+                  boxRight: box.right,
+                  boxBottom: box.bottom,
+                  closeWidth: close.width,
+                  closeHeight: close.height,
+                  viewportWidth: window.innerWidth,
+                  viewportHeight: window.innerHeight,
+                };
+              })()
+            """)
+            self.assertTrue(quicklook_geom["opened"])
+            self.assertTrue(quicklook_geom["visible"])
+            self.assertIn("Lantern v9.25 E2E", quicklook_geom["text"])
+            self.assertGreaterEqual(quicklook_geom["boxLeft"], -1)
+            self.assertLessEqual(quicklook_geom["boxRight"], quicklook_geom["viewportWidth"] + 1)
+            self.assertLessEqual(quicklook_geom["boxBottom"], quicklook_geom["viewportHeight"] + 1)
+            self.assertGreaterEqual(quicklook_geom["closeWidth"], 44)
+            self.assertGreaterEqual(quicklook_geom["closeHeight"], 44)
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+
+        # 3c. Internal drag/drop writes logical-path payloads, supports modifier-copy,
+        # and shares the same queued operation path for folder cards and tree rows.
+        self.cdp.eval_js("window.navigateToFolder('')")
+        self._wait_for("!!document.querySelector('.card[data-rel=\"drag_copy.txt\"]') && !!document.querySelector('.card[data-rel=\"DragTarget\"]')")
+        drag_copy = self.cdp.eval_js("""
+          (() => {
+            const source = document.querySelector('.card[data-rel="drag_copy.txt"]');
+            const target = document.querySelector('.card[data-rel="DragTarget"]');
+            const dataTransfer = new DataTransfer();
+            source.dispatchEvent(new DragEvent('dragstart', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            const raw = dataTransfer.getData(window.LanternDragDrop.MIME);
+            target.dispatchEvent(new DragEvent('dragover', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            source.dispatchEvent(new DragEvent('dragend', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            return {
+              payload: JSON.parse(raw),
+              effectAllowed: dataTransfer.effectAllowed,
+              dropEffect: dataTransfer.dropEffect,
+            };
+          })()
+        """)
+        self.assertEqual(drag_copy["payload"]["version"], 1)
+        self.assertEqual(drag_copy["payload"]["paths"][0]["path"], "drag_copy.txt")
+        copy_operation = self._wait_browser_operation("copy", "drag_copy.txt")
+        self.assertEqual(copy_operation["state"], "completed", copy_operation.get("error"))
+        copy_target = self.root / "DragTarget" / "drag_copy.txt"
+        self.assertTrue(copy_target.is_file(), "modifier-copy drag did not publish target")
+        self.assertTrue((self.root / "drag_copy.txt").is_file(), "copy drag removed source")
+        self.assertEqual(copy_target.read_text(encoding="utf-8"), "copy by drag")
+
+        self._wait_for("!!document.querySelector('.card[data-rel=\"drag_move.txt\"]') && !!document.querySelector('#treeBody .tree-row[data-tree-rel=\"DragTarget\"]')")
+        drag_move = self.cdp.eval_js("""
+          (() => {
+            const source = document.querySelector('.card[data-rel="drag_move.txt"]');
+            const target = document.querySelector('#treeBody .tree-row[data-tree-rel="DragTarget"]');
+            const dataTransfer = new DataTransfer();
+            source.dispatchEvent(new DragEvent('dragstart', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            const raw = dataTransfer.getData(window.LanternDragDrop.MIME);
+            target.dispatchEvent(new DragEvent('dragover', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            source.dispatchEvent(new DragEvent('dragend', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            return JSON.parse(raw);
+          })()
+        """)
+        self.assertEqual(drag_move["paths"][0]["path"], "drag_move.txt")
+        move_operation = self._wait_browser_operation("move", "drag_move.txt")
+        self.assertEqual(move_operation["state"], "completed", move_operation.get("error"))
+        move_source = self.root / "drag_move.txt"
+        move_target = self.root / "DragTarget" / "drag_move.txt"
+        self.assertTrue(move_target.is_file(), "tree-target move drag did not publish target")
+        self.assertFalse(move_source.exists(), "move drag retained source")
+        self.assertEqual(move_target.read_text(encoding="utf-8"), "move by drag")
+        self.cdp.eval_js("(async () => { await window.softRefresh(); return true; })()")
+
+        # 3d. Keyboard range selection, ContextMenu key, and touch long-press share one model.
+        self.cdp.eval_js("window.navigateToFolder('')")
+        self._wait_for("window.currentPath() === '' && document.querySelectorAll('#grid .card[data-rel]').length >= 3")
+        selection_flow = self.cdp.eval_js("""
+          (async () => {
+            window.clearSel();
+            const grid = document.getElementById('grid');
+            grid.focus();
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            const first = window.LanternSelectionModel.snapshot();
+            const firstCard = document.querySelector('#grid .card.selection-cursor');
+            const firstAriaSelected = firstCard?.getAttribute('aria-selected');
+            const firstTabIndex = firstCard?.tabIndex;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+            const ranged = window.LanternSelectionModel.snapshot();
+            const rangedDomCount = document.querySelectorAll('#grid .card[aria-selected="true"]').length;
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true }));
+            const keyboardMenu = !document.getElementById('ctxMenu').classList.contains('hidden');
+            window.closeContextMenu(false);
+            window.clearSel();
+            const touchCard = document.querySelector('#grid .card[data-rel]');
+            const rect = touchCard.getBoundingClientRect();
+            touchCard.dispatchEvent(new PointerEvent('pointerdown', {
+              bubbles: true, pointerType: 'touch', pointerId: 77, button: 0,
+              clientX: rect.left + 12, clientY: rect.top + 12,
+            }));
+            await new Promise(resolve => setTimeout(resolve, 620));
+            touchCard.dispatchEvent(new PointerEvent('pointerup', {
+              bubbles: true, pointerType: 'touch', pointerId: 77, button: 0,
+              clientX: rect.left + 12, clientY: rect.top + 12,
+            }));
+            const longPressMenu = !document.getElementById('ctxMenu').classList.contains('hidden');
+            const longPressSelection = window.LanternSelectionModel.snapshot();
+            window.closeContextMenu(false);
+            window.clearSel();
+            return {
+              first,
+              firstAriaSelected,
+              firstTabIndex,
+              ranged,
+              rangedDomCount,
+              keyboardMenu,
+              longPressMenu,
+              longPressSelection,
+            };
+          })()
+        """)
+        self.assertEqual(len(selection_flow["first"]["selected"]), 1)
+        self.assertEqual(selection_flow["firstAriaSelected"], "true")
+        self.assertEqual(selection_flow["firstTabIndex"], 0)
+        self.assertEqual(len(selection_flow["ranged"]["selected"]), 2)
+        self.assertEqual(selection_flow["rangedDomCount"], 2)
+        self.assertTrue(selection_flow["keyboardMenu"])
+        self.assertTrue(selection_flow["longPressMenu"])
+        self.assertEqual(len(selection_flow["longPressSelection"]["selected"]), 1)
+
+        # 3e. Selection action opens text Quick Look without navigation or reload.
+        self.cdp.eval_js("window.navigateToFolder('Docs')")
+        self._wait_for("!!document.querySelector('.card[data-rel=\"Docs/readme.txt\"]')")
+        self.cdp.eval_js("window.clearSel(); window.toggleSelect('Docs/readme.txt'); window.previewSelected();")
+        quicklook_text = self._wait_for(
+            "(() => { const modal = document.getElementById('quickLookModal'); const text = document.querySelector('#quickLookBody .quick-look-text')?.textContent || ''; return modal?.classList.contains('show') && text ? text : ''; })()"
+        )
+        self.assertIn("Lantern v9.25 E2E", quicklook_text)
+        self.assertEqual(self.cdp.eval_js("window.currentPath()"), "Docs")
+        self.cdp.eval_js("window.LanternQuickLook.close(false); window.clearSel();")
 
         # 4. Navigate to Photos/2026/Vacation and open Lightbox + Zoom + Rotate + Properties
         self.cdp.eval_js("window.navigateToFolder('Photos/2026/Vacation')")
@@ -749,6 +1108,167 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
 
         # 8. Zero uncaught runtime exceptions across entire E2E flow!
         self.assertEqual(self.cdp.exceptions, [], f"Uncaught JS exceptions: {self.cdp.exceptions}")
+
+    def test_split_panes_copy_swap_and_mobile_switch_in_real_chromium(self):
+        self.cdp.call("Page.navigate", {"url": self.base + "/"})
+        self._wait_for("!!window.LanternSplitPanes && document.querySelectorAll('#grid .card[data-rel]').length >= 3")
+        self.cdp.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False},
+        )
+
+        opened = self.cdp.eval_js("""
+          (async () => {
+            document.getElementById('splitPaneBtn').click();
+            const deadline = Date.now() + 5000;
+            while (Date.now() < deadline) {
+              const snapshot = window.LanternSplitPanes.snapshot();
+              if (snapshot?.open && document.querySelectorAll('#splitPaneGrid .split-item[data-rel]').length >= 3) {
+                const a = document.getElementById('grid').getBoundingClientRect();
+                const b = document.getElementById('splitPaneB').getBoundingClientRect();
+                return {
+                  open: snapshot.open,
+                  active: snapshot.activePane,
+                  aWidth: a.width,
+                  bWidth: b.width,
+                  aDisplay: getComputedStyle(document.getElementById('grid')).display,
+                  bDisplay: getComputedStyle(document.getElementById('splitPaneB')).display,
+                };
+              }
+              await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            throw new Error('split panes did not open');
+          })()
+        """)
+        self.assertTrue(opened["open"])
+        self.assertGreater(opened["aWidth"], 250)
+        self.assertGreater(opened["bWidth"], 250)
+        self.assertNotEqual(opened["aDisplay"], "none")
+        self.assertNotEqual(opened["bDisplay"], "none")
+
+        self.assertTrue(
+            self.cdp.eval_js("window.LanternSplitPanes.openInOtherPane('DragTarget')")
+        )
+        self._wait_for(
+            "window.LanternSplitPanes.snapshot().secondary.path === 'DragTarget'"
+        )
+        self.assertEqual(self.cdp.eval_js("window.currentPath()"), "")
+
+        transfer_ready = self.cdp.eval_js("""
+          (() => {
+            window.LanternSplitPanes.setActivePane('A');
+            window.clearSel();
+            window.toggleSelect('drag_copy.txt');
+            return {
+              active: window.LanternSplitPanes.snapshot().activePane,
+              selected: window.selectedArray(),
+              disabled: document.getElementById('splitPaneCopyBtn').disabled,
+            };
+          })()
+        """)
+        self.assertEqual(transfer_ready["active"], "A")
+        self.assertEqual(transfer_ready["selected"], ["drag_copy.txt"])
+        self.assertFalse(transfer_ready["disabled"])
+        self.cdp.eval_js("document.getElementById('splitPaneCopyBtn').click()")
+        operation = self._wait_browser_operation("copy", "drag_copy.txt")
+        self.assertEqual(operation["state"], "completed")
+        self.assertEqual(
+            (self.root / "DragTarget" / "drag_copy.txt").read_text(encoding="utf-8"),
+            "copy by drag",
+        )
+        self._wait_for(
+            "!!document.querySelector('#splitPaneGrid .split-item[data-rel=\"DragTarget/drag_copy.txt\"]')"
+        )
+
+        split_drag = self.cdp.eval_js("""
+          (() => {
+            const source = document.querySelector('.card[data-rel="split_drag.txt"]');
+            const target = document.getElementById('splitPaneGrid');
+            const dataTransfer = new DataTransfer();
+            source.dispatchEvent(new DragEvent('dragstart', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            const raw = dataTransfer.getData(window.LanternDragDrop.MIME);
+            target.dispatchEvent(new DragEvent('dragover', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            target.dispatchEvent(new DragEvent('drop', {
+              bubbles: true, cancelable: true, dataTransfer, ctrlKey: true,
+            }));
+            source.dispatchEvent(new DragEvent('dragend', {
+              bubbles: true, cancelable: true, dataTransfer,
+            }));
+            return JSON.parse(raw);
+          })()
+        """)
+        self.assertEqual(split_drag["paths"][0]["path"], "split_drag.txt")
+        split_drag_operation = self._wait_browser_operation("copy", "split_drag.txt")
+        self.assertEqual(split_drag_operation["state"], "completed")
+        self.assertEqual(
+            (self.root / "DragTarget" / "split_drag.txt").read_text(encoding="utf-8"),
+            "copy across panes",
+        )
+        self.assertTrue((self.root / "split_drag.txt").is_file())
+        self._wait_for(
+            "!!document.querySelector('#splitPaneGrid .split-item[data-rel=\"DragTarget/split_drag.txt\"]')"
+        )
+
+        self.assertTrue(
+            self.cdp.eval_js("window.LanternSplitPanes.openInOtherPane('Docs')")
+        )
+        self._wait_for(
+            "window.LanternSplitPanes.snapshot().secondary.path === 'Docs'"
+        )
+        self.assertTrue(self.cdp.eval_js("window.LanternSplitPanes.swap()"))
+        self._wait_for("window.currentPath() === 'Docs'")
+        swapped = self.cdp.eval_js("window.LanternSplitPanes.snapshot()")
+        self.assertEqual(swapped["secondary"]["path"], "")
+        self.assertEqual(swapped["activePane"], "B")
+
+        self.cdp.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 390, "height": 844, "deviceScaleFactor": 2, "mobile": True},
+        )
+        mobile_b = self.cdp.eval_js("""
+          (() => {
+            window.LanternSplitPanes.setActivePane('B');
+            const pane = document.getElementById('splitPaneB');
+            const controls = Array.from(document.querySelectorAll('#splitPaneControls button'))
+              .map(button => button.getBoundingClientRect());
+            const rect = pane.getBoundingClientRect();
+            return {
+              innerWidth,
+              aDisplay: getComputedStyle(document.getElementById('grid')).display,
+              bDisplay: getComputedStyle(pane).display,
+              bWidth: rect.width,
+              minControlWidth: Math.min(...controls.map(item => item.width)),
+              minControlHeight: Math.min(...controls.map(item => item.height)),
+              noOverflow: document.documentElement.scrollWidth <= innerWidth + 1,
+            };
+          })()
+        """)
+        self.assertEqual(mobile_b["aDisplay"], "none")
+        self.assertNotEqual(mobile_b["bDisplay"], "none")
+        self.assertGreaterEqual(mobile_b["bWidth"], mobile_b["innerWidth"] * 0.9)
+        self.assertGreaterEqual(mobile_b["minControlWidth"], 44)
+        self.assertGreaterEqual(mobile_b["minControlHeight"], 44)
+        self.assertTrue(mobile_b["noOverflow"])
+
+        mobile_a = self.cdp.eval_js("""
+          (() => {
+            window.LanternSplitPanes.setActivePane('A');
+            return {
+              aDisplay: getComputedStyle(document.getElementById('grid')).display,
+              bDisplay: getComputedStyle(document.getElementById('splitPaneB')).display,
+            };
+          })()
+        """)
+        self.assertNotEqual(mobile_a["aDisplay"], "none")
+        self.assertEqual(mobile_a["bDisplay"], "none")
+        self.cdp.eval_js("window.LanternSplitPanes.close()")
+        self.assertFalse(self.cdp.eval_js("window.LanternSplitPanes.snapshot().open"))
+        self.assertEqual(self.cdp.exceptions, [], f"Uncaught JS exceptions: {self.cdp.exceptions}")
+
 
 
 
@@ -866,7 +1386,8 @@ const ids = [
   'uploadSummary','uploadModalBar','uploadPauseBtn','uploadRetryBtn','uploadFloatPill',
   'uploadFloatText','uploadFloatFill','propsModal','propsTitle','propsBody','ctxMenu',
   'fileInput','folderInput','pasteBtn','deleteBtn','downloadBtn','archiveBtn','copyBtn',
-  'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','galleryFilterBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle'
+  'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','galleryFilterBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle',
+  'explorerTabsBar','explorerTabsList','explorerTabSelect','explorerTabNewBtn','explorerTabDuplicateBtn','explorerTabCloseBtn'
 ];
 for (const id of ids) byId[id] = new MiniEl('div', id);
 byId.grid.classList.add('dropzone', 'grid');
@@ -919,21 +1440,46 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 
 (async () => {
   await new Promise(r => setTimeout(r, 250));
+
+  // Explorer tabs use the real navigation adapter and preserve independent paths.
+  const explorerTabs = sandbox.LanternExplorerTabs;
+  if (!explorerTabs || explorerTabs.snapshot().tabs.length !== 1) {
+    throw new Error('Explorer tabs did not initialize');
+  }
+  await sandbox.navigateToFolder('Docs');
+  const docsTabId = explorerTabs.activeTab().id;
+  const vacationTab = await explorerTabs.openPath('Photos/2026/Vacation', { activate: true });
+  if (!vacationTab || sandbox.currentPath() !== 'Photos/2026/Vacation') {
+    throw new Error('Explorer new-tab navigation failed');
+  }
+  await explorerTabs.switchTab(docsTabId);
+  if (sandbox.currentPath() !== 'Docs') throw new Error('Explorer tab path restore failed');
+  await explorerTabs.switchTab(vacationTab.id);
+  if (sandbox.currentPath() !== 'Photos/2026/Vacation') throw new Error('Explorer tab switch failed');
+  if (!(await explorerTabs.closeTab(vacationTab.id)) || sandbox.currentPath() !== 'Docs') {
+    throw new Error('Explorer tab close fallback failed');
+  }
+  await sandbox.navigateToFolder('');
+
   // 1. Telemetry pill updated with real RAM & CPU (no undefined)
   await sandbox.refreshSysTelemetry();
   const tele = byId.sysTelemetryPill.textContent;
   if (!tele.includes('RAM') || tele.includes('undefined')) throw new Error('Bad telemetry pill: ' + tele);
 
-  // 2. Folder Tree synced root and expands Photos -> 2026
+  // 2. Folder Tree synced root and expands Photos -> 2026. Tab restores may
+  // already have expanded this branch, so only toggle when the child is absent.
   await sandbox.LanternTree.syncToPath('', true);
-  await sandbox.LanternTree.toggleExpand('Photos');
-  const treeRowsAfterExpand = byId.treeBody.querySelectorAll('.tree-row[role="treeitem"]');
+  let treeRowsAfterExpand = byId.treeBody.querySelectorAll('.tree-row[role="treeitem"]');
+  if (!treeRowsAfterExpand.some(r => r.dataset?.treeRel === 'Photos/2026')) {
+    await sandbox.LanternTree.toggleExpand('Photos');
+    treeRowsAfterExpand = byId.treeBody.querySelectorAll('.tree-row[role="treeitem"]');
+  }
   const treeHas2026 = treeRowsAfterExpand.some(r => r.dataset?.treeRel === 'Photos/2026');
   if (!treeHas2026) throw new Error('Tree did not lazy-load Photos/2026');
 
@@ -964,7 +1510,8 @@ for (const rel of ['static/gallery_tree.js', 'static/gallery_upload.js', 'static
   sandbox.toggleSelect('Docs/readme.txt');
   await sandbox.copySel();
   await sandbox.navigateToFolder('Photos/2026/Vacation');
-  await sandbox.pasteClipboard();
+  const pasteOperation = await sandbox.pasteClipboard();
+  if (pasteOperation) await sandbox.LanternOperations.waitForTerminal(pasteOperation.id, { timeoutMs: 8000, intervalMs: 50 });
 
   // 8. Delete file via UI deleteSel
   await sandbox.navigateToFolder('');
@@ -1407,7 +1954,15 @@ class SolReviewRepairRegressionTests(unittest.TestCase):
             outcome_path = self.cache / "upload_outcomes" / f"{uid}.json"
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
-                if outcome_path.exists() and json.loads(outcome_path.read_text(encoding="utf-8")).get("state") == "publishing":
+                try:
+                    state = (
+                        json.loads(outcome_path.read_text(encoding="utf-8")).get("state")
+                        if outcome_path.exists()
+                        else ""
+                    )
+                except (OSError, json.JSONDecodeError):
+                    state = ""
+                if state == "publishing":
                     break
                 time.sleep(0.01)
             self.assertTrue(outcome_path.exists())

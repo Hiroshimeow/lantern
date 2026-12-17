@@ -1,6 +1,7 @@
 
 import getpass
 import os
+import shutil
 import sys
 import threading
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from .crop import CropService
 from .http.server import LanternHTTPServer, Handler
 from .terminal import TerminalManager
 from .pi_chat import LanternBotManager
+from .pi_sessions import PiSessionRegistry
 from .scm import ScmService
 from .terminal_auth import TerminalAccess, hash_password, update_password_yaml
 from .ws import WebSocketHub
@@ -47,6 +49,7 @@ class Application:
     plugin: Any
     heavy_preview_slots: threading.BoundedSemaphore
     static_dir: Path
+    pi_native: PiSessionRegistry | None = None
     _closed: bool = False
 
     def close(self):
@@ -59,7 +62,10 @@ class Application:
             try:
                 self.bot.close()
             finally:
-                self.terminal.kill_all()
+                try:
+                    self.terminal.kill_all()
+                finally:
+                    self.files.close()
 
 
 def make_application(config: AppConfig, *, no_password: bool = False,
@@ -78,14 +84,24 @@ def make_application(config: AppConfig, *, no_password: bool = False,
     bot = LanternBotManager(config.root, ws.broadcast, work_store=work,
                             bot_config=config.lantern_bot)
     scm = ScmService(config.root, ws.broadcast)
-    files = FileService(config, plugin)
+    files = FileService(config, plugin, moved_callback=work.notify_moved)
     media = MediaService(config, files)
     views = ViewService(config, files, media)
     crop = CropService(files)
-    return Application(config, ws, access, terminal, bot, scm, work,
-                       files, media, views, crop, plugin,
-                       threading.BoundedSemaphore(value=2),
-                       (Path(__file__).resolve().parents[1] / "static").resolve())
+    app = Application(config, ws, access, terminal, bot, scm, work,
+                      files, media, views, crop, plugin,
+                      threading.BoundedSemaphore(value=2),
+                      (Path(__file__).resolve().parents[1] / "static").resolve())
+    # Native Pi sessions use TerminalManager's ConPTY/PTy stream, never RPC.
+    # Creating the registry does not launch Pi; native creation is localhost-only.
+    pi_entry = shutil.which('pi.cmd' if os.name == 'nt' else 'pi')
+    if config.terminal_enabled and pi_entry:
+        argv = (['cmd.exe', '/D', '/C', pi_entry] if os.name == 'nt' else [pi_entry])
+        app.pi_native = PiSessionRegistry(config.root, work_dir / 'pi-native', terminal, argv)
+    # Search and operation infrastructure stay lazy until their first use.
+    # This avoids idle SQLite handles in short-lived CLI/probe processes while
+    # recursive search still starts the persistent crawler and watcher on demand.
+    return app
 
 
 def main():

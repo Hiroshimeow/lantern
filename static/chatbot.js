@@ -2315,15 +2315,15 @@
     }
   });
 
-  // 2. Make Lantern File Manager cards (.card[data-rel]) draggable into Chatbot
-  document.addEventListener('dragstart', event => {
-    const card = event.target?.closest?.('.card[data-rel]');
-    if (!card || !event.dataTransfer) return;
-    const rel = String(card.getAttribute('data-rel') || '').trim().replace(/^\/+/, '');
-    if (!rel) return;
-    const selected = typeof window.selectedArray === 'function' ? (window.selectedArray() || []) : [];
-    const relList = selected.includes(rel) && selected.length > 1 ? selected : [rel];
-    const items = relList.map(r => {
+  // 2. Make Lantern File Manager cards (.card[data-rel]) draggable into Chatbot.
+  // File Manager owns the versioned logical-path MIME. Chat-specific preview
+  // metadata uses a separate MIME so this document-level listener never
+  // overwrites the payload already written by gallery_dragdrop.js.
+  const LANTERN_PATH_MIME = 'application/x-lantern-paths';
+  const LANTERN_CHAT_ATTACHMENT_MIME = 'application/x-lantern-chat-attachments';
+
+  function dragAttachmentItems(relList) {
+    return relList.map(r => {
       const c = document.querySelector(`.card[data-rel="${CSS.escape(r)}"]`);
       const isDir = c?.getAttribute('data-isdir') === '1';
       const isImage = !isDir && (c?.getAttribute('data-type') === 'image' || inferIsImage(r));
@@ -2336,8 +2336,43 @@
         source: 'drag-card',
       };
     });
+  }
+
+  function enrichPathDragItems(items) {
+    return (Array.isArray(items) ? items : []).map(item => {
+      const path = String(item?.path || '').replace(/^\/+/, '');
+      const isDir = Boolean(item?.isDir);
+      const isImage = !isDir && inferIsImage(path);
+      return {
+        path,
+        name: path.split('/').pop() || path,
+        isDir,
+        isImage,
+        previewUrl: inferPreviewUrl(path, isImage),
+        source: 'drag-card',
+      };
+    }).filter(item => item.path);
+  }
+
+  document.addEventListener('dragstart', event => {
+    const card = event.target?.closest?.('.card[data-rel]');
+    if (!card || !event.dataTransfer) return;
+    const rel = String(card.getAttribute('data-rel') || '').trim().replace(/^\/+/, '');
+    if (!rel) return;
+    const selected = typeof window.selectedArray === 'function' ? (window.selectedArray() || []) : [];
+    const relList = selected.includes(rel) && selected.length > 1 ? selected : [rel];
+    const items = dragAttachmentItems(relList);
     try {
-      event.dataTransfer.setData('application/x-lantern-paths', JSON.stringify(items));
+      const sharedMime = window.LanternDragDrop?.MIME || LANTERN_PATH_MIME;
+      const existingShared = event.dataTransfer.getData(sharedMime);
+      if (!existingShared) {
+        const pathEntries = items.map(item => ({ path: item.path, isDir: item.isDir }));
+        const encoded = window.LanternDragDrop?.encodePayload
+          ? window.LanternDragDrop.encodePayload(pathEntries)
+          : JSON.stringify({ version: 1, paths: pathEntries });
+        event.dataTransfer.setData(sharedMime, encoded);
+      }
+      event.dataTransfer.setData(LANTERN_CHAT_ATTACHMENT_MIME, JSON.stringify(items));
       event.dataTransfer.setData('text/plain', relList.join('\n'));
       event.dataTransfer.effectAllowed = 'copyMove';
     } catch {}
@@ -2346,21 +2381,43 @@
   function hasDragPayload(dt) {
     if (!dt) return false;
     const types = Array.from(dt.types || []);
-    return types.includes('Files') || types.includes('application/x-lantern-paths');
+    return types.includes('Files')
+      || types.includes(LANTERN_CHAT_ATTACHMENT_MIME)
+      || types.includes(window.LanternDragDrop?.MIME || LANTERN_PATH_MIME);
+  }
+
+  function parseLanternDragItems(dt) {
+    const rawAttachments = dt.getData(LANTERN_CHAT_ATTACHMENT_MIME);
+    if (rawAttachments) {
+      try {
+        const items = JSON.parse(rawAttachments);
+        if (Array.isArray(items) && items.length) return items;
+      } catch {}
+    }
+
+    const sharedMime = window.LanternDragDrop?.MIME || LANTERN_PATH_MIME;
+    const rawLantern = dt.getData(sharedMime);
+    if (!rawLantern) return [];
+    try {
+      const decoded = window.LanternDragDrop?.decodePayload
+        ? window.LanternDragDrop.decodePayload(rawLantern)
+        : (() => {
+            const parsed = JSON.parse(rawLantern);
+            return Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.paths) ? parsed.paths : []);
+          })();
+      return enrichPathDragItems(decoded);
+    } catch {
+      return [];
+    }
   }
 
   async function handleDroppedDataTransfer(dt) {
     if (!dt) return;
-    const rawLantern = dt.getData('application/x-lantern-paths');
-    if (rawLantern) {
-      try {
-        const items = JSON.parse(rawLantern);
-        if (Array.isArray(items) && items.length) {
-          upsertAttachments(items);
-          setStatus(`Attached ${items.length} item(s) from Lantern to context.`, 'info');
-          return;
-        }
-      } catch {}
+    const items = parseLanternDragItems(dt);
+    if (items.length) {
+      upsertAttachments(items);
+      setStatus(`Attached ${items.length} item(s) from Lantern to context.`, 'info');
+      return;
     }
     if (dt.files && dt.files.length) {
       await uploadClientFiles(dt.files, 'drop');
@@ -5703,6 +5760,12 @@
       }
     }
 
+    if (event.key === 'Escape' && prefs.open && !IS_STANDALONE_CHAT
+        && els.slashPopover.hidden && !hasOpenOverlayModalInsideDrawer()) {
+      event.preventDefault();
+      prefs.open = false; applyLayout();
+      return;
+    }
     if (event.key !== 'Enter') return;
     if (event.shiftKey || event.ctrlKey) return;
     event.preventDefault();
@@ -6150,6 +6213,14 @@
     if (e.key === 'Enter' && els.sessionModal && !els.sessionModal.hidden && sessionDeleteSelectMode && selectedDeleteSessionIds.size > 0) {
       e.preventDefault();
       executeBulkSessionDelete();
+      return;
+    }
+    if (e.key === 'Escape' && prefs.open && !IS_STANDALONE_CHAT
+        && !hasOpenOverlayModalInsideDrawer()
+        && (drawer.contains(document.activeElement) || document.activeElement === document.body)) {
+      e.preventDefault();
+      prefs.open = false;
+      applyLayout();
       return;
     }
     if (e.altKey && e.key.toLowerCase() === 'l') {

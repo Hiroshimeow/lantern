@@ -7,6 +7,14 @@ import threading
 import unittest
 from pathlib import Path
 
+from lantern.agent.context import ContextBuilder
+from lantern.agent.turn import TurnController
+from lantern.agent.session import (
+    SessionRepository,
+    SessionService,
+    SessionSharingService,
+    TranscriptPipeline,
+)
 from lantern.pi_chat import LanternBotManager
 from lantern.bot_config import LanternBotConfig
 from lantern.working_copy import WorkingCopyStore
@@ -45,6 +53,178 @@ class LanternBotManagerTests(unittest.TestCase):
     def tearDown(self):
         self.manager.close()
         self.tmp.cleanup()
+
+    def test_session_components_injection_and_child_inheritance(self):
+        repository = SessionRepository(cache_limit=3)
+        session_base = Path(self.tmp.name) / "injected-sessions"
+        service = SessionService(session_base, repository=repository)
+        sharing = SessionSharingService(service)
+        transcript = TranscriptPipeline()
+        context_builder = ContextBuilder(
+            self.root,
+            markdown_suffixes={".md", ".markdown"},
+        )
+        root_turn_controller = TurnController(default_scope="local")
+        child_turn_controller = TurnController(default_scope="local")
+        fake = Path(__file__).with_name("fake_pi_rpc.py")
+        root_manager = LanternBotManager(
+            self.root,
+            lambda _event: None,
+            work_store=self.work,
+            session_dir=session_base,
+            argv_override=[sys.executable, "-u", str(fake)],
+            request_timeout=3,
+            usage_path=Path(self.tmp.name) / "injected-usage.json",
+            session_repository=repository,
+            session_service=service,
+            session_sharing_service=sharing,
+            transcript_pipeline=transcript,
+            context_builder=context_builder,
+            turn_controller=root_turn_controller,
+        )
+        child_manager = LanternBotManager(
+            self.root,
+            lambda _event: None,
+            work_store=self.work,
+            session_dir=session_base,
+            argv_override=[sys.executable, "-u", str(fake)],
+            request_timeout=3,
+            usage_path=Path(self.tmp.name) / "injected-child-usage.json",
+            client_session_id="child",
+            parent_bot=root_manager,
+            session_repository=SessionRepository(cache_limit=1),
+            session_service=SessionService(
+                session_base,
+                repository=SessionRepository(cache_limit=1),
+            ),
+            session_sharing_service=SessionSharingService(
+                SessionService(
+                    session_base,
+                    repository=SessionRepository(cache_limit=1),
+                )
+            ),
+            transcript_pipeline=TranscriptPipeline(),
+            context_builder=ContextBuilder(
+                self.root,
+                markdown_suffixes={".md"},
+            ),
+            turn_controller=child_turn_controller,
+        )
+        try:
+            self.assertIs(root_manager.session_repository, repository)
+            self.assertIs(child_manager.session_repository, repository)
+            self.assertIs(root_manager.session_service, service)
+            self.assertIs(child_manager.session_service, service)
+            self.assertIs(root_manager.session_sharing_service, sharing)
+            self.assertIs(child_manager.session_sharing_service, sharing)
+            self.assertIs(root_manager._shared_bots, sharing.owners)
+            self.assertIs(root_manager._shared_bindings, sharing.bindings)
+            self.assertIs(root_manager.transcript_pipeline, transcript)
+            self.assertIs(child_manager.transcript_pipeline, transcript)
+            self.assertIs(root_manager.context_builder, context_builder)
+            self.assertIs(child_manager.context_builder, context_builder)
+            self.assertIs(root_manager.turn_controller, root_turn_controller)
+            self.assertIs(child_manager.turn_controller, child_turn_controller)
+            self.assertIsNot(root_manager.turn_controller, child_manager.turn_controller)
+            self.assertIs(root_manager.turn_lock, root_turn_controller.lock)
+            self.assertIs(child_manager.turn_lock, child_turn_controller.lock)
+        finally:
+            child_manager.close()
+            root_manager.close()
+
+    def test_turn_controller_scope_must_match_manager_scope(self):
+        with self.assertRaisesRegex(ValueError, "default scope"):
+            LanternBotManager(
+                self.root,
+                lambda _event: None,
+                work_store=self.work,
+                session_dir=Path(self.tmp.name) / "scope-mismatch-sessions",
+                argv_override=[sys.executable, "-u", str(Path(__file__).with_name("fake_pi_rpc.py"))],
+                request_timeout=3,
+                usage_path=Path(self.tmp.name) / "scope-mismatch-usage.json",
+                access_scope="local",
+                turn_controller=TurnController(default_scope="lan"),
+            )
+
+    def test_session_service_drives_lan_rename_and_delete_metadata(self):
+        session_id = "lan-session-id"
+        session_dir = self.manager._scope_session_dir("lan")
+        session_dir.mkdir(parents=True, exist_ok=True)
+        session_path = session_dir / "opaque-lan.jsonl"
+        session_path.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session",
+                            "version": 3,
+                            "id": session_id,
+                            "lantern": True,
+                            "cwd": str(self.manager._scope_cwd("lan")),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {
+                            "type": "message",
+                            "sessionId": session_id,
+                            "message": {"role": "user", "content": "Xin ch?o ???"},
+                        },
+                        ensure_ascii=False,
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        renamed = self.manager.rename_session(
+            session_id,
+            "  [Lan]-??c bi?t ???  ",
+            session_path=str(session_path),
+            viewer_scope="local",
+        )
+        self.assertEqual(renamed["name"], "??c bi?t ???")
+        self.assertEqual(
+            self.manager.session_service.load_names("lan"),
+            {
+                session_id: "??c bi?t ???",
+                session_path.stem: "??c bi?t ???",
+            },
+        )
+
+        deleted = self.manager.delete_session(
+            session_id,
+            session_path=str(session_path),
+            viewer_scope="local",
+        )
+        self.assertFalse(session_path.exists())
+        self.assertIn(str(session_path.resolve()), deleted["deletedFiles"])
+        self.assertEqual(self.manager.session_service.load_names("lan"), {})
+
+    def test_stale_reader_cleanup_does_not_suppress_unexpected_decoder_error(self):
+        class FakeProcess:
+            def __init__(self) -> None:
+                self.stdout = iter(["{}\n"])
+
+            @staticmethod
+            def poll():
+                return 0
+
+        captured = FakeProcess()
+        replacement = FakeProcess()
+        self.manager.proc = captured
+        self.manager._emit_work_update = lambda **_kwargs: None
+        self.manager._reset_tool_scope = lambda: None
+
+        def fail_decode(_raw):
+            self.manager.proc = replacement
+            raise RuntimeError("decoder exploded")
+
+        self.manager.runtime.decode_line = fail_decode
+        with self.assertRaisesRegex(RuntimeError, "decoder exploded"):
+            self.manager._reader_loop()
+        self.assertIs(self.manager.proc, replacement)
 
     def test_state_starts_process_and_persists_session(self):
         state = self.manager.get_state()
@@ -296,6 +476,19 @@ class LanternBotManagerTests(unittest.TestCase):
     def test_context_cannot_escape_lantern_root(self):
         with self.assertRaisesRegex(ValueError, "inside the configured root"):
             self.manager.normalize_context({"kind": "file", "path": "../outside.txt"})
+
+    def test_prompt_preparation_failure_releases_turn_claim(self):
+        with self.assertRaisesRegex(ValueError, "inside the configured root"):
+            self.manager.prompt(
+                "inspect",
+                {"kind": "file", "path": "../outside.txt"},
+            )
+        self.assertFalse(self.manager.turn_controller.busy)
+        self.assertEqual(self.manager.turn_controller.started_at, 0.0)
+        self.assertEqual(self.manager.turn_controller.queue_size, 0)
+
+        response = self.manager.prompt("recover", {"kind": "folder", "folder": "."})
+        self.assertTrue(response.get("success", True))
 
     def test_persisted_session_file_is_used_for_restart(self):
         saved = Path(self.tmp.name) / "sessions2" / "saved.jsonl"

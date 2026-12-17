@@ -1,0 +1,1024 @@
+/* Lantern pane architecture (2026-12-16).
+ *
+ * Decision: PANE CONTAINS TABS (not tab contains panes).
+ * A pane is a fully independent Lantern instance: own tab strip, folder
+ * tree state, view/sort/search, selection, scroll, Markdown tab and
+ * terminal session hint. Two panes sit side by side like two Lanterns;
+ * shared tools (upload, operations, terminal drawer, Lantern bot) act on
+ * the ACTIVE (focused) pane. Tab-contains-panes was rejected: switching a
+ * tab would tear down both panes, breaking the "terminal coding in one
+ * pane, folder ops in the other" use case and forcing re-renders.
+ *
+ * Tree: state is per pane, but there is ONE drawer UI for the active
+ * pane only (area is expensive). Switching panes swaps cached tree DOM
+ * (keep-alive fragment) + state instantly, no refetch. The tree SHOWS in
+ * split mode (narrow docked 200px on wide, overlay on narrow/mobile);
+ * opening split never auto-hides it (Duong bug 2026-12-16).
+ *
+ * Perf rules: keep-alive DOM (hide, never destroy), LRU-bounded caches,
+ * no polling (MutationObserver on body attrs + events only), rAF-batched
+ * work, content-visibility on cards. Cached pane/tree switch target <50ms.
+ */
+(() => {
+  'use strict';
+
+  /* ---------- pure helpers (unit-tested) ---------- */
+  class LruCache {
+    constructor(limit = 24) { this.limit = limit; this.map = new Map(); }
+    get(key) {
+      if (!this.map.has(key)) return undefined;
+      const value = this.map.get(key);
+      this.map.delete(key); this.map.set(key, value);
+      return value;
+    }
+    set(key, value) {
+      if (this.map.has(key)) this.map.delete(key);
+      this.map.set(key, value);
+      while (this.map.size > this.limit) {
+        const oldest = this.map.keys().next().value;
+        const evicted = this.map.get(oldest);
+        this.map.delete(oldest);
+        if (evicted && typeof evicted.dispose === 'function') evicted.dispose();
+      }
+      return value;
+    }
+    delete(key) { return this.map.delete(key); }
+    invalidatePrefix(prefix) {
+      for (const key of [...this.map.keys()]) {
+        if (key.startsWith(prefix)) this.map.delete(key);
+      }
+    }
+    get size() { return this.map.size; }
+  }
+
+  const cleanPath = v => String(v || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const parentOf = p => { const c = cleanPath(p); const i = c.lastIndexOf('/'); return i < 0 ? '' : c.slice(0, i); };
+  const titleOf = p => cleanPath(p).split('/').filter(Boolean).pop() || 'Root';
+  // Drag decision: move by default, copy with Ctrl/Meta/Alt (matches
+  // LanternDragDrop.requestedMode). Pure for tests.
+  const dragMode = ev => (ev && (ev.ctrlKey || ev.metaKey || ev.altKey)) ? 'copy' : 'move';
+  // Markdown pairing: never two identical md panes by default. Same file
+  // on both sides is only allowed as complementary editor+preview.
+  function mdPairPlan(existingPaths, target, choice) {
+    const clean = cleanPath(target);
+    if (choice === 'editor-preview') {
+      return { panes: [{ path: clean, mode: 'visual' }, { path: clean, mode: 'preview' }], complementary: true };
+    }
+    if (choice === 'other-pane' && existingPaths.map(cleanPath).includes(clean)) {
+      return { panes: [{ path: clean, mode: 'visual' }], complementary: false, deduped: true };
+    }
+    return { panes: [{ path: clean, mode: 'visual' }], complementary: false };
+  }
+
+  if (typeof window === 'undefined' || !window.document) {
+    if (typeof module !== 'undefined') module.exports = { LruCache, dragMode, mdPairPlan, cleanPath };
+    return;
+  }
+
+  const $ = id => document.getElementById(id);
+  const split = () => window.LanternSplitPanes;
+  const tabsApi = () => window.LanternExplorerTabs;
+  const isSplitOpen = () => Boolean(split()?.snapshot?.()?.open);
+  const activePaneId = () => (isSplitOpen() ? (split().snapshot().activePane || 'A') : 'A');
+  const panePath = pane => pane === 'B'
+    ? cleanPath(split()?.snapshot?.()?.secondary?.path || '')
+    : cleanPath(typeof window.currentPath === 'function' ? window.currentPath() : (window.APP?.currentPath || ''));
+
+  /* ---------- caches ---------- */
+  const perf = window.LanternPerfCache;
+  const treeDomCache = perf?.caches?.treeDom || new LruCache(8);
+  const listingDomCache = perf?.caches?.listingDom || new LruCache(24);
+  const tabStateCache = perf?.caches?.tabState || new LruCache(32);
+  const mdStateCache = perf?.caches?.mdState || new LruCache(16);
+  const timings = { lastPaneSwitchMs: null, lastTreeToggleMs: null };
+
+  function invalidateFsCaches(paths) {
+    perf?.invalidateFs?.(paths);
+    for (const raw of paths || []) {
+      const p = cleanPath(raw);
+      listingDomCache.invalidatePrefix('A:' + parentOf(p));
+      listingDomCache.invalidatePrefix('B:' + parentOf(p));
+      listingDomCache.delete('A:' + p); listingDomCache.delete('B:' + p);
+    }
+    // Tree nodes are shared fs data; drop cached DOM so next open re-syncs
+    // only the affected pane, keep the other pane's cache warm.
+    treeDomCache.delete(activePaneId());
+  }
+
+  /* ---------- per-pane B tabs (pane contains tabs) ---------- */
+  const B_TABS_KEY = 'lantern:pane-b-tabs:v1';
+  let bTabs = { tabs: [], activeId: null };
+  try { bTabs = JSON.parse(sessionStorage.getItem(B_TABS_KEY) || 'null') || bTabs; } catch (_) {}
+  if (!Array.isArray(bTabs.tabs)) bTabs = { tabs: [], activeId: null };
+  const saveBTabs = () => { try { sessionStorage.setItem(B_TABS_KEY, JSON.stringify(bTabs)); } catch (_) {} };
+
+  function ensureBTab(path) {
+    const clean = cleanPath(path);
+    let tab = bTabs.tabs.find(t => t.path === clean);
+    if (!tab) {
+      tab = { id: 'b-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), path: clean };
+      bTabs.tabs.push(tab);
+      if (bTabs.tabs.length > 12) bTabs.tabs.splice(0, bTabs.tabs.length - 12);
+    }
+    bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
+    return tab;
+  }
+
+  function newBTab() {
+    // Explicit + ALWAYS creates a new tab (duplicate path allowed, like
+    // Explorer new tab). ensureBTab dedupes by path, so reusing it here
+    // made the second + click a silent no-op (Duong bug 2026-12-16).
+    const tab = { id: 'b-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+                  path: cleanPath(panePath('B')) };
+    bTabs.tabs.push(tab);
+    if (bTabs.tabs.length > 12) bTabs.tabs.splice(0, bTabs.tabs.length - 12);
+    bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
+    showFolderInPanel('B');
+    return tab;
+  }
+
+  function renderBTabs() {
+    const strip = $('paneBTabStrip'); if (!strip) return;
+    strip.textContent = '';
+    for (const tab of bTabs.tabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pane-tab' + (tab.id === bTabs.activeId ? ' active' : '');
+      btn.textContent = titleOf(tab.path);
+      btn.title = '/' + tab.path;
+      btn.dataset.paneTabPath = tab.path;
+      btn.addEventListener('click', () => switchBTab(tab));
+      const close = document.createElement('span');
+      close.className = 'pane-tab-close'; close.textContent = '×';
+      close.addEventListener('click', ev => {
+        ev.stopPropagation();
+        bTabs.tabs = bTabs.tabs.filter(t => t.id !== tab.id);
+        if (bTabs.activeId === tab.id) bTabs.activeId = bTabs.tabs.at(-1)?.id || null;
+        saveBTabs(); renderBTabs();
+        const next = bTabs.tabs.find(t => t.id === bTabs.activeId);
+        if (next) switchBTab(next);
+      });
+      btn.appendChild(close);
+      strip.appendChild(btn);
+    }
+    const add = document.createElement('button');
+    add.type = 'button'; add.className = 'pane-tab pane-tab-add'; add.textContent = '+';
+    add.title = 'New tab in pane B';
+    add.setAttribute('aria-label', 'New tab in pane B');
+    add.addEventListener('click', () => newBTab());
+    strip.appendChild(add);
+  }
+
+  function switchBTab(tab) {
+    const t0 = performance.now();
+    const grid = $('splitPaneGrid');
+    const fromPath = panePath('B');
+    tabStateCache.set('B:' + fromPath, { scrollTop: grid?.scrollTop || 0, at: Date.now() });
+    bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
+    if (grid && perf?.caches?.listingDom) {
+      // Keep-alive swap: move real nodes, preserve listeners/decoded thumbs.
+      const { hit } = perf.caches.listingDom.swap(
+        grid, fromPath ? 'B:' + fromPath : null, 'B:' + tab.path);
+      if (hit) grid.dataset.cacheKey = 'B:' + tab.path;
+      timings.lastPaneSwitchMs = performance.now() - t0;
+      perf.timings.record('pane-b-tab-switch', timings.lastPaneSwitchMs);
+    }
+    showFolderInPanel('B');
+    void split()?.openInOtherPane?.(tab.path);
+  }
+
+  /* ---------- pane containers ---------- */
+  function buildPaneContainers() {
+    const browserArea = $('browserArea');
+    const grid = $('grid');
+    const paneB = $('splitPaneB');
+    if (!browserArea || !grid || $('paneAContainer')) return;
+    const paneA = document.createElement('section');
+    paneA.id = 'paneAContainer';
+    paneA.className = 'lantern-pane';
+    paneA.dataset.pane = 'A';
+    paneA.setAttribute('aria-label', 'Pane A');
+    const headA = document.createElement('div');
+    headA.className = 'lantern-pane-head';
+    headA.innerHTML = '<span class="lantern-pane-label">Pane A</span>';
+    const tabsBar = $('explorerTabsBar');
+    if (tabsBar) headA.appendChild(tabsBar); // A's own tab strip lives in pane A
+    // Panel A is an independent browser like Panel B: in split mode it gets
+    // its own compact nav row (back/forward/up + address + Parent folder),
+    // mirroring Panel B's head. Hidden in single mode (topbar owns nav),
+    // so no row is wasted there (Duong bug 2026-12-16).
+    const navA = document.createElement('div');
+    navA.id = 'paneANav'; navA.className = 'pane-nav-row';
+    navA.innerHTML = '<div class="split-pane-nav" role="group" aria-label="Pane A folder history">'
+      + '<button id="paneABackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Pane A back">&#8592;</button>'
+      + '<button id="paneAForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Pane A forward">&#8594;</button>'
+      + '<button id="paneAUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Pane A parent folder">&#8593;</button>'
+      + '</div>'
+      + '<input id="paneAAddress" class="split-pane-address pane-a-address" type="text" spellcheck="false" autocomplete="off" aria-label="Pane A path" placeholder="Folder path">'
+      + '<button id="paneAParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder in Pane A">&#8593; Parent folder</button>';
+    grid.parentNode.insertBefore(paneA, grid);
+    paneA.append(headA, navA, grid);
+    bindPaneANav();
+    if (paneB) {
+      paneB.classList.add('lantern-pane');
+      paneB.dataset.pane = 'B';
+      const headB = document.createElement('div');
+      headB.className = 'lantern-pane-head';
+      headB.innerHTML = '<span class="lantern-pane-label">Pane B</span>';
+      const strip = document.createElement('div');
+      strip.id = 'paneBTabStrip'; strip.className = 'pane-tab-strip';
+      headB.appendChild(strip);
+      paneB.insertBefore(headB, paneB.firstChild);
+      renderBTabs();
+    }
+    for (const [el, pane] of [[paneA, 'A'], [paneB, 'B']]) {
+      if (!el) continue;
+      el.addEventListener('pointerdown', () => activatePane(pane), { capture: true, passive: true });
+      el.addEventListener('focusin', () => activatePane(pane));
+    }
+  }
+
+  function syncPaneANav() {
+    const addr = $('paneAAddress');
+    if (addr && document.activeElement !== addr) addr.value = panePath('A');
+    const mirror = (id, topId) => {
+      const btn = $(id), top = $(topId);
+      if (btn && top) btn.disabled = Boolean(top.disabled);
+    };
+    mirror('paneABackBtn', 'navBackBtn');
+    mirror('paneAForwardBtn', 'navFwdBtn');
+    const upOff = !panePath('A');
+    if ($('paneAUpBtn')) $('paneAUpBtn').disabled = upOff;
+    if ($('paneAParentBtn')) $('paneAParentBtn').disabled = upOff;
+  }
+  function bindPaneANav() {
+    const go = fn => () => { showFolderInPanel('A'); fn?.(); syncPaneANav(); };
+    $('paneABackBtn')?.addEventListener('click', go(() => window.navHistoryBack?.()));
+    $('paneAForwardBtn')?.addEventListener('click', go(() => window.navHistoryForward?.()));
+    $('paneAUpBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
+    $('paneAParentBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
+    const addr = $('paneAAddress');
+    addr?.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        showFolderInPanel('A');
+        void window.navigateToFolder?.(cleanPath(addr.value));
+        addr.blur();
+      } else if (ev.key === 'Escape') { syncPaneANav(); addr.blur(); }
+    });
+    // Path/history changes re-render breadcrumbs + topbar buttons; mirror
+    // them into Panel A's row (observer only, no polling).
+    const crumbs = $('crumbsBar');
+    if (crumbs) new MutationObserver(syncPaneANav).observe(crumbs, { childList: true });
+    syncPaneANav();
+  }
+  function syncTreeHead() {
+    const title = $('treeHeadTitle');
+    if (title) title.textContent = 'Folders \u00b7 Panel ' + activePaneId();
+  }
+
+  let lastActivePane = 'A';
+  const terminalByPane = (() => { try { const v = JSON.parse(sessionStorage.getItem('lantern:terminal-by-pane') || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch (_) { return {}; } })();
+  function saveTerminalForPane(pane) {
+    const id = window.__lanternTerminalScm?.state?.active;
+    if (id) { terminalByPane[pane] = id; try { sessionStorage.setItem('lantern:terminal-by-pane', JSON.stringify(terminalByPane)); } catch (_) {} }
+  }
+  function restoreTerminalForPane(pane) {
+    const id = terminalByPane[pane];
+    if (id && window.__lanternTerminalScm?.selectTerminal?.(id) === false) { delete terminalByPane[pane]; try { sessionStorage.setItem('lantern:terminal-by-pane', JSON.stringify(terminalByPane)); } catch (_) {} }
+  }
+  function activatePane(pane) {
+    syncTreeHead();
+    if (pane === lastActivePane && document.body.dataset.activePane === pane && activePaneId() === pane) return;
+    const t0 = performance.now();
+    const prev = lastActivePane;
+    saveTreeForPane(prev);
+    saveTerminalForPane(prev);
+    if (isSplitOpen()) split()?.setActivePane?.(pane, { focus: false });
+    lastActivePane = pane;
+    document.body.dataset.activePane = pane;
+    document.body.dataset.activePanePath = panePath(pane);
+    restoreTreeForPane(pane);
+    restoreTerminalForPane(pane);
+    if (typeof syncSharedToolbar === 'function') syncSharedToolbar();
+    timings.lastPaneSwitchMs = performance.now() - t0;
+    perf?.timings?.record('pane-switch', timings.lastPaneSwitchMs);
+    window.dispatchEvent(new CustomEvent('lantern:pane-activated', {
+      detail: { pane, path: panePath(pane), previous: prev },
+    }));
+  }
+
+  /* ---------- tree drawer: one UI, per-pane state+DOM cache ---------- */
+  function treeStateSnapshot() {
+    const s = window.LanternTree?.state; if (!s) return null;
+    return {
+      expanded: [...(s.expanded || [])], activePath: s.activePath || '',
+      focusedPath: s.focusedPath || '', scrollTop: $('treeBody')?.scrollTop || 0,
+    };
+  }
+  function saveTreeForPane(pane) {
+    const body = $('treeBody'); if (!body || !body.childNodes.length) return;
+    if (perf?.caches?.treeDom) {
+      perf.caches.treeDom.capture(pane, body, { state: treeStateSnapshot() });
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    while (body.firstChild) fragment.appendChild(body.firstChild);
+    treeDomCache.set(pane, { fragment, state: treeStateSnapshot() });
+  }
+  function restoreTreeForPane(pane) {
+    const body = $('treeBody'); if (!body) return;
+    const s = window.LanternTree?.state;
+    if (perf?.caches?.treeDom) {
+      const entry = perf.caches.treeDom.restore(pane, body);
+      if (entry) {
+        const saved = entry.meta?.state;
+        if (s && saved) {
+          s.expanded = new Set(saved.expanded);
+          s.activePath = saved.activePath;
+          s.focusedPath = saved.focusedPath;
+        }
+        body.scrollTop = saved?.scrollTop || entry.scrollTop || 0;
+        return;
+      }
+    }
+    const cached = treeDomCache.get?.(pane);
+    if (cached && cached.fragment?.childNodes?.length) {
+      body.textContent = '';
+      body.appendChild(cached.fragment);
+      if (s && cached.state) {
+        s.expanded = new Set(cached.state.expanded);
+        s.activePath = cached.state.activePath;
+        s.focusedPath = cached.state.focusedPath;
+      }
+      body.scrollTop = cached.state?.scrollTop || 0;
+      treeDomCache.delete(pane);
+      return;
+    }
+    // Cold pane: lazy sync only this pane's path (children load on expand).
+    void window.LanternTree?.syncToPath?.(panePath(pane));
+  }
+  function showTreeForSplit() {
+    document.body.classList.remove('tree-collapsed');
+    try { localStorage.setItem('lanDrive:treeCollapsed', '0'); } catch (_) {}
+    $('treeToggleBtn')?.setAttribute('aria-expanded', 'true');
+    restoreTreeForPane(activePaneId());
+    syncTreeHead();
+  }
+  function toggleTreeDrawer() {
+    const t0 = performance.now();
+    window.toggleTreePane?.();
+    timings.lastTreeToggleMs = performance.now() - t0;
+  }
+  function bindTreeDrawer() {
+    // Tree row activation routes to the ACTIVE pane, not always primary.
+    $('treeBody')?.addEventListener('click', ev => {
+      if (activePaneId() !== 'B') return;
+      const row = ev.target.closest?.('.tree-row[data-tree-rel]');
+      if (!row || ev.target.closest('.tree-twist')) return;
+      ev.preventDefault(); ev.stopPropagation();
+      // Folder navigation inside panel B: no tab is created. Tabs are
+      // only created explicitly (+ button) or by opening a file.
+      showFolderInPanel('B');
+      void split()?.openInOtherPane?.(row.dataset.treeRel || '');
+    }, { capture: true });
+    document.addEventListener('keydown', ev => {
+      if ((ev.ctrlKey && ev.key === '\\') || (ev.altKey && ev.key.toLowerCase() === 't')) {
+        ev.preventDefault(); toggleTreeDrawer();
+      }
+    });
+    // Tree MUST show in split mode (Duong bug 2026-12-16): opening split
+    // un-collapses the focused panel's tree (narrow docked via CSS on
+    // wide screens; mobile keeps the overlay drawer). The user can still
+    // collapse it afterwards with the hamburger.
+    let wasOpen = isSplitOpen();
+    new MutationObserver(() => {
+      const open = isSplitOpen();
+      if (open && !wasOpen && window.innerWidth > 900) showTreeForSplit();
+      wasOpen = open;
+    }).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-split-active'] });
+  }
+
+  /* ---------- drag & drop pane <-> pane ---------- */
+  function dropDestinationFor(el) {
+    if (!el) return null;
+    const folder = el.closest?.('[data-rel][data-isdir="1"], .tree-row[data-tree-rel]');
+    if (folder) return folder.dataset.rel ?? folder.dataset.treeRel ?? '';
+    const tab = el.closest?.('[data-pane-tab-path]');
+    if (tab) return tab.dataset.paneTabPath;
+    const pane = el.closest?.('.lantern-pane');
+    if (pane) return panePath(pane.dataset.pane);
+    return null;
+  }
+  async function performDrop(entries, destination, mode) {
+    const sources = entries.map(e => e.path);
+    if (!sources.length || destination === null) return;
+    // Conflict policy 'ask' -> operations conflict dialog (existing UI).
+    const op = await window.LanternOperations?.submit?.(mode, sources, destination, 'ask', { open: true });
+    if (op) invalidateFsCaches([...sources, destination]); // undo toast: gallery_dragdrop operation-completed listener (real targets)
+    // Refresh only affected pane listing, never full re-render both.
+    if (activePaneId() === 'B' || destination === panePath('B')) void split()?.refreshSecondary?.();
+  }
+  function bindDragDrop() {
+    let dropHighlight = null;
+    const setDropHighlight = el => {
+      if (dropHighlight === el) return;
+      dropHighlight?.classList.remove('pane-drop-target');
+      dropHighlight = el || null;
+      dropHighlight?.classList.add('pane-drop-target');
+    };
+    document.addEventListener('dragover', ev => {
+      const dest = dropDestinationFor(ev.target);
+      if (dest === null) { setDropHighlight(null); return; }
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = dragMode(ev);
+      setDropHighlight(ev.target.closest?.('.lantern-pane, .tree-row, [data-pane-tab-path]'));
+    });
+    document.addEventListener('dragleave', ev => { if (!ev.relatedTarget) setDropHighlight(null); });
+    document.addEventListener('drop', ev => {
+      setDropHighlight(null);
+      const paneFileRaw = ev.dataTransfer?.getData?.('application/x-lantern-pane-file');
+      if (paneFileRaw) {
+        const paneEl = ev.target.closest?.('.lantern-pane');
+        if (paneEl) {
+          ev.preventDefault(); ev.stopPropagation();
+          try {
+            const data = JSON.parse(paneFileRaw);
+            const target = paneEl.dataset.pane === 'B' ? 'B' : 'A';
+            if (target === 'B' && !isSplitOpen()) void split()?.open?.(panePath('A'));
+            openInPanel(target, data.path, { kind: data.kind, mode: data.mode });
+            activatePane(target); syncSharedToolbar();
+          } catch (_) {}
+          return;
+        }
+      }
+      const dest = dropDestinationFor(ev.target);
+      if (dest === null) return;
+      const entries = window.LanternDragDrop?.readInternalEntries?.(ev.dataTransfer) || [];
+      if (!entries.length) return; // external files: existing upload handler owns it
+      ev.preventDefault(); ev.stopPropagation();
+      void performDrop(entries, dest, dragMode(ev));
+    }, { capture: true });
+    // Touch fallback: long-press a card, drag ghost, release on target.
+    let touchDrag = null;
+    document.addEventListener('pointerdown', ev => {
+      if (ev.pointerType !== 'touch') return;
+      const card = ev.target.closest?.('[data-rel]');
+      if (!card) return;
+      const timer = setTimeout(() => {
+        const scope = card.closest('.lantern-pane, #grid, #splitPaneGrid') || document;
+        const selected = [...scope.querySelectorAll('[aria-selected="true"][data-rel]')]
+          .map(el => ({ path: el.dataset.rel, isDir: el.dataset.isdir === '1' }));
+        const entries = selected.length ? selected : [{ path: card.dataset.rel, isDir: card.dataset.isdir === '1' }];
+        const ghost = document.createElement('div');
+        ghost.className = 'pane-drag-ghost';
+        ghost.textContent = entries.length + ' item(s)';
+        document.body.appendChild(ghost);
+        touchDrag = { entries, ghost };
+      }, 450);
+      card.addEventListener('pointerup', () => clearTimeout(timer), { once: true });
+      card.addEventListener('pointermove', () => clearTimeout(timer), { once: true });
+    }, { passive: true });
+    document.addEventListener('pointermove', ev => {
+      if (!touchDrag) return;
+      touchDrag.ghost.style.left = ev.clientX + 'px';
+      touchDrag.ghost.style.top = ev.clientY + 'px';
+    }, { passive: true });
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && touchDrag) {
+        touchDrag.ghost.remove(); touchDrag = null; setDropHighlight(null);
+        ev.preventDefault();
+      }
+    });
+    document.addEventListener('pointerup', ev => {
+      if (!touchDrag) return;
+      const { entries, ghost } = touchDrag; touchDrag = null; ghost.remove();
+      const dest = dropDestinationFor(document.elementFromPoint(ev.clientX, ev.clientY));
+      if (dest !== null) void performDrop(entries, dest, 'move');
+    }, { passive: true });
+  }
+
+  /* ---------- top bar declutter ---------- */
+  // Daily: back/root/search/upload/favorites/terminal/split/settings.
+  // Everything else moves (DOM node, events preserved) into overflow.
+  const KEEP_TOP = new Set(['treeToggleBtn', 'navBackBtn', 'navFwdBtn', 'navUpBtn',
+    'addressWrap', 'searchCluster', 'favoritesBtn', 'splitPaneBtn', 'optionsBtn']);
+  function declutterTopBar() {
+    const header = $('topHeader'); if (!header || $('topOverflowBtn')) return;
+    const overflow = document.createElement('div');
+    overflow.id = 'topOverflowMenu'; overflow.className = 'top-overflow-menu'; overflow.hidden = true;
+    const btn = document.createElement('button');
+    btn.id = 'topOverflowBtn'; btn.type = 'button'; btn.className = 'btn small';
+    btn.textContent = '⋯'; btn.title = 'More tools';
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.addEventListener('click', () => { overflow.hidden = !overflow.hidden; });
+    document.addEventListener('click', ev => {
+      if (!overflow.hidden && !overflow.contains(ev.target) && ev.target !== btn) overflow.hidden = true;
+    });
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && !overflow.hidden) {
+        ev.preventDefault(); ev.stopPropagation();
+        overflow.hidden = true; btn.focus?.();
+      }
+    }, true);
+    let moved = 0;
+    for (const el of [...header.querySelectorAll('button, a.btn')]) {
+      if (el.closest('#explorerTabsBar')) continue;
+      if (el.closest('#splitPaneControls') &&
+          ['splitPaneAButton', 'splitPaneBButton', 'splitPaneCloseBtn'].includes(el.id)) continue;
+      if (!el.id || KEEP_TOP.has(el.id) || /upload|terminal/i.test(el.id)) continue;
+      overflow.appendChild(el); moved++;
+    }
+    if (moved) header.append(btn, overflow);
+  }
+
+
+  /* ---------- Panel content: panel is panel ----------
+   * No explorer-panel vs markdown-panel split and no Markdown workspace.
+   * Each panel shows either its folder listing or one file (markdown /
+   * image / video / edit / preview) inside itself; the other panel is
+   * untouched. Content/path/mode/scroll are per-panel; ONE shared toolbar
+   * (in the existing toolbar row) acts on the focused panel. A file tab
+   * chip appears only when a file is explicitly opened; folder navigation
+   * never creates a tab. */
+  const PANEL_CONTENT_KEY = 'lantern:panel-content:v1';
+  const panelContent = { A: null, B: null };
+  const panelHosts = {};
+  let sharedToolbar = null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(PANEL_CONTENT_KEY) || 'null');
+    if (saved && typeof saved === 'object') {
+      for (const p of ['A', 'B']) if (saved[p]?.path) panelContent[p] = saved[p];
+    }
+  } catch (_) {}
+  const savePanelContent = () => {
+    try { sessionStorage.setItem(PANEL_CONTENT_KEY, JSON.stringify(panelContent)); } catch (_) {}
+  };
+  const extOf = p => (cleanPath(p).split('.').pop() || '').toLowerCase();
+  function panelFileKind(path, hint) {
+    const e = extOf(path);
+    if (e === 'md' || e === 'markdown') return 'markdown';
+    if (['png','jpg','jpeg','gif','webp','bmp','svg','avif','ico'].includes(e)) return 'image';
+    if (['mp4','webm','mov','m4v','ogv'].includes(e)) return 'video';
+    if (['mp3','wav','ogg','m4a','flac'].includes(e)) return 'audio';
+    if (['pdf','docx','xlsx','xlsm','csv','tsv'].includes(e)) return 'preview';
+    if (hint === 'preview') return 'preview';
+    if (hint === 'text' || ['txt','py','js','ts','json','html','css','log','yml','yaml','toml','ini','cfg','sh','ps1','java','go','rs','c','cpp','h','xml','env'].includes(e)) return 'text';
+    return hint && hint !== 'folder' ? hint : 'file';
+  }
+  const fileUrlFor = p => '/' + cleanPath(p).split('/').map(encodeURIComponent).join('/');
+  function panelContainer(panel) {
+    return panel === 'B' ? $('splitPaneB') : $('paneAContainer');
+  }
+  function buildPanelHosts() {
+    for (const panel of ['A', 'B']) {
+      const box = panelContainer(panel);
+      if (!box || panelHosts[panel]) continue;
+      const host = document.createElement('div');
+      host.className = 'panel-content';
+      host.dataset.panelContent = panel;
+      host.hidden = true;
+      host.innerHTML = '<iframe class="panel-content-frame" title="Panel file"></iframe>'
+        + '<img class="panel-content-media" alt="" hidden>'
+        + '<video class="panel-content-media" controls hidden></video>'
+        + '<audio class="panel-content-audio" controls hidden></audio>'
+        + '<div class="panel-content-empty" hidden></div>';
+      box.appendChild(host);
+      const head = box.querySelector('.lantern-pane-head');
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'pane-tab panel-file-tab';
+      chip.hidden = true;
+      chip.addEventListener('click', () => showPanelContent(panel, true));
+      chip.draggable = true;
+      chip.title = 'Drag to other panel to open there';
+      chip.addEventListener('dragstart', ev => {
+        const cur = panelContent[panel];
+        if (!cur) return;
+        ev.dataTransfer?.setData('application/x-lantern-pane-file',
+          JSON.stringify({ path: cur.path, kind: cur.kind, mode: cur.mode, from: panel }));
+        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copyMove';
+      });
+      head?.appendChild(chip);
+      panelHosts[panel] = {
+        host, chip,
+        frame: host.querySelector('iframe'),
+        img: host.querySelector('img'),
+        video: host.querySelector('video'),
+        audio: host.querySelector('audio'),
+        empty: host.querySelector('.panel-content-empty'),
+      };
+      const frame = panelHosts[panel].frame;
+      frame.addEventListener('load', () => {
+        try {
+          const doc = frame.contentDocument;
+          // Text editor page: shared toolbar owns Back/Terminal/Save.
+          if (doc?.querySelector('.editorbar')) {
+            const st = doc.createElement('style');
+            st.textContent = '.editorbar{display:none!important}.editor{height:100dvh}.editarea{height:100%!important}';
+            doc.head.appendChild(st);
+          }
+          const mark = () => activatePane(panel);
+          frame.contentWindow?.addEventListener('focus', mark);
+          doc?.addEventListener('pointerdown', mark, { passive: true });
+          // Restore per-panel MD mode after (re)load.
+          const cur = panelContent[panel];
+          if (cur?.kind === 'markdown' && cur.mode && cur.mode !== 'preview') {
+            doc?.querySelector('[data-action="' + (cur.mode === 'visual' ? 'visual-edit' : 'mode-source') + '"]')?.click();
+          }
+        } catch (_) {}
+        syncSharedToolbar();
+      });
+    }
+  }
+  function setPanelListingVisible(panel, visible) {
+    const box = panelContainer(panel);
+    if (!box) return;
+    const targets = panel === 'B'
+      ? box.querySelectorAll('#splitPaneGrid,.split-pane-footer')
+      : box.querySelectorAll('#grid');
+    targets.forEach(el => { el.hidden = !visible; });
+    box.classList.toggle('panel-showing-file', !visible);
+  }
+  function renderPanelContent(panel) {
+    const rec = panelHosts[panel];
+    const cur = panelContent[panel];
+    if (!rec) return;
+    if (!cur) {
+      rec.host.hidden = true; rec.chip.hidden = true;
+      setPanelListingVisible(panel, true);
+      return;
+    }
+    rec.chip.hidden = false;
+    rec.chip.textContent = '📄 ' + titleOf(cur.path);
+    rec.chip.title = cur.path;
+    rec.chip.classList.toggle('active', cur.showing !== false);
+    if (cur.showing === false) {
+      rec.host.hidden = true;
+      setPanelListingVisible(panel, true);
+      return;
+    }
+    setPanelListingVisible(panel, false);
+    rec.host.hidden = false;
+    const url = fileUrlFor(cur.path);
+    const showOnly = el => [rec.frame, rec.img, rec.video, rec.audio, rec.empty]
+      .forEach(x => { x.hidden = x !== el; });
+    if (cur.kind === 'image') {
+      showOnly(rec.img);
+      if (rec.img.dataset.path !== cur.path) { rec.img.src = url; rec.img.dataset.path = cur.path; }
+    } else if (cur.kind === 'video') {
+      showOnly(rec.video);
+      if (rec.video.dataset.path !== cur.path) { rec.video.src = url; rec.video.dataset.path = cur.path; }
+    } else if (cur.kind === 'audio') {
+      showOnly(rec.audio);
+      if (rec.audio.dataset.path !== cur.path) { rec.audio.src = url; rec.audio.dataset.path = cur.path; }
+    } else if (cur.kind === 'markdown' || cur.kind === 'preview') {
+      showOnly(rec.frame);
+      // MD shell requires a UUID pane identity (per-panel draft isolation).
+      if (!cur.paneId) {
+        cur.paneId = (crypto.randomUUID ? crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+              const r = Math.random() * 16 | 0;
+              return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
+            }));
+        savePanelContent();
+      }
+      const src = '/api/plugin/preview?p=' + encodeURIComponent(cur.path)
+        + '&paneInstanceId=' + encodeURIComponent(cur.paneId) + '&embedded=1';
+      if (rec.frame.dataset.src !== src) { rec.frame.src = src; rec.frame.dataset.src = src; }
+    } else if (cur.kind === 'text') {
+      showOnly(rec.frame);
+      const src = url + '?edit=1&embedded=1';
+      if (rec.frame.dataset.src !== src) { rec.frame.src = src; rec.frame.dataset.src = src; }
+    } else {
+      showOnly(rec.empty);
+      rec.empty.innerHTML = '';
+      const msg = document.createElement('p');
+      msg.textContent = cur.path;
+      const dl = document.createElement('a');
+      dl.href = url + '?download=1'; dl.textContent = 'Download'; dl.className = 'btn';
+      rec.empty.append(msg, dl);
+    }
+  }
+  function showPanelContent(panel, showing) {
+    const cur = panelContent[panel];
+    if (!cur) return false;
+    cur.showing = showing !== false;
+    savePanelContent();
+    renderPanelContent(panel);
+    activatePane(panel);
+    syncSharedToolbar();
+    return true;
+  }
+  function openInPanel(panel, path, options = {}) {
+    const clean = cleanPath(path);
+    if (!clean) return false;
+    buildPanelHosts();
+    const target = panel === 'B' ? 'B' : 'A';
+    panelContent[target] = {
+      path: clean,
+      kind: panelFileKind(clean, options.kind),
+      mode: options.mode || panelContent[target]?.mode || 'preview',
+      showing: true,
+    };
+    if (panelContent[target].kind !== 'markdown') panelContent[target].mode = 'preview';
+    savePanelContent();
+    renderPanelContent(target);
+    activatePane(target);
+    syncSharedToolbar();
+    return true;
+  }
+  function closePanelContent(panel) {
+    const target = panel === 'B' ? 'B' : 'A';
+    const rec = panelHosts[target];
+    if (rec?.video) { rec.video.pause(); rec.video.removeAttribute('src'); rec.video.dataset.path = ''; }
+    if (rec?.audio) { rec.audio.pause(); rec.audio.removeAttribute('src'); rec.audio.dataset.path = ''; }
+    if (rec?.frame) { rec.frame.removeAttribute('src'); rec.frame.dataset.src = ''; }
+    panelContent[target] = null;
+    savePanelContent();
+    renderPanelContent(target);
+    syncSharedToolbar();
+    return true;
+  }
+  function showFolderInPanel(panel) {
+    const target = panel === 'B' ? 'B' : 'A';
+    if (panelContent[target]) showPanelContent(target, false);
+    else syncSharedToolbar();
+  }
+  function focusedPanelContent() {
+    const panel = activePaneId();
+    const cur = panelContent[panel];
+    return cur && cur.showing !== false ? { panel, cur } : null;
+  }
+  function clickInFocusedPanel(selector) {
+    const f = focusedPanelContent();
+    if (!f) return false;
+    try {
+      const el = panelHosts[f.panel]?.frame?.contentDocument?.querySelector(selector);
+      if (!el) return false;
+      el.click(); return true;
+    } catch (_) { return false; }
+  }
+  function buildSharedToolbar() {
+    const bar = $('subToolbar');
+    if (!bar || sharedToolbar) return;
+    sharedToolbar = document.createElement('div');
+    sharedToolbar.id = 'panelSharedToolbar';
+    sharedToolbar.className = 'panel-shared-toolbar';
+    sharedToolbar.hidden = true;
+    sharedToolbar.setAttribute('role', 'toolbar');
+    sharedToolbar.setAttribute('aria-label', 'Shared file toolbar (focused panel)');
+    const mk = (label, title, onClick, dataset = {}) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn small md-shared-btn';
+      b.textContent = label; b.title = title;
+      for (const [k, v] of Object.entries(dataset)) b.dataset[k] = v;
+      b.addEventListener('mousedown', ev => ev.preventDefault());
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const group = (label, buttons, cls = '') => {
+      const g = document.createElement('span');
+      g.className = 'md-shared-group ' + cls;
+      g.setAttribute('role', 'group'); g.setAttribute('aria-label', label);
+      g.append(...buttons); return g;
+    };
+    const proxy = sel => () => { clickInFocusedPanel(sel); };
+    const label = document.createElement('strong');
+    label.id = 'panelSharedLabel'; label.className = 'panel-shared-label';
+    const back = mk('← Folder', 'Back to folder in focused panel', () => {
+      const f = focusedPanelContent(); if (f) showPanelContent(f.panel, false);
+    });
+    const modes = group('Markdown mode (focused panel)', [
+      ['preview', 'mode-preview', 'Preview'],
+      ['visual', 'visual-edit', 'Edit'],
+      ['source', 'mode-source', 'Source'],
+    ].map(([mode, action, text]) => mk(text, text + ' (focused panel)', () => {
+      const f = focusedPanelContent(); if (!f) return;
+      f.cur.mode = mode; savePanelContent();
+      clickInFocusedPanel('[data-action="' + action + '"]');
+      syncSharedToolbar();
+    }, { sharedMdMode: mode })), 'md-only');
+    const doc = group('Document (focused panel)', [
+      mk('Save', 'Save focused panel (Ctrl+S)', () => {
+        const f = focusedPanelContent(); if (!f) return;
+        if (f.cur.kind === 'text') {
+          try { panelHosts[f.panel].frame.contentWindow.saveEdit(); } catch (_) {}
+        } else clickInFocusedPanel('[data-action="md-save"]');
+      }),
+      mk('⌨️ Terminal', 'Toggle shared terminal drawer (Ctrl+`)', () => {
+        if (typeof window.toggleTerminal === 'function') window.toggleTerminal();
+        else clickInFocusedPanel('#mdTerminalBtn');
+      }),
+      mk('🕒 Version ▾', 'Versions (focused panel)', proxy('#mdVersionDiffBtn'), {}),
+      mk('↵ Wrap', 'Toggle source wrap', () => {
+        clickInFocusedPanel('[data-action="source-wrap"]'); syncSharedToolbar();
+      }, { sharedMdWrap: '1' }),
+    ], 'md-only md-edit-only');
+    const format = group('Formatting (focused panel)', [
+      ['undo','↶'],['redo','↷'],['block-p','P'],['block-h1','H1'],['block-h2','H2'],
+      ['block-h3','H3'],['block-quote','❝'],['block-code','</>'],['bold','B'],
+      ['italic','I'],['strike','S'],['inline-code','<>'],['highlight','🖍'],
+      ['link','🔗'],['ul','• List'],['ol','1. List'],['task','☑'],
+      ['insert-table','⊞ +Table'],['insert-hr','―'],['insert-p','＋'],
+      ['toggle-raw-block','⌨ Hybrid'],
+    ].map(([cmd, text]) => mk(text, 'Format focused panel: ' + cmd,
+      proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
+      [['up','↑'],['down','↓'],['dup','⧉'],['del','🗑']].map(([cmd, text]) =>
+        mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only md-edit-only');
+    const diffOps = group('Diff (focused panel)', [
+      mk('🔀 Diff', 'Toggle diff visual/raw in focused panel', proxy('#mdGlobalDiffViewModeBtn')),
+      mk('↑ Change', 'Previous diff change', () => {
+        try { panelHosts[focusedPanelContent()?.panel]?.frame?.contentDocument
+          ?.querySelectorAll('.md-sticky-diff-actions button')[0]?.click(); } catch (_) {}
+      }),
+      mk('↓ Change', 'Next diff change', () => {
+        try { const btns = panelHosts[focusedPanelContent()?.panel]?.frame?.contentDocument
+          ?.querySelectorAll('.md-diff-nav-group button'); btns?.[btns.length - 1]?.click(); } catch (_) {}
+      }),
+    ], 'md-only');
+    const panelOps = group('Panel', [
+      mk('⇄ Other panel', 'Open this file in the other panel', () => {
+        const f = focusedPanelContent(); if (!f) return;
+        const other = f.panel === 'A' ? 'B' : 'A';
+        if (other === 'B' && !isSplitOpen()) void split()?.open?.(panePath('A'));
+        openInPanel(other, f.cur.path, { kind: f.cur.kind, mode: f.cur.mode });
+      }),
+      mk('E ∥ P panels', 'Editor in one panel, preview in the other', () => {
+        const f = focusedPanelContent(); if (!f || f.cur.kind !== 'markdown') return;
+        const other = f.panel === 'A' ? 'B' : 'A';
+        if (!isSplitOpen()) void split()?.open?.(panePath('A'));
+        openInPanel(f.panel, f.cur.path, { kind: 'markdown', mode: 'visual' });
+        openInPanel(other, f.cur.path, { kind: 'markdown', mode: 'preview' });
+        activatePane(f.panel); syncSharedToolbar();
+      }, { mdOnlyBtn: '1' }),
+      mk('⬇ Download', 'Download focused panel file', () => {
+        const f = focusedPanelContent(); if (!f) return;
+        location.href = fileUrlFor(f.cur.path) + '?download=1';
+      }),
+      mk('✕ Close file', 'Close file tab in focused panel', () => {
+        const f = focusedPanelContent(); if (f) closePanelContent(f.panel);
+      }),
+    ]);
+    sharedToolbar.append(back, label, modes, diffOps, doc, format, panelOps);
+    bar.appendChild(sharedToolbar);
+  }
+  function syncSharedToolbar() {
+    if (!sharedToolbar) return;
+    const f = focusedPanelContent();
+    sharedToolbar.hidden = !f;
+    document.body.classList.toggle('panel-file-focused', Boolean(f));
+    if (!f) return;
+    const label = sharedToolbar.querySelector('#panelSharedLabel');
+    if (label) {
+      const fileName = String(f.cur.path).split('/').pop() || f.cur.path;
+      label.textContent = f.panel + ' · ' + fileName + (f.cur.kind === 'markdown' ? ' · ' + (f.cur.mode || 'preview') : '');
+      label.title = f.cur.path + ' (Esc: back to folder)';
+    }
+    const isMd = f.cur.kind === 'markdown';
+    sharedToolbar.querySelectorAll('.md-only').forEach(el => { el.hidden = !isMd; });
+    // Preview is clean reading (Duong bug 2026-12-16): Save/Wrap/Version
+    // and all formatting tools appear only in Edit/Source mode. The mode
+    // switch itself stays so the user can enter Edit.
+    const mdPreview = isMd && (f.cur.mode || 'preview') === 'preview';
+    sharedToolbar.querySelectorAll('.md-edit-only').forEach(el => {
+      el.hidden = !isMd || mdPreview;
+    });
+    sharedToolbar.querySelectorAll('[data-md-only-btn]').forEach(el => { el.hidden = !isMd; });
+    for (const btn of sharedToolbar.querySelectorAll('[data-shared-md-mode]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.sharedMdMode === (f.cur.mode || 'preview')));
+    }
+    const wrapBtn = sharedToolbar.querySelector('[data-shared-md-wrap]');
+    if (wrapBtn) {
+      let on = true;
+      try { on = localStorage.getItem('lantern-md-source-wrap') !== 'off'; } catch (_) {}
+      wrapBtn.textContent = on ? '↵ Wrap: ON' : '→ Wrap: OFF';
+      wrapBtn.setAttribute('aria-pressed', String(on));
+    }
+  }
+
+  /* ---------- Markdown: follows the panel (no separate concept) ---------- */
+  function openMarkdown(path, choice) {
+    // Markdown follows the panel: it opens as a file tab inside the
+    // focused panel (or the other panel / editor+preview across the two
+    // panels). There is no Markdown workspace or Markdown pane concept.
+    const focused = activePaneId();
+    const other = focused === 'A' ? 'B' : 'A';
+    if (choice === 'editor-preview') {
+      if (!isSplitOpen()) void split()?.open?.(panePath('A'));
+      openInPanel(focused, path, { kind: 'markdown', mode: 'visual' });
+      openInPanel(other, path, { kind: 'markdown', mode: 'preview' });
+      activatePane(focused); syncSharedToolbar();
+      return true;
+    }
+    return openInPanel(choice === 'other-pane' ? other : focused, path,
+      { kind: 'markdown' });
+  }
+  function syncMdScroll() {
+    // Complementary panes: editor scroll drives preview (rAF, no polling).
+    let queued = false;
+    const frames = [...document.querySelectorAll('.md-workspace-frame')];
+    if (frames.length < 2) return;
+    const [editor, preview] = frames;
+    try {
+      editor.contentWindow?.addEventListener('scroll', () => {
+        if (queued) return; queued = true;
+        requestAnimationFrame(() => {
+          queued = false;
+          const ew = editor.contentWindow, pw = preview.contentWindow;
+          if (!ew || !pw) return;
+          const max = Math.max(1, ew.document.body.scrollHeight - ew.innerHeight);
+          const ratio = ew.scrollY / max;
+          pw.scrollTo(0, ratio * Math.max(0, pw.document.body.scrollHeight - pw.innerHeight));
+        });
+      }, { passive: true });
+    } catch (_) {}
+  }
+  function bindMarkdownSelector() {
+    document.addEventListener('click', ev => {
+      const btn = ev.target.closest?.('#openMarkdownWorkspaceBtn');
+      if (!btn) return;
+      const selected = [...document.querySelectorAll('[aria-selected="true"][data-rel]')]
+        .map(el => el.dataset.rel).find(p => /\.(md|markdown)$/i.test(p));
+      if (!selected) return; // let existing handler toast
+      ev.preventDefault(); ev.stopPropagation();
+      const menu = document.createElement('div');
+      menu.className = 'md-open-selector';
+      menu.innerHTML = '<strong>Open Markdown</strong>';
+      const choices = [
+        ['active-pane', 'In active pane tab'],
+        ['other-pane', 'In other pane'],
+        ['new-tab', 'In new tab'],
+        ['editor-preview', 'Editor + Preview (split)'],
+      ];
+      for (const [choice, label] of choices) {
+        const item = document.createElement('button');
+        item.type = 'button'; item.textContent = label;
+        item.addEventListener('click', () => { menu.remove(); openMarkdown(selected, choice); });
+        menu.appendChild(item);
+      }
+      document.body.appendChild(menu);
+      const rect = btn.getBoundingClientRect();
+      menu.style.left = rect.left + 'px'; menu.style.top = (rect.bottom + 4) + 'px';
+      setTimeout(() => document.addEventListener('click', () => menu.remove(), { once: true }), 0);
+    }, { capture: true });
+  }
+
+  /* ---------- init ---------- */
+  function init() {
+    buildPaneContainers();
+    buildPanelHosts();
+    buildSharedToolbar();
+    renderPanelContent('A');
+    if (isSplitOpen()) renderPanelContent('B');
+    syncSharedToolbar();
+    // Folder tab click in panel A returns that panel to its folder.
+    $('paneAContainer')?.addEventListener('click', ev => {
+      if (ev.target.closest?.('[data-tab-switch]')) showFolderInPanel('A');
+    });
+    bindTreeDrawer();
+    if (isSplitOpen() && window.innerWidth > 900) showTreeForSplit();
+    syncTreeHead(); syncPaneANav();
+    bindDragDrop();
+    // No ⋯ overflow row: top bar stays one compact row (labels hide
+    // on small screens via CSS); nothing is moved into a second row.
+    bindMarkdownSelector();
+    // Panel-file exit: Esc returns focused panel to its folder (clear exit,
+    // never a trap). Typing targets and open menus keep their own Esc.
+    document.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      const t = ev.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+      const menuOpen = [...document.querySelectorAll('.options-menu, .ctx-menu, .modal')]
+        .some(e => e.getClientRects().length && getComputedStyle(e).display !== 'none');
+      if (menuOpen) return;
+      const f = focusedPanelContent();
+      if (!f) return;
+      ev.preventDefault();
+      showPanelContent(f.panel, false);
+    });
+    window.addEventListener('message', ev => {
+      if (ev.origin !== window.location.origin) return;
+      if (!ev.data || ev.data.type !== 'lantern-md-esc-exit') return;
+      const f = focusedPanelContent();
+      if (f) showPanelContent(f.panel, false);
+    });
+    document.body.dataset.activePane = activePaneId();
+    lastActivePane = activePaneId();
+    window.addEventListener('lantern:operation-submitted', ev => {
+      const op = ev.detail || {};
+      invalidateFsCaches([...(op.sources || []), op.destination || '']);
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+
+  window.LanternPanes = {
+    activePane: activePaneId, activePath: () => panePath(activePaneId()),
+    activatePane, toggleTreeDrawer, openMarkdown, invalidateFsCaches,
+    openInPanel, closePanelContent, showFolderInPanel, newBTab, syncPaneANav,
+    panelContent: () => JSON.parse(JSON.stringify(panelContent)),
+    caches: { treeDomCache, listingDomCache, tabStateCache, mdStateCache },
+    timings, _test: { LruCache, dragMode, mdPairPlan },
+  };
+})();

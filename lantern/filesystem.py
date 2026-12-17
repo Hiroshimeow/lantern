@@ -8,22 +8,309 @@ import shutil
 import socket
 import tempfile
 import tarfile
+import threading
 import time
 import urllib.parse
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
+from .files import (
+    CopyOperationExecutor,
+    DirectoryPage,
+    FileMutationService,
+    ListingRequest,
+    ListingService,
+    InvalidPath,
+    MoveOperationExecutor,
+    OperationCommand,
+    OperationManager,
+    OperationRecord,
+    OperationRepository,
+    PathPolicy,
+)
+from .search import ReconcileResult, SearchIndexService, SQLiteMetadataIndex
 
 class BadRequest(ValueError):
     pass
 
 class FileService:
-    def __init__(self, config: AppConfig, plugin):
+    def __init__(
+        self,
+        config: AppConfig,
+        plugin,
+        *,
+        moved_callback: Optional[Callable[[str, str], Any]] = None,
+    ):
         self.cfg = config
+        self._root_resolved = Path(config.root).resolve(strict=False)
         self.plugin = plugin
+        self._moved_callback = moved_callback
+        self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
+        self.mutations = FileMutationService()
+        self.listings = ListingService(
+            root=config.root,
+            should_hide=self.should_hide_entry,
+            classify=self.classify,
+            sort_key=self.sort_key_for,
+            render_entry=self.entry_to_json,
+            max_snapshots=64,
+        )
+        configured_cache = getattr(config, "cache_dir", None)
+        configured_path = getattr(config, "config_path", None)
+        cache_dir = (
+            Path(configured_cache).resolve(strict=False)
+            if configured_cache
+            else (Path(tempfile.gettempdir()) / "lantern-file-cache").resolve(
+                strict=False
+            )
+        )
+        self._search_service = SearchIndexService(
+            config.root,
+            cache_dir=cache_dir,
+            config_path=Path(configured_path) if configured_path else None,
+            on_upsert_hint=self._invalidate_listing_path,
+            on_remove_hint=self._invalidate_listing_logical,
+            on_move_hint=self._invalidate_listing_move,
+        )
+        # Compatibility aliases for existing diagnostics/tests. Search lifecycle
+        # ownership remains inside SearchIndexService.
+        self._search_database_path = self._search_service.database_path
 
+        root_key = hashlib.sha256(
+            str(Path(config.root).resolve(strict=False)).encode(
+                "utf-8", "surrogatepass"
+            )
+        ).hexdigest()[:16]
+        self._operation_database_path = (
+            cache_dir / "operations" / root_key / "operations.sqlite3"
+        ).resolve(strict=False)
+        self._operation_lock = threading.RLock()
+        self._operation_repository: Optional[OperationRepository] = None
+        self._operation_executor: Optional[CopyOperationExecutor] = None
+        self._operation_move_executor: Optional[MoveOperationExecutor] = None
+        self._operation_manager: Optional[OperationManager] = None
+        self._operation_closed = False
+
+    @property
+    def search_index(self) -> Optional[SQLiteMetadataIndex]:
+        return self._search_service.index
+
+    @property
+    def _search_thread(self):
+        return self._search_service.worker_thread
+
+    @property
+    def _search_watcher(self):
+        return self._search_service.watcher
+
+    def _ensure_search_index(self) -> SQLiteMetadataIndex:
+        return self._search_service.ensure_index()
+
+    def start_search_index(self, *, reconcile_interval_sec: float = 300.0) -> bool:
+        return self._search_service.start(
+            reconcile_interval_sec=reconcile_interval_sec
+        )
+
+    def _invalidate_listing_path(self, path: Path) -> None:
+        self.listings.invalidate_path(path)
+
+    def _invalidate_listing_logical(self, logical_path: str) -> None:
+        try:
+            removed_path = self.cfg.root.joinpath(
+                *self.path_policy.logical_parts(logical_path)
+            )
+            self.listings.invalidate_path(removed_path)
+        except (InvalidPath, PermissionError):
+            self.listings.invalidate_all()
+
+    def _invalidate_listing_move(self, old_logical_path: str, new_path: Path) -> None:
+        self._invalidate_listing_logical(old_logical_path)
+        self.listings.invalidate_path(new_path)
+
+    def notify_search_upsert(self, path: Path) -> None:
+        self._search_service.notify_upsert(path)
+
+    def notify_search_remove(self, logical_path: str) -> None:
+        self._search_service.notify_remove(logical_path)
+
+    def notify_search_move(self, old_logical_path: str, new_path: Path) -> None:
+        self._search_service.notify_move(old_logical_path, new_path)
+
+    def _notify_operation_move(self, old_logical_path: str, new_path: Path) -> None:
+        """Publish a completed move to search and optional working-copy storage."""
+        self.notify_search_move(old_logical_path, new_path)
+        if self._moved_callback is not None:
+            self._moved_callback(old_logical_path, self.rel_path_for_path(new_path))
+
+    def reconcile_search_index(self, *, cancel_event=None) -> ReconcileResult:
+        return self._search_service.reconcile(cancel_event=cancel_event)
+
+    def search_index_status(self) -> Dict[str, Any]:
+        return self._search_service.status()
+
+    def _ensure_operation_manager(self) -> OperationManager:
+        """Open durable operation state only when the subsystem is used."""
+        with self._operation_lock:
+            if self._operation_closed:
+                raise RuntimeError("file operation service is closed")
+            if self._operation_manager is None:
+                repository = OperationRepository(
+                    self._operation_database_path,
+                    max_history=200,
+                )
+                executor = CopyOperationExecutor(
+                    self.cfg.root,
+                    self.path_policy,
+                    published_callback=self.notify_search_upsert,
+                )
+                move_executor = MoveOperationExecutor(
+                    self.cfg.root,
+                    self.path_policy,
+                    moved_callback=self._notify_operation_move,
+                )
+                manager = OperationManager(
+                    repository,
+                    executors={"copy": executor, "move": move_executor},
+                    workers=2,
+                )
+                self._operation_repository = repository
+                self._operation_executor = executor
+                self._operation_move_executor = move_executor
+                self._operation_manager = manager
+            return self._operation_manager
+
+    @property
+    def operation_repository(self) -> OperationRepository:
+        self._ensure_operation_manager()
+        assert self._operation_repository is not None
+        return self._operation_repository
+
+    @property
+    def operation_executor(self) -> CopyOperationExecutor:
+        self._ensure_operation_manager()
+        assert self._operation_executor is not None
+        return self._operation_executor
+
+    @property
+    def operation_move_executor(self) -> MoveOperationExecutor:
+        self._ensure_operation_manager()
+        assert self._operation_move_executor is not None
+        return self._operation_move_executor
+
+    @property
+    def operation_manager(self) -> OperationManager:
+        return self._ensure_operation_manager()
+
+    def start_operations(self) -> None:
+        self._ensure_operation_manager().start()
+
+    def submit_copy_operation(
+        self,
+        sources: List[str],
+        destination: str,
+        *,
+        conflict: str = "ask",
+    ) -> OperationRecord:
+        source_logicals: List[str] = []
+        for logical in sources:
+            source = self.resolve_existing(str(logical))
+            if source.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+                raise BadRequest("cannot copy root")
+            self.protect_config_mutation(source)
+            source_logicals.append(self.rel_path_for_path(source))
+
+        destination_path = self.safe_join_rel(str(destination or ""))
+        if not destination_path.is_dir():
+            raise BadRequest("destination is not a folder")
+        destination_logical = self.rel_path_for_path(destination_path)
+        requested_conflict = str(conflict or "ask").strip().lower()
+        if requested_conflict == "keep-both":
+            requested_conflict = "rename"
+        normalized_conflict = normalize_conflict(requested_conflict)
+        command = OperationCommand.copy(
+            source_logicals,
+            destination_logical,
+            conflict=normalized_conflict,
+        )
+        self.start_operations()
+        return self._ensure_operation_manager().submit(command)
+
+    def submit_move_operation(
+        self,
+        sources: List[str],
+        destination: str,
+        *,
+        conflict: str = "ask",
+    ) -> OperationRecord:
+        source_logicals: List[str] = []
+        for logical in sources:
+            source = self.resolve_existing(str(logical))
+            if source.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+                raise BadRequest("cannot move root")
+            self.protect_config_mutation(source)
+            source_logicals.append(self.rel_path_for_path(source))
+
+        destination_path = self.safe_join_rel(str(destination or ""))
+        if not destination_path.is_dir():
+            raise BadRequest("destination is not a folder")
+        destination_logical = self.rel_path_for_path(destination_path)
+        requested_conflict = str(conflict or "ask").strip().lower()
+        if requested_conflict == "keep-both":
+            requested_conflict = "rename"
+        normalized_conflict = normalize_conflict(requested_conflict)
+        command = OperationCommand.move(
+            source_logicals,
+            destination_logical,
+            conflict=normalized_conflict,
+        )
+        self.start_operations()
+        return self._ensure_operation_manager().submit(command)
+
+    def list_operations(self, *, limit: int = 100) -> List[OperationRecord]:
+        return self._ensure_operation_manager().list(limit=limit)
+
+    def get_operation(self, operation_id: str) -> OperationRecord:
+        return self._ensure_operation_manager().get(operation_id)
+
+    def pause_operation(self, operation_id: str) -> OperationRecord:
+        return self._ensure_operation_manager().pause(operation_id)
+
+    def resume_operation(self, operation_id: str) -> OperationRecord:
+        return self._ensure_operation_manager().resume(operation_id)
+
+    def cancel_operation(self, operation_id: str) -> OperationRecord:
+        return self._ensure_operation_manager().cancel(operation_id)
+
+    def retry_operation(self, operation_id: str) -> OperationRecord:
+        self.start_operations()
+        return self._ensure_operation_manager().retry(operation_id)
+
+    def resolve_operation_conflict(
+        self,
+        operation_id: str,
+        decision: str,
+    ) -> OperationRecord:
+        self.start_operations()
+        return self._ensure_operation_manager().resolve_conflict(operation_id, decision)
+
+    def close(self) -> None:
+        with self._operation_lock:
+            if self._operation_closed:
+                return
+            self._operation_closed = True
+            manager = self._operation_manager
+            repository = self._operation_repository
+        try:
+            if manager is not None:
+                manager.close()
+        finally:
+            try:
+                if repository is not None:
+                    repository.close()
+            finally:
+                self._search_service.close()
 
     def plugin_config_path(self) -> Path:
         try:
@@ -56,39 +343,37 @@ class FileService:
         if self.is_protected_config(candidate) or (candidate != self.cfg.root.resolve() and candidate in cfg.parents):
             raise PermissionError("Lantern authentication configuration is local-only")
 
-    def safe_join(self, rel_url_path: str) -> Path:
-        """Map URL path to filesystem path inside CONFIG.root."""
-        raw = urllib.parse.unquote(rel_url_path.split("?", 1)[0].split("#", 1)[0])
-        raw = raw.replace("\\", "/")
-        parts = []
-        for part in raw.split("/"):
-            if not part or part in (".", ".."):
-                continue
-            if part.startswith((".lantern-uploading-", ".lantern-password-")):
-                raise PermissionError("Internal staging files are not published")
-            parts.append(part)
-        candidate = self.cfg.root.joinpath(*parts).resolve()
-        root = self.cfg.root.resolve()
+    def safe_join_rel(self, rel_path: str) -> Path:
+        """Map a decoded logical path to a filesystem path inside CONFIG.root."""
         try:
-            candidate.relative_to(root)
-        except ValueError:
-            raise PermissionError("Path is outside root")
-        if self.is_protected_config(candidate):
-            raise PermissionError("Lantern configuration is local-only")
-        return candidate
+            return self.path_policy.from_logical_path(rel_path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def safe_join(self, rel_url_path: str) -> Path:
+        """Map one encoded URL-path layer to a path inside CONFIG.root."""
+        try:
+            return self.path_policy.from_url_path(rel_url_path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def rel_path_for_path(self, path: Path) -> str:
+        try:
+            return self.path_policy.relative_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def rel_url_for_path(self, path: Path) -> str:
         try:
-            rel = path.resolve().relative_to(self.cfg.root.resolve()).as_posix()
-        except Exception:
-            rel = path.name
-        if not rel or rel == ".":
-            return "/"
-        return "/" + self.quote_path(rel)
+            return self.path_policy.url_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def quote_path(self, path: str) -> str:
-        path = path.replace("\\", "/")
-        return "/".join(urllib.parse.quote(p) for p in path.split("/"))
+        try:
+            return self.path_policy.quote_logical_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def clean_name(self, name: str) -> str:
         name = name.replace("\x00", "").strip()
@@ -96,13 +381,101 @@ class FileService:
         return name or f"unnamed-{int(time.time())}"
 
     def clean_component(self, name: str, *, fallback: Optional[str] = None) -> str:
-        raw = str(name).replace("\x00", "").replace("/", "_").replace("\\", "_").strip()
-        raw = "".join(ch for ch in raw if ch == "\t" or ord(ch) >= 32).strip()
-        if not raw and fallback is not None:
-            raw = fallback
-        if not raw or raw in {".", ".."}:
-            raise BadRequest("bad filename component")
-        return raw
+        try:
+            return self.path_policy.validate_component(name, fallback=fallback)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def destination_path(
+        self,
+        parent: Path,
+        name: str,
+        *,
+        fallback: Optional[str] = None,
+    ) -> Path:
+        try:
+            return self.path_policy.destination(parent, name, fallback=fallback)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def read_text_snapshot(self, path: Path) -> Dict[str, Any]:
+        target = self.ensure_under_root(path)
+        return dict(self.mutations.read_text(target))
+
+    def save_text_revision(
+        self,
+        path: Path,
+        content: str,
+        expected_version: str,
+    ) -> Dict[str, Any]:
+        target = self.ensure_under_root(path)
+        self.protect_config_mutation(target)
+        result = dict(
+            self.mutations.save_text(target, content, expected_version)
+        )
+        self.notify_search_upsert(target)
+        return result
+
+    def create_directory(self, parent: Path, name: str) -> Path:
+        parent_path = self.ensure_under_root(parent)
+        if not parent_path.is_dir():
+            raise FileNotFoundError(parent_path)
+        destination = self.destination_path(parent_path, name)
+        self.mutations.create_directory(destination)
+        self.notify_search_upsert(destination)
+        return destination
+
+    def create_file(self, parent: Path, name: str) -> Path:
+        parent_path = self.ensure_under_root(parent)
+        if not parent_path.is_dir():
+            raise FileNotFoundError(parent_path)
+        destination = self.destination_path(parent_path, name)
+        self.mutations.create_file(destination)
+        self.notify_search_upsert(destination)
+        return destination
+
+    def rename_item(self, source: Path, name: str) -> Tuple[str, Path]:
+        source_path = self.ensure_under_root(source)
+        if source_path.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+            raise BadRequest("cannot rename root")
+        self.protect_config_mutation(source_path)
+        old_logical = self.rel_path_for_path(source_path)
+        destination = self.destination_path(source_path.parent, name)
+        renamed = self.mutations.rename(source_path, destination)
+        self.notify_search_move(old_logical, renamed)
+        return old_logical, renamed
+
+    def batch_rename_items(
+        self,
+        items: List[Tuple[Path, str]],
+    ) -> List[Tuple[str, Path]]:
+        planned: List[Tuple[Path, Path, str]] = []
+        for source, name in items:
+            source_path = self.ensure_under_root(source)
+            if source_path.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+                raise BadRequest("cannot rename root")
+            self.protect_config_mutation(source_path)
+            old_logical = self.rel_path_for_path(source_path)
+            destination = self.destination_path(source_path.parent, name)
+            planned.append((source_path, destination, old_logical))
+
+        try:
+            renamed = self.mutations.batch_rename(
+                [(source, destination) for source, destination, _old in planned]
+            )
+        except ValueError as exc:
+            raise BadRequest(str(exc)) from exc
+
+        old_by_source = {
+            os.path.abspath(os.fspath(source)): old
+            for source, _destination, old in planned
+        }
+        results: List[Tuple[str, Path]] = []
+        for source, destination in renamed:
+            old_logical = old_by_source[os.path.abspath(os.fspath(source))]
+            self.notify_search_move(old_logical, destination)
+            results.append((old_logical, destination))
+        return results
 
     def drain_stream(self, stream: Any, remaining: int) -> None:
         while remaining > 0:
@@ -112,14 +485,10 @@ class FileService:
             remaining -= len(chunk)
 
     def ensure_under_root(self, path: Path) -> Path:
-        resolved = path.resolve()
         try:
-            resolved.relative_to(self.cfg.root.resolve())
-        except ValueError:
-            raise PermissionError("Path is outside root")
-        if self.is_protected_config(resolved):
-            raise PermissionError("Lantern configuration is local-only")
-        return resolved
+            return self.path_policy.ensure_under_root(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
 
     def payload_paths(self, data: Dict[str, Any], key: str = "paths") -> List[str]:
         raw = data.get(key)
@@ -139,14 +508,14 @@ class FileService:
         return out
 
     def resolve_existing(self, rel: str) -> Path:
-        p = self.safe_join("/" + self.quote_path(str(rel)))
+        p = self.safe_join_rel(str(rel))
         if not p.exists():
             raise BadRequest(f"not found: {rel}")
         return p
 
     def resolve_destination_dir(self, data: Dict[str, Any], default: str = "") -> Path:
         rel = str(data.get("dest") if data.get("dest") is not None else data.get("dest_dir", default))
-        dest = self.safe_join("/" + self.quote_path(str(rel)))
+        dest = self.safe_join_rel(rel)
         if dest.exists() and not dest.is_dir():
             raise BadRequest("destination is not a folder")
         dest.mkdir(parents=True, exist_ok=True)
@@ -212,9 +581,11 @@ class FileService:
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest, follow_symlinks=False)
+        self.notify_search_upsert(dest)
         return dest
 
     def move_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
+        old_logical = self.rel_path_for_path(src)
         final_name = self.clean_component(name if name is not None else src.name)
         dest = self.conflict_target(dest_dir / final_name, conflict)
         if dest is None:
@@ -224,6 +595,7 @@ class FileService:
             self.remove_existing_target(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dest))
+        self.notify_search_move(old_logical, dest)
         return dest
 
     def duplicate_name(self, src: Path) -> str:
@@ -352,6 +724,7 @@ class FileService:
                         skipped += 1
                     else:
                         written += 1
+            self.notify_search_upsert(dest)
             return {"ok": True, "format": "zip", "written": written, "skipped": skipped}
         if tarfile.is_tarfile(archive_path):
             with tarfile.open(archive_path) as tf:
@@ -373,6 +746,7 @@ class FileService:
                         skipped += 1
                     else:
                         written += 1
+            self.notify_search_upsert(dest)
             return {"ok": True, "format": "tar", "written": written, "skipped": skipped}
         raise BadRequest("unsupported archive; use zip/tar/tar.gz/tgz/tbz2/txz")
 
@@ -514,43 +888,39 @@ class FileService:
 
     def entry_to_json(self, path: Path, dirent_name: str, st: os.stat_result, is_dir: bool, base_path: Optional[Path] = None) -> Dict[str, Any]:
         kind = self.classify(path, is_dir)
-        rel_item = path.resolve().relative_to(self.cfg.root.resolve()).as_posix()
+        rel_item = os.path.relpath(path, self._root_resolved).replace(os.sep, "/")
         version = self.file_etag(path, st) if not is_dir and kind in ("image", "video") else ""
         thumb = f"/api/thumb?p={urllib.parse.quote(rel_item)}&v={version}" if version else ""
         raw_media_url = "/" + self.quote_path(rel_item) + "?v=" + version if kind == "image" else ""
         search_path_text = ""
         if base_path is not None:
             try:
-                parent_rel = path.resolve().parent.relative_to(base_path.resolve()).as_posix()
+                parent_rel = os.path.relpath(path.parent, base_path).replace(os.sep, "/")
                 if parent_rel != ".":
                     search_path_text = parent_rel
             except ValueError:
                 search_path_text = ""
+        can_preview = (not is_dir) and self.plugin_can_preview(path)
+        size_text = "Folder" if is_dir else self.size_fmt(st.st_size)
+        mtime_text = self.mtime_fmt(st.st_mtime)
         return {
             "name": dirent_name,
-            "nameEsc": self.html_escape(dirent_name),
-            "nameLowerEsc": self.html_escape(dirent_name.lower()),
             "rel": rel_item,
-            "relEsc": self.html_escape(rel_item),
-            "relJs": self.html_escape(rel_item).replace("'", "&#39;"),
             "is_dir": is_dir,
             "kind": kind,
             "icon": self.icon_for(kind),
             "size": 0 if is_dir else st.st_size,
-            "sizeText": "Folder" if is_dir else self.size_fmt(st.st_size),
-            "sizeTextEsc": self.html_escape("Folder" if is_dir else self.size_fmt(st.st_size)),
+            "sizeText": size_text,
             "mtime": st.st_mtime,
-            "mtimeText": self.mtime_fmt(st.st_mtime),
-            "mtimeTextEsc": self.html_escape(self.mtime_fmt(st.st_mtime)),
+            "mtimeText": mtime_text,
             "searchPathText": search_path_text,
-            "searchPathTextEsc": self.html_escape(search_path_text),
             "ext": "" if is_dir else path.suffix.lower(),
-            "size_text": "Folder" if is_dir else self.size_fmt(st.st_size),
-            "mtime_text": self.mtime_fmt(st.st_mtime),
+            "size_text": size_text,
+            "mtime_text": mtime_text,
             "thumb": thumb,
             "url": raw_media_url,
-            "preview": (not is_dir) and self.plugin_can_preview(path),
-            "can_preview": (not is_dir) and self.plugin_can_preview(path),
+            "preview": can_preview,
+            "can_preview": can_preview,
         }
 
     def sort_key_for(self, name: str, is_dir: bool, st: Optional[os.stat_result], sort_mode: str, path: Optional[Path] = None) -> Any:
@@ -569,7 +939,136 @@ class FileService:
             return (ext, lname)
         return lname
 
-    def list_entries_page(self, path: Path, offset: int, limit: int, sort_mode: str, query: str, folders_first: Optional[bool] = None, recursive_depth: Optional[int] = 0, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None, media_filter: str = "") -> Tuple[List[Dict[str, Any]], int, bool, int, int]:
+    def _list_indexed_search_page(
+        self,
+        path: Path,
+        *,
+        offset: int,
+        limit: int,
+        sort_mode: str,
+        query: str,
+        folders_first: bool,
+        recursive_depth: Optional[int],
+        show_hidden: Optional[bool],
+        show_system: Optional[bool],
+    ) -> Optional[Tuple[List[Dict[str, Any]], int, bool, int, int]]:
+        """Serve one recursive-search page from the persistent metadata index.
+
+        Missing or type-changed rows are repaired before a page is emitted so
+        pagination never advances across rows removed during the same request.
+        """
+        index = self.search_index
+        if index is None:
+            # Persistent indexing is lazy: ordinary browsing should not hold an
+            # idle SQLite handle. The first recursive search starts the crawler
+            # and watcher, while this request safely falls back to the bounded
+            # filesystem path until the initial generation is ready.
+            self.start_search_index()
+            index = self.search_index
+        if index is None or not index.ready:
+            return None
+        scope_path = self.rel_path_for_path(path)
+        effective_hidden = self.cfg.show_hidden if show_hidden is None else bool(show_hidden)
+        effective_system = self.cfg.show_system if show_system is None else bool(show_system)
+        errors = 0
+        try:
+            for _attempt in range(3):
+                page = index.search(
+                    query,
+                    scope_path=scope_path,
+                    scope="subtree",
+                    recursive_depth=recursive_depth,
+                    offset=offset,
+                    limit=limit,
+                    sort_mode=sort_mode,
+                    folders_first=folders_first,
+                    show_hidden=effective_hidden,
+                    show_system=effective_system,
+                )
+                if page.total == 0 and self._search_service.refresh_scope_if_changed(path):
+                    continue
+                stale: list[str] = []
+                changed: list[Path] = []
+                validated: list[tuple[dict[str, Any], Path, os.stat_result, bool]] = []
+                for item in page.items:
+                    logical = str(item.get("logical_path") or "")
+                    try:
+                        parts = self.path_policy.logical_parts(logical)
+                        candidate = self.cfg.root.joinpath(*parts)
+                        if candidate.is_symlink() or self.is_protected_config(candidate):
+                            raise FileNotFoundError(logical)
+                        stat_result = candidate.stat()
+                        is_dir = candidate.is_dir()
+                        if is_dir != bool(item.get("is_dir")):
+                            changed.append(candidate)
+                            continue
+                        validated.append((item, candidate, stat_result, is_dir))
+                    except (OSError, PermissionError, InvalidPath):
+                        stale.append(logical)
+                if not stale and not changed:
+                    out = [
+                        self.entry_to_json(
+                            candidate,
+                            str(item.get("name") or candidate.name),
+                            stat_result,
+                            is_dir,
+                            path,
+                        )
+                        for item, candidate, stat_result, is_dir in validated
+                    ]
+                    return (
+                        out,
+                        page.offset + len(page.items),
+                        page.has_more,
+                        errors,
+                        page.total,
+                    )
+                for logical in stale:
+                    index.remove_logical_path(logical)
+                for candidate in changed:
+                    index.upsert_path(candidate)
+                errors += len(stale) + len(changed)
+            return None
+        except Exception as exc:
+            self._search_service.record_error(exc)
+            return None
+
+    def list_directory_page(
+        self,
+        path: Path,
+        offset: int,
+        limit: int,
+        sort_mode: str,
+        query: str,
+        folders_first: Optional[bool] = None,
+        *,
+        show_hidden: Optional[bool] = None,
+        show_system: Optional[bool] = None,
+        media_filter: str = "",
+        fresh: bool = False,
+    ) -> DirectoryPage:
+        resolved = self.ensure_under_root(path)
+        if fresh:
+            self.listings.invalidate_path(resolved)
+        return self.listings.list_page(
+            ListingRequest(
+                path=resolved,
+                offset=max(0, int(offset or 0)),
+                limit=max(20, min(int(limit or 220), 1000)),
+                sort_mode=normalize_sort(sort_mode),
+                query=str(query or ""),
+                folders_first=(
+                    self.cfg.folders_first
+                    if folders_first is None
+                    else bool(folders_first)
+                ),
+                show_hidden=show_hidden,
+                show_system=show_system,
+                media_filter=media_filter,
+            )
+        )
+
+    def list_entries_page(self, path: Path, offset: int, limit: int, sort_mode: str, query: str, folders_first: Optional[bool] = None, recursive_depth: Optional[int] = 0, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None, media_filter: str = "", fresh: bool = False) -> Tuple[List[Dict[str, Any]], int, bool, int, int]:
         offset = max(0, int(offset or 0))
         limit = max(20, min(int(limit or 220), 1000))
         query_l = (query or "").strip().lower()
@@ -579,6 +1078,19 @@ class FileService:
         # Recursive mode is only meaningful with a keyword. Without this guard, choosing
         # "all" at / would accidentally enumerate the whole root just to show a folder.
         recursive_enabled = bool(query_l) and recursive_depth != 0
+        if not recursive_enabled:
+            return self.list_directory_page(
+                path,
+                offset,
+                limit,
+                sort_mode,
+                query,
+                folders_first,
+                show_hidden=show_hidden,
+                show_system=show_system,
+                media_filter=media_filter,
+                fresh=fresh,
+            ).as_legacy_tuple()
         needs_stat = sort_mode.startswith("mtime") or sort_mode.startswith("size")
         rows: List[Any] = []
         errors = 0
@@ -605,6 +1117,21 @@ class FileService:
                 return
             key = self.sort_key_for(name, is_dir, st, sort_mode, p)
             rows.append((is_dir, key, name.lower(), name, st, p))
+
+        if recursive_enabled and not mf:
+            indexed = self._list_indexed_search_page(
+                path,
+                offset=offset,
+                limit=limit,
+                sort_mode=sort_mode,
+                query=query,
+                folders_first=folders_first,
+                recursive_depth=recursive_depth,
+                show_hidden=show_hidden,
+                show_system=show_system,
+            )
+            if indexed is not None:
+                return indexed
 
         if recursive_enabled:
             eff_show_hidden = self.cfg.show_hidden if show_hidden is None else bool(show_hidden)
@@ -639,28 +1166,6 @@ class FileService:
                             stack.append((p, depth + 1))
                     except OSError:
                         errors += 1
-        else:
-            try:
-                with os.scandir(path) as it:
-                    for de in it:
-                        name = de.name
-                        if self.should_hide_entry(path, name, show_hidden=show_hidden, show_system=show_system):
-                            continue
-                        if query_l and query_l not in name.lower():
-                            continue
-                        try:
-                            is_dir = de.is_dir(follow_symlinks=False)
-                            item_p = path / name
-                            if not _matches_media_filter(item_p, is_dir):
-                                continue
-                            st = de.stat(follow_symlinks=False) if needs_stat else None
-                            key = self.sort_key_for(name, is_dir, st, sort_mode, item_p)
-                            rows.append((is_dir, key, name.lower(), name, st, item_p))
-                        except OSError:
-                            errors += 1
-            except OSError:
-                raise
-
         def row_sort(row: Any) -> Any:
             is_dir, key, lname, _name, _st, _path = row
             if folders_first:
@@ -691,6 +1196,8 @@ class FileService:
                 if st is None:
                     st = p.stat()
                 out.append(self.entry_to_json(p, name, st, is_dir, path if recursive_enabled else None))
+                if recursive_enabled and self.search_index is not None and self.search_index.ready:
+                    self.notify_search_upsert(p)
             except OSError:
                 errors += 1
         return out, offset + len(out), has_more, errors, total
@@ -795,6 +1302,11 @@ class FileService:
         is_dir = resolved.is_dir()
         rel = self.rel_url_for_path(resolved)
         kind = self.classify(resolved, is_dir)
+        # POSIX ctime is metadata-change time; Windows ctime is legacy birth time.
+        birth_time = getattr(st, "st_birthtime", None)
+        if birth_time is None and os.name == "nt":
+            birth_time = st.st_ctime  # Legacy Windows Python fallback.
+        change_time = st.st_ctime if os.name != "nt" else None
         props: Dict[str, Any] = {
             "ok": True,
             "name": resolved.name or str(resolved),
@@ -807,12 +1319,19 @@ class FileService:
             "mtimeText": self.mtime_fmt(st.st_mtime),
             "ctime": st.st_ctime,
             "ctimeText": self.mtime_fmt(st.st_ctime),
+            "birthTimeAvailable": birth_time is not None,
+            "changeTimeAvailable": change_time is not None,
+            "changeTime": change_time,
+            "changeTimeText": self.mtime_fmt(change_time) if change_time is not None else None,
+            **({"birthTime": birth_time, "birthTimeText": self.mtime_fmt(birth_time)} if birth_time is not None else {}),
         }
         if is_dir:
             file_count = 0
             dir_count = 0
             total_bytes = 0
             truncated = False
+            partial_error = False
+            max_scan = max(0, int(max_scan))
             stack = [resolved]
             scanned = 0
             while stack:
@@ -834,8 +1353,10 @@ class FileService:
                                     file_count += 1
                                     total_bytes += de.stat(follow_symlinks=False).st_size
                             except OSError:
+                                partial_error = True
                                 continue
                 except OSError:
+                    partial_error = True
                     continue
                 if truncated:
                     break
@@ -845,6 +1366,9 @@ class FileService:
                 "files": file_count,
                 "folders": dir_count,
                 "truncated": truncated,
+                "scanLimit": max_scan,
+                "countsExact": not truncated and not partial_error,
+                "partialReason": "scan_limit" if truncated else ("access_error" if partial_error else None),
             })
         else:
             import mimetypes as _mt

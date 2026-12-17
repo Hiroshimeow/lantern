@@ -1236,7 +1236,7 @@ def render_content(path: Path | str, config_path: Optional[Path | str] = None, r
     return _render_text(p)
 
 
-def render_preview_page(path: Path | str, root: Path | str, config_path: Optional[Path | str] = None, app_title: str = "LAN Drive", *, pdf_text: bool = False, anchor_spike: bool = False) -> bytes:
+def render_preview_page(path: Path | str, root: Path | str, config_path: Optional[Path | str] = None, app_title: str = "LAN Drive", *, pdf_text: bool = False, anchor_spike: bool = False, embedded: bool = False) -> bytes:
     p = Path(path)
     rootp = Path(root)
     try:
@@ -1292,7 +1292,8 @@ body:has(.md-bar){padding-top:var(--md-bar-height,46px)}.bar.md-bar{position:fix
     if visual_markdown:
         helper_script += f'<script nonce="{h(nonce)}" src="/static/markdown_table_interactions.js" defer></script>'
         helper_script += f'<script nonce="{h(nonce)}" src="/static/markdown_draft_diff.js" defer></script>'
-    helper_script += f'<script nonce="{h(nonce)}" src="/static/chatbot.js" defer></script>'
+    if not embedded:
+        helper_script += f'<script nonce="{h(nonce)}" src="/static/chatbot.js" defer></script>'
     visual_script = (
         f'<script nonce="{h(nonce)}" src="/static/markdown_visual_shell.js" defer></script>'
         if visual_markdown else ""
@@ -1343,6 +1344,25 @@ body:has(.md-bar){padding-top:var(--md-bar-height,46px)}.bar.md-bar{position:fix
     )
     sub_banner = '' if visual_markdown else f'<div class="muted">{h(app_title)} plugin preview · {h(p.name)}</div>'
     body_attrs = f' data-lantern-chat-kind="{"markdown" if visual_markdown else "file"}" data-lantern-chat-path="{h(rel)}"'
+    if embedded:
+        # Embedded in a Markdown pane: the parent workspace owns ONE shared
+        # toolbar (mode/save/terminal/split/wrap/version/formatting) acting
+        # on the focused pane. This document is content only, edge-to-edge:
+        # no duplicated bar, no floating card margins/max-width.
+        body_attrs += ' class="md-embedded"'
+        css += (
+            'body.md-embedded{padding-top:0!important;height:100dvh;overflow:auto}'
+            'body.md-embedded .bar{display:none!important}'
+            'body.md-embedded .content{padding:0!important;margin:0!important;max-width:none!important;width:100%!important;min-height:100dvh}'
+            'body.md-embedded .md-preview{border:0!important;border-radius:0!important;box-shadow:none!important;margin:0!important;max-width:none!important;width:100%!important;min-height:100dvh;padding:14px 18px!important}'
+            'body.md-embedded .md-visual-shell{border:0!important;border-radius:0!important;margin:0!important;max-width:none!important;width:100%!important;min-height:100dvh}'
+            'body.md-embedded .md-docx-ribbon,body.md-embedded .md-visual-tools{display:none!important}'
+            'body.md-embedded .md-docx-studio{gap:0!important}'
+            'body.md-embedded article.md-preview.md-docx-surface{border:0!important;border-radius:0!important;box-shadow:none!important;min-height:100dvh;padding:14px 18px!important}'
+            'body.md-embedded .md-source-editor-wrap{border:0!important;border-radius:0!important;min-height:100dvh}'
+            'body.md-embedded .content.md-split-active{gap:0!important}'
+            'body.md-embedded .md-docx-table-bar{top:0!important;border-radius:0!important}'
+        )
     page = f"""<!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="{h(csp)}"><title>{h(rel) if visual_markdown else f"{h(title)} - {h(rel)}"}</title><style>{css}</style>
 {mermaid_script}{table_style}{chat_style}{helper_script}{visual_script}</head>

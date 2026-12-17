@@ -75,6 +75,19 @@ class ChatUiTests(unittest.TestCase):
         for old_label in ("Pi Chat", "Ask Pi", "Pi is working", "Starting a new Pi session"):
             self.assertNotIn(old_label, script)
 
+    def test_chat_drag_payload_does_not_overwrite_file_manager_payload(self):
+        script = (Path(__file__).parents[1] / "static" / "chatbot.js").read_text(encoding="utf-8")
+        self.assertIn("application/x-lantern-chat-attachments", script)
+        self.assertIn("window.LanternDragDrop?.MIME || LANTERN_PATH_MIME", script)
+        self.assertIn("const existingShared = event.dataTransfer.getData(sharedMime)", script)
+        self.assertIn("if (!existingShared)", script)
+        self.assertIn("JSON.stringify({ version: 1, paths: pathEntries })", script)
+        self.assertIn("window.LanternDragDrop?.decodePayload", script)
+        self.assertNotIn(
+            "event.dataTransfer.setData('application/x-lantern-paths', JSON.stringify(items))",
+            script,
+        )
+
     def test_chat_drawer_is_side_panel_not_full_screen_modal(self):
         css = (Path(__file__).parents[1] / "static" / "chatbot.css").read_text(encoding="utf-8")
         self.assertIn(".lantern-chat-drawer", css)

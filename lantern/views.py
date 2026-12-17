@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
+import os
 
 from .config import AppConfig
 from .filesystem import FileService
@@ -49,9 +51,20 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     terminal_css = asset_url("terminal_scm.css")
     chat_css = asset_url("chatbot.css")
 
+    gallery_perf_cache_js = asset_url("gallery_perf_cache.js")
+    gallery_dragdrop_js = asset_url("gallery_dragdrop.js")
     gallery_tree_js = asset_url("gallery_tree.js")
     gallery_upload_js = asset_url("gallery_upload.js")
     gallery_media_js = asset_url("gallery_media.js")
+    gallery_quicklook_js = asset_url("gallery_quicklook.js")
+    gallery_selection_js = asset_url("gallery_selection.js")
+    gallery_operations_js = asset_url("gallery_operations.js")
+    gallery_tabs_js = asset_url("gallery_tabs.js")
+    gallery_split_js = asset_url("gallery_split.js")
+    gallery_panes_js = asset_url("gallery_panes.js")
+    gallery_favorites_js = asset_url("gallery_favorites.js")
+    gallery_settings_js = asset_url("gallery_settings.js")
+    gallery_update_js = asset_url("gallery_update.js")
     gallery_app_js = asset_url("gallery_app.js")
     xterm_js = asset_url("vendor/xterm.js")
     fit_js = asset_url("vendor/addon-fit.js")
@@ -62,6 +75,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
         "currentPath": current_path.strip("/"),
         "title": config.title,
         "rootName": config.root.name or str(config.root),
+        "rootId": hashlib.sha256((str(config.root.resolve()).casefold() if os.name == "nt" else str(config.root.resolve())).encode("utf-8")).hexdigest()[:24],
         "plugin": {"enabled": files.plugin_enabled()},
         "defaults": {
             "default_sort": config.default_sort,
@@ -105,9 +119,20 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <body>
 {body}
 <script>window.APP={files.json_dumps(app)};</script>
+<script src="{gallery_perf_cache_js}"></script>
+<script src="{gallery_dragdrop_js}"></script>
 <script src="{gallery_tree_js}"></script>
 <script src="{gallery_upload_js}"></script>
 <script src="{gallery_media_js}"></script>
+<script src="{gallery_quicklook_js}"></script>
+<script src="{gallery_selection_js}"></script>
+<script src="{gallery_operations_js}"></script>
+<script src="{gallery_tabs_js}"></script>
+<script src="{gallery_split_js}"></script>
+<script src="{gallery_panes_js}"></script>
+<script src="{gallery_favorites_js}"></script>
+<script src="{gallery_settings_js}"></script>
+<script src="{gallery_update_js}"></script>
 <script src="{gallery_app_js}"></script>
 <script src="{xterm_js}"></script>
 <script src="{fit_js}"></script>

@@ -160,9 +160,18 @@ class AppHttpContractTests(unittest.TestCase):
         if "info" in expected and "terminal" in expected["info"]:
             expected["info"]["terminal"]["pty"] = "conpty" if os.name == "nt" else "pty"
         got = probe(ROOT / "main.py")
+        # The frozen 2026-11-22 oracle predates the intentional 2026-12-04
+        # chatbot.js commit (819fd2c); preserve the historical observation.
+        frozen_chat_hash = "b38fde99881fb14126fcd83225ce2b27eded3c5049bcfc3566eba9a324ed2de0"
+        committed_chat_hash = "c0d1e171c972f8694b9bea9e3b68b3b5f694ac0117c1161f1b09aba2d02d2c2f"
+        self.assertEqual(expected["chat_asset"]["sha256"], frozen_chat_hash)
+        self.assertEqual(hashlib.sha256((ROOT / "static" / "chatbot.js").read_bytes()).hexdigest(), committed_chat_hash)
         for key in expected:
             with self.subTest(key=key):
-                self.assertEqual(got.get(key), expected[key])
+                if key == "chat_asset":
+                    self.assertEqual(got.get(key), {**expected[key], "sha256": committed_chat_hash})
+                else:
+                    self.assertEqual(got.get(key), expected[key])
 
 
 if __name__ == "__main__":

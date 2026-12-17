@@ -35,6 +35,15 @@ class LanternHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             return
         super().handle_error(request, client_address)
 
+    def server_close(self) -> None:
+        """Close the application resources owned by this server exactly once."""
+        try:
+            super().server_close()
+        finally:
+            close = getattr(self.app, "close", None)
+            if callable(close):
+                close()
+
 
 class Handler(
     AppRoutes,
@@ -108,7 +117,7 @@ class Handler(
         )
         use_gzip = compressible and self._accepts_gzip()
         if use_gzip:
-            compressed = gzip.compress(body, compresslevel=5)
+            compressed = gzip.compress(body, compresslevel=3)
             if len(compressed) < len(body):
                 payload = compressed
             else:
@@ -197,7 +206,7 @@ class Handler(
             if parsed.path == "/ws":
                 if self.app.terminal is None or self.app.scm is None or self.app.terminal_access is None:
                     self.send_error(503, "runtime not initialized"); return
-                return upgrade_websocket(self, self.app.ws, self.app.terminal, self.app.scm, self.app.terminal_access, self.app.bot)
+                return upgrade_websocket(self, self.app.ws, self.app.terminal, self.app.scm, self.app.terminal_access, self.app.bot, self.app.pi_native)
             if parsed.path.startswith("/static/"):
                 return self.serve_app_asset(parsed.path, parsed.query)
             if parsed.path == "/api/terminal/auth":
@@ -206,6 +215,8 @@ class Handler(
                 return self.api_info()
             if parsed.path == "/api/sysstats":
                 return self.api_sysstats()
+            if parsed.path == "/api/update/status":
+                return self.api_update_status()
             if parsed.path == "/api/config":
                 return self.api_config_get()
             if parsed.path == "/api/lan-settings":
@@ -216,6 +227,8 @@ class Handler(
                 return self.api_tree(parsed.query)
             if parsed.path == "/api/properties":
                 return self.api_properties(parsed.query)
+            if parsed.path == "/api/operations":
+                return self.api_operations(parsed.query)
             if parsed.path == "/api/upload/check":
                 return self.api_upload_check(parsed.query)
             if parsed.path == "/api/upload/status":
@@ -305,6 +318,13 @@ class Handler(
             if route == "/api/mkdir": return self.api_mkdir()
             if route == "/api/newfile": return self.api_newfile()
             if route == "/api/rename": return self.api_rename()
+            if route == "/api/operations/copy": return self.api_operation_copy()
+            if route == "/api/operations/move": return self.api_operation_move()
+            if route == "/api/operations/pause": return self.api_operation_pause()
+            if route == "/api/operations/resume": return self.api_operation_resume()
+            if route == "/api/operations/cancel": return self.api_operation_cancel()
+            if route == "/api/operations/retry": return self.api_operation_retry()
+            if route == "/api/operations/resolve": return self.api_operation_resolve()
             if route == "/api/copy": return self.api_copy()
             if route == "/api/move": return self.api_move()
             if route == "/api/duplicate": return self.api_duplicate()
@@ -313,6 +333,8 @@ class Handler(
             if route == "/api/delete": return self.api_delete()
             if route == "/api/archive": return self.api_archive()
             if route == "/api/zip": return self.api_zip()
+            if route == "/api/update/check": return self.api_update_check()
+            if route == "/api/update/apply": return self.api_update_apply()
             if route == "/api/config": return self.api_config_post()
             if route == "/api/lan-settings": return self.api_lan_settings_post()
             if route == "/api/plugin/extensions": return self.api_plugin_extensions()

@@ -3,7 +3,10 @@
 All tests run with a temporary loopback Lantern server and disposable files.
 """
 from __future__ import annotations
+import hashlib
+import json
 import os
+from pathlib import Path
 import re
 import socket
 import subprocess
@@ -11,7 +14,6 @@ import sys
 import tempfile
 import time
 import unittest
-from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -22,44 +24,192 @@ class MarkdownModesE2E(unittest.TestCase):
     def setUpClass(cls):
         from playwright.sync_api import sync_playwright
         import urllib.request
-        cls.tmp = tempfile.TemporaryDirectory(prefix="lantern-mode-", ignore_cleanup_errors=True)
-        cls.root = Path(cls.tmp.name)
+        cls.tmp = tempfile.TemporaryDirectory(prefix="lantern-mode-p01-")
+        cls.root = Path(cls.tmp.name) / "files"
+        cls.root.mkdir()
+        cls.work_dir = Path(cls.tmp.name) / ".lantern-work"
+        cls.cache_dir = Path(cls.tmp.name) / ".cache"
+        cls.pi_session_dir = Path(cls.tmp.name) / ".pi-sessions"
+        for directory in (cls.work_dir, cls.cache_dir, cls.pi_session_dir):
+            directory.mkdir()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             cls.port = sock.getsockname()[1]
         cls.base = f"http://127.0.0.1:{cls.port}"
         env = dict(os.environ)
-        env["LANTERN_WORK_DIR"] = str(cls.root / ".lantern-work")
+        env.update({
+            "LANTERN_WORK_DIR": str(cls.work_dir),
+            "LANTERN_CACHE_DIR": str(cls.cache_dir),
+            "LANTERN_PI_SESSION_DIR": str(cls.pi_session_dir),
+            "LANTERN_TEST_ROOT": str(cls.root),
+            "LANTERN_TEST_PORT": str(cls.port),
+            "LANTERN_TEST_SHA": os.environ["LANTERN_TEST_SHA"],
+            "LANTERN_TEST_WORKTREE_FINGERPRINT": os.environ["LANTERN_TEST_WORKTREE_FINGERPRINT"],
+        })
+        env.pop("LANTERN_PI_TUI_E2E", None)
+        env.pop("LANTERN_PI_REPLAY_E2E", None)
+        cls.server_log_path = Path(cls.tmp.name) / "server.log"
+        cls.server_log = cls.server_log_path.open("w", encoding="utf-8")
         cls.proc = subprocess.Popen(
             [sys.executable, str(ROOT / "main.py"),
              "--root", str(cls.root), "--host", "127.0.0.1", "--port", str(cls.port)],
-            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=ROOT, env=env, stdout=cls.server_log, stderr=subprocess.STDOUT,
         )
         for _ in range(130):
             try:
                 with urllib.request.urlopen(cls.base + "/api/info", timeout=.5):
                     break
             except OSError:
+                if cls.proc.poll() is not None:
+                    raise RuntimeError("Disposable server exited: " + cls.server_log_path.read_text(encoding="utf-8"))
                 time.sleep(.1)
         else:
-            cls.proc.terminate()
-            raise RuntimeError("Disposable server did not start")
+            raise RuntimeError("Disposable server did not start: " + cls.server_log_path.read_text(encoding="utf-8"))
         cls.play = sync_playwright().start()
-        cls.browser = cls.play.chromium.launch(channel="msedge", headless=True)
+        options = {"headless": True}
+        cls.channel = os.environ.get("LANTERN_E2E_CHANNEL", "msedge")
+        if cls.channel:
+            options["channel"] = cls.channel
+        cls.browser = cls.play.chromium.launch(**options)
+        cls.artifacts = Path(os.environ["LANTERN_E2E_ARTIFACTS"])
+        cls.artifacts.mkdir(parents=True, exist_ok=True)
+        cls.source_sha = os.environ["LANTERN_TEST_SHA"]
+        cls.worktree_fingerprint = os.environ["LANTERN_TEST_WORKTREE_FINGERPRINT"]
+        if cls.source_sha == "UNSET" or cls.worktree_fingerprint == "UNSET":
+            raise RuntimeError("Test source SHA and worktree fingerprint must be supplied")
+        cls.cleanup_path = cls.artifacts / f"process-cleanup-{Path(cls.tmp.name).name}.json"
+
+    @classmethod
+    def _isolated_pi_pids(cls):
+        if os.name != "nt":
+            return []
+        needle = str(cls.pi_session_dir).replace("'", "''")
+        script = (
+            f"$needle = '{needle}'; Get-CimInstance Win32_Process | "
+            "Where-Object { $_.Name -ieq 'node.exe' -and $_.CommandLine "
+            "-and $_.CommandLine.Contains($needle) } | ForEach-Object { $_.ProcessId }"
+        )
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if result.returncode:
+            raise RuntimeError("Cannot verify isolated Pi process cleanup: " + result.stderr)
+        return [int(line.strip()) for line in result.stdout.splitlines() if line.strip().isdigit()]
 
     @classmethod
     def tearDownClass(cls):
+        server_pid = getattr(getattr(cls, "proc", None), "pid", None)
+        killed_pi_pids = []
         try:
-            cls.browser.close()
-            cls.play.stop()
+            if hasattr(cls, "browser"):
+                cls.browser.close()
+            if hasattr(cls, "play"):
+                cls.play.stop()
         finally:
-            cls.proc.terminate()
+            if getattr(cls, "proc", None) is not None:
+                if os.name == "nt" and server_pid:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(server_pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                    )
+                if cls.proc.poll() is None:
+                    cls.proc.terminate()
+                try:
+                    cls.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    cls.proc.kill()
+                    cls.proc.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            remaining = cls._isolated_pi_pids() if hasattr(cls, "pi_session_dir") else []
+            while remaining and time.monotonic() < deadline:
+                for pid in remaining:
+                    killed_pi_pids.append(pid)
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                    )
+                time.sleep(0.1)
+                remaining = cls._isolated_pi_pids()
+            server_returncode = cls.proc.poll() if getattr(cls, "proc", None) else None
+            if getattr(cls, "server_log", None):
+                cls.server_log.close()
             try:
-                cls.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                cls.proc.kill()
-                cls.proc.wait(timeout=5)
-            cls.tmp.cleanup()
+                cls.tmp.cleanup()
+            except Exception:
+                pass
+            cleanup = {
+                "server_pid": server_pid,
+                "server_returncode": server_returncode,
+                "pi_session_dir": str(getattr(cls, "pi_session_dir", "")),
+                "pi_pids_killed": sorted(set(killed_pi_pids)),
+                "remaining_pi_pids": remaining,
+                "temp_root": str(getattr(cls, "tmp", None).name) if getattr(cls, "tmp", None) else None,
+                "temp_root_removed": not Path(cls.tmp.name).exists() if getattr(cls, "tmp", None) else False,
+            }
+            cleanup["cleanup_verified"] = (
+                server_returncode is not None and not remaining and cleanup["temp_root_removed"]
+            )
+            if hasattr(cls, "cleanup_path"):
+                cls.cleanup_path.write_text(json.dumps(cleanup, indent=2), encoding="utf-8")
+            if not cleanup["cleanup_verified"]:
+                raise RuntimeError("Scoped Lantern fixture cleanup failed: " + json.dumps(cleanup))
+
+    @classmethod
+    def start_observation(cls, test_id, viewport):
+        from datetime import datetime, timezone
+        context = cls.browser.new_context(viewport=viewport)
+        trace_path = cls.artifacts / f"{test_id}.trace.zip"
+        context.tracing.start(screenshots=True, snapshots=True, sources=True)
+        page = context.new_page()
+        observations = {"page_errors": [], "console_errors": [], "failed_requests": [], "bad_responses": []}
+        page.on("pageerror", lambda error: observations["page_errors"].append(str(error)))
+        page.on("console", lambda message: observations["console_errors"].append(message.text)
+                if message.type == "error" else None)
+        page.on("requestfailed", lambda request: observations["failed_requests"].append({
+            "url": request.url, "failure": request.failure,
+        }))
+        page.on("response", lambda response: observations["bad_responses"].append({
+            "url": response.url, "status": response.status,
+        }) if response.status >= 400 else None)
+        metadata = {
+            "test_id": test_id,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "temp_root": str(cls.tmp.name),
+            "file_root": str(cls.root),
+            "port": cls.port,
+            "base_url": cls.base,
+            "server_pid": cls.proc.pid,
+            "work_dir": str(cls.work_dir),
+            "cache_dir": str(cls.cache_dir),
+            "pi_session_dir": str(cls.pi_session_dir),
+            "browser_channel": cls.channel,
+            "browser_version": cls.browser.version,
+            "viewport": viewport,
+            "source_sha": cls.source_sha,
+            "test_module_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "worktree_fingerprint": cls.worktree_fingerprint,
+            "trace": str(trace_path),
+        }
+        return context, page, observations, metadata, trace_path
+
+    @classmethod
+    def finish_observation(cls, context, page, observations, metadata, trace_path):
+        test_id = metadata["test_id"]
+        screenshot_path = cls.artifacts / f"{test_id}.png"
+        try:
+            page.screenshot(path=str(screenshot_path), full_page=True)
+        finally:
+            context.tracing.stop(path=str(trace_path))
+            metadata.update(observations)
+            metadata["screenshot"] = str(screenshot_path)
+            (cls.artifacts / f"{test_id}.json").write_text(
+                json.dumps(metadata, indent=2), encoding="utf-8"
+            )
+            context.close()
+        for key in ("page_errors", "console_errors", "failed_requests", "bad_responses"):
+            if observations[key]:
+                raise AssertionError(f"{key}: {observations[key]}")
 
     @staticmethod
     def source_text(page):
@@ -1041,33 +1191,52 @@ class MarkdownModesE2E(unittest.TestCase):
         changed = "# Save only\n\nPending browser draft.\n"
         path = self.root / "save-only-source.md"
         path.write_text(initial, encoding="utf-8")
-        context = self.browser.new_context(viewport={"width": 1180, "height": 820})
-        page = context.new_page()
-        errors = []
-        page.on("pageerror", lambda error: errors.append(str(error)))
+        test_id = "source-user-draft"
+        viewport = {"width": 1180, "height": 820}
+        context, page, observations, metadata, trace_path = self.start_observation(test_id, viewport)
         try:
             page.goto(self.base + "/api/plugin/preview?p=save-only-source.md",
                       wait_until="domcontentloaded")
             page.get_by_role("button", name="Source", exact=True).click()
             source = page.get_by_role("textbox", name="Markdown source")
             source.wait_for(state="visible")
-            source.fill(changed)
+            with page.expect_response(
+                lambda response: response.url.endswith(("/api/work/patch", "/api/work/write"))
+                and response.request.method == "POST"
+                and response.request.post_data_json.get("userDraft") is True,
+                timeout=15000,
+            ) as wrote:
+                source.fill(changed)
+            self.assertTrue(wrote.value.ok)
             page.wait_for_function("() => window.__lanternMdVisual?.state?.dirty === true")
-            # Old autosave fired at about 2.4 seconds. Waiting longer proves that
-            # typing now persists only to the local recovery draft, not disk.
             page.wait_for_timeout(3400)
-            self.assertEqual(path.read_text(encoding="utf-8"), changed)
+            state = page.evaluate("async () => await (await fetch('/api/work?p=save-only-source.md')).json()")
+            original_bytes = path.read_bytes()
+            self.assertEqual(state["saved"]["content"].encode("utf-8"), original_bytes)
+            self.assertEqual(state["userDraft"]["content"].replace("\r\n", "\n"), changed)
+            draft = Path(state["tempPath"]).parent / ".user_draft.md"
+            self.assertTrue(draft.is_file())
+            self.assertEqual(draft.read_text(encoding="utf-8").replace("\r\n", "\n"), changed)
+            self.assertEqual(path.read_bytes(), original_bytes)
             self.assertTrue(page.evaluate("() => window.__lanternMdVisual.state.dirty"))
 
-            page.keyboard.press("Control+S")
+            with page.expect_response(
+                lambda response: response.url.endswith("/api/work/save")
+                and response.request.method == "POST",
+                timeout=15000,
+            ) as saved:
+                page.keyboard.press("Control+S")
+            self.assertTrue(saved.value.ok)
             page.wait_for_function(
-                "() => { const s=window.__lanternMdVisual?.state; return !!s && !s.saving && !s.dirty; }",
-                timeout=8000,
+                "async () => { const s=await (await fetch('/api/work?p=save-only-source.md')).json(); "
+                "return !s.userDraft && s.saved?.content === " + json.dumps(changed) + "; }",
+                timeout=12000,
             )
-            self.assertEqual(path.read_text(encoding="utf-8"), changed)
-            self.assertEqual(errors, [])
+            self.assertEqual(path.read_bytes().decode("utf-8").replace("\r\n", "\n"), changed)
+            self.assertFalse(draft.exists())
+            self.assertFalse(page.evaluate("() => window.__lanternMdVisual.state.dirty"))
         finally:
-            context.close()
+            self.finish_observation(context, page, observations, metadata, trace_path)
 
     def test_source_pending_diff_is_visual_only_and_clears_after_save(self):
         initial = (

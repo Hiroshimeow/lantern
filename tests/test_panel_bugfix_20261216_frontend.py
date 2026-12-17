@@ -1,0 +1,67 @@
+"""Frontend regressions for Duong panel bugs 2026-12-16 (screenshot).
+
+1 Panel A lacks parent/back arrows that Panel B has.
+2 Panel/split mode shows no Explorer tree.
+3 Image in panel centers on screen, not within the panel.
+4 MD preview mode contains edit tools.
+5 Panel B + new-tab works once, then no response.
+"""
+import pathlib, unittest
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PANES = (ROOT / 'static/gallery_panes.js').read_text(encoding='utf-8')
+CSS = (ROOT / 'static/gallery.css').read_text(encoding='utf-8')
+
+
+class PanelBugfix20261216Tests(unittest.TestCase):
+    def test_panel_a_nav_row_mirrors_panel_b(self):
+        for token in ['paneANav', 'paneABackBtn', 'paneAForwardBtn', 'paneAUpBtn',
+                      'paneAAddress', 'paneAParentBtn', 'Parent folder',
+                      'Pane A back', 'bindPaneANav', 'syncPaneANav']:
+            assert token in PANES, token
+        # split-only compact row: no wasted row in single mode
+        assert '.pane-nav-row{display:none}' in CSS
+        assert 'body.split-panes-open .pane-nav-row{display:flex' in CSS
+        # B keeps nav row while showing a file, listing controls hide
+        assert "querySelectorAll('#splitPaneGrid,.split-pane-footer')" in PANES
+        assert '#splitPaneB.panel-showing-file #splitPaneSearch' in CSS
+
+
+    def test_split_tree_shows_focused_panel_narrow(self):
+        assert 'showTreeForSplit' in PANES
+        assert "classList.add('tree-collapsed')" not in PANES  # never auto-hide
+        assert "classList.remove('tree-collapsed')" in PANES
+        assert 'restoreTreeForPane(activePaneId())' in PANES
+        assert 'Folders' in PANES and 'syncTreeHead' in PANES  # focused-panel label
+        # space-efficient narrow dock in split, incl. Gallery+split
+        assert 'body.split-panes-open #treePane{width:min(var(--tree-w,240px),200px)' in CSS
+        assert 'body.split-panes-open.mode-gallery:not(.tree-collapsed) #treePane{display:flex!important}' in CSS
+
+
+    def test_panel_image_centers_within_panel(self):
+        assert '.panel-content{position:relative;overflow:hidden' in CSS
+        assert '.panel-content-frame,.panel-content-media{position:absolute;inset:0' in CSS
+        assert 'object-position:center center' in CSS
+        assert 'max-width:100%;max-height:100%;min-width:0;min-height:0' in CSS
+
+
+    def test_md_preview_clean_edit_tools_only_in_edit(self):
+        assert PANES.count('md-only md-edit-only') == 2  # doc group + format group
+        assert "querySelectorAll('.md-edit-only')" in PANES
+        assert "mdPreview = isMd && (f.cur.mode || 'preview') === 'preview'" in PANES
+        assert 'el.hidden = !isMd || mdPreview' in PANES
+        assert '.md-shared-group[hidden]{display:none!important}' in CSS
+        # mode switch stays visible in preview so Edit is reachable
+        assert "'md-only');" in PANES  # modes group is md-only, not edit-only
+
+
+    def test_panel_b_new_tab_every_click(self):
+        assert 'function newBTab()' in PANES
+        assert "add.addEventListener('click', () => newBTab())" in PANES
+        assert "ensureBTab(panePath('B'))" not in PANES  # dedupe path was the bug
+        # new tab always pushes (duplicate path allowed) and activates
+        body = PANES.split('function newBTab()')[1].split('function renderBTabs')[0]
+        assert 'bTabs.tabs.push(tab)' in body
+        assert 'bTabs.activeId = tab.id' in body
+
+if __name__ == '__main__':
+    unittest.main()

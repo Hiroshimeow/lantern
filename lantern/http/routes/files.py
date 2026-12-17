@@ -18,6 +18,7 @@ from typing import List, Optional, Tuple
 from lantern.config import (CHUNK_SIZE, MAX_TEXT_PREVIEW, MAX_ZIP_PAYLOAD, normalize_conflict, normalize_recursive_depth, normalize_sort)
 from lantern.filesystem import BadRequest
 from lantern.md_editor import MarkdownEditorError, read_document as read_markdown_document
+from lantern.text_file import TextFileError
 
 
 MAX_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024  # 64 MiB per chunk cap
@@ -55,37 +56,129 @@ class FilesRoutes:
     def api_list(self, query: str) -> None:
         qs = urllib.parse.parse_qs(query)
         rel = qs.get("path", [""])[0]
-        offset = int(qs.get("offset", ["0"])[0] or 0)
-        limit = int(qs.get("limit", [str(self.app.config.page_limit)])[0] or self.app.config.page_limit)
-        sort_mode = normalize_sort(qs.get("sort", [self.app.config.default_sort])[0])
+        try:
+            offset = int(qs.get("offset", ["0"])[0] or 0)
+            limit = int(
+                qs.get("limit", [str(self.app.config.page_limit)])[0]
+                or self.app.config.page_limit
+            )
+        except (TypeError, ValueError) as exc:
+            raise BadRequest("invalid listing pagination") from exc
+        if offset < 0:
+            raise BadRequest("listing offset must be non-negative")
+        if limit <= 0 or limit > 1000:
+            raise BadRequest("listing limit must be between 1 and 1000")
+
+        sort_mode = normalize_sort(
+            qs.get("sort", [self.app.config.default_sort])[0]
+        )
         q = qs.get("q", [""])[0]
         recursive_depth_raw = qs.get("recursive_depth", ["0"])[0]
         recursive_depth = normalize_recursive_depth(recursive_depth_raw)
-        folders_first_raw = qs.get("folders_first", ["true" if self.app.config.folders_first else "false"])[0]
-        folders_first = str(folders_first_raw).lower() not in {"0", "false", "no", "off"}
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(rel))
+        folders_first_raw = qs.get(
+            "folders_first",
+            ["true" if self.app.config.folders_first else "false"],
+        )[0]
+        folders_first = str(folders_first_raw).lower() not in {
+            "0", "false", "no", "off"
+        }
+        target = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(rel)
+        )
         if not target.is_dir():
-            self.send_json(404, {"error": "not a folder"}); return
+            self.send_json(404, {"error": "not a folder"})
+            return
+
         sh_raw = qs.get("show_hidden", [None])[0]
         ss_raw = qs.get("show_system", [None])[0]
-        show_hidden = None if sh_raw is None else (str(sh_raw).lower() in {"1", "true", "yes", "on"})
-        show_system = show_hidden if ss_raw is None else (str(ss_raw).lower() in {"1", "true", "yes", "on"})
-        media_filter = str(qs.get("media_filter", [""])[0] or "").strip().lower()
+        show_hidden = (
+            None
+            if sh_raw is None
+            else str(sh_raw).lower() in {"1", "true", "yes", "on"}
+        )
+        show_system = (
+            show_hidden
+            if ss_raw is None
+            else str(ss_raw).lower() in {"1", "true", "yes", "on"}
+        )
+        media_filter = str(
+            qs.get("media_filter", [""])[0] or ""
+        ).strip().lower()
         if media_filter not in {"", "all", "media", "image", "video"}:
             media_filter = ""
-        items, next_offset, has_more, errors, total = self.app.files.list_entries_page(
-            target, offset, limit, sort_mode, q, folders_first, recursive_depth,
-            show_hidden=show_hidden, show_system=show_system, media_filter=media_filter,
-        )
+        fresh = str(qs.get("fresh", ["0"])[0]).lower() in {
+            "1", "true", "yes", "on"
+        }
+        include_listing_meta = str(
+            qs.get("listing_meta", ["0"])[0]
+        ).lower() in {"1", "true", "yes", "on"}
+        recursive_enabled = bool(str(q or "").strip()) and recursive_depth != 0
+
+        listing_page = None
+        if recursive_enabled:
+            items, next_offset, has_more, errors, total = (
+                self.app.files.list_entries_page(
+                    target,
+                    offset,
+                    limit,
+                    sort_mode,
+                    q,
+                    folders_first,
+                    recursive_depth,
+                    show_hidden=show_hidden,
+                    show_system=show_system,
+                    media_filter=media_filter,
+                    fresh=fresh and offset == 0,
+                )
+            )
+        else:
+            listing_page = self.app.files.list_directory_page(
+                target,
+                offset,
+                limit,
+                sort_mode,
+                q,
+                folders_first,
+                show_hidden=show_hidden,
+                show_system=show_system,
+                media_filter=media_filter,
+                fresh=fresh and offset == 0,
+            )
+            items, next_offset, has_more, errors, total = (
+                listing_page.as_legacy_tuple()
+            )
+
         if offset == 0 and not media_filter:
-            rel_norm = target.resolve().relative_to(self.app.config.root.resolve()).as_posix()
+            rel_norm = target.resolve().relative_to(
+                self.app.config.root.resolve()
+            ).as_posix()
             if rel_norm != ".":
                 parent = Path(rel_norm).parent.as_posix()
-                href = "/" if parent == "." else "/" + self.app.files.quote_path(parent) + "/"
+                href = (
+                    "/"
+                    if parent == "."
+                    else "/" + self.app.files.quote_path(parent) + "/"
+                )
                 items.insert(0, {"special": "back", "href": href})
-        payload = {"items": items, "nextOffset": next_offset, "hasMore": has_more, "errors": errors, "total": total, "sort": sort_mode, "folders_first": folders_first, "recursive_depth": recursive_depth_raw if q.strip() else "0"}
+
+        payload = {
+            "items": items,
+            "nextOffset": next_offset,
+            "hasMore": has_more,
+            "errors": errors,
+            "total": total,
+            "sort": sort_mode,
+            "folders_first": folders_first,
+            "recursive_depth": recursive_depth_raw if q.strip() else "0",
+        }
         if media_filter:
             payload["media_filter"] = media_filter
+        if include_listing_meta and listing_page is not None:
+            payload["listing"] = {
+                "generation": listing_page.generation,
+                "freshness": listing_page.freshness,
+                "cacheHit": listing_page.cache_hit,
+            }
         self.send_json(200, payload)
 
 
@@ -117,6 +210,115 @@ class FilesRoutes:
         if not target.exists():
             self.send_json(404, {"error": "not found"}); return
         self.send_json(200, self.app.files.get_item_properties(target))
+
+    def api_operations(self, query: str) -> None:
+        qs = urllib.parse.parse_qs(query)
+        operation_id = str(qs.get("id", [""])[0] or "").strip()
+        try:
+            if operation_id:
+                self.send_json(
+                    200,
+                    {"operation": self.app.files.get_operation(operation_id).to_dict()},
+                )
+                return
+            try:
+                limit = max(1, min(int(qs.get("limit", ["100"])[0] or 100), 1000))
+            except (TypeError, ValueError):
+                raise BadRequest("invalid operation limit")
+            self.send_json(
+                200,
+                {
+                    "operations": [
+                        record.to_dict()
+                        for record in self.app.files.list_operations(limit=limit)
+                    ]
+                },
+            )
+        except KeyError:
+            self.send_json(404, {"error": "operation not found"})
+
+    @staticmethod
+    def _operation_id(data: dict) -> str:
+        operation_id = str(data.get("id") or "").strip()
+        if not operation_id:
+            raise BadRequest("operation id is required")
+        return operation_id
+
+    def api_operation_copy(self) -> None:
+        data = self.read_json()
+        sources = self.app.files.payload_paths(data)
+        destination = str(
+            data.get("dest")
+            if data.get("dest") is not None
+            else data.get("dest_dir", "")
+        )
+        record = self.app.files.submit_copy_operation(
+            sources,
+            destination,
+            conflict=str(data.get("conflict") or "ask"),
+        )
+        self.send_json(202, {"ok": True, "operation": record.to_dict()})
+
+    def api_operation_move(self) -> None:
+        data = self.read_json()
+        sources = self.app.files.payload_paths(data)
+        destination = str(
+            data.get("dest")
+            if data.get("dest") is not None
+            else data.get("dest_dir", "")
+        )
+        record = self.app.files.submit_move_operation(
+            sources,
+            destination,
+            conflict=str(data.get("conflict") or "ask"),
+        )
+        self.send_json(202, {"ok": True, "operation": record.to_dict()})
+
+    def _apply_operation_action(self, action: str) -> None:
+        data = self.read_json()
+        operation_id = self._operation_id(data)
+        try:
+            if action == "pause":
+                record = self.app.files.pause_operation(operation_id)
+            elif action == "resume":
+                record = self.app.files.resume_operation(operation_id)
+            elif action == "cancel":
+                record = self.app.files.cancel_operation(operation_id)
+            elif action == "retry":
+                record = self.app.files.retry_operation(operation_id)
+            elif action == "resolve":
+                decision = str(data.get("decision") or "").strip().lower()
+                if not decision:
+                    raise BadRequest("conflict decision is required")
+                record = self.app.files.resolve_operation_conflict(
+                    operation_id,
+                    decision,
+                )
+            else:
+                raise BadRequest(f"unsupported operation action: {action}")
+        except KeyError:
+            self.send_json(404, {"error": "operation not found"})
+            return
+        except ValueError as exc:
+            status = 400 if action == "resolve" and "unsupported conflict" in str(exc) else 409
+            self.send_json(status, {"error": str(exc)})
+            return
+        self.send_json(200, {"ok": True, "operation": record.to_dict()})
+
+    def api_operation_pause(self) -> None:
+        self._apply_operation_action("pause")
+
+    def api_operation_resume(self) -> None:
+        self._apply_operation_action("resume")
+
+    def api_operation_cancel(self) -> None:
+        self._apply_operation_action("cancel")
+
+    def api_operation_retry(self) -> None:
+        self._apply_operation_action("retry")
+
+    def api_operation_resolve(self) -> None:
+        self._apply_operation_action("resolve")
 
     def resolve_upload_target(self, base_rel: str, name: str) -> Path:
         """Use identical path validation for lightweight preflight and upload."""
@@ -220,6 +422,7 @@ class FilesRoutes:
                     tmp.unlink(missing_ok=True)
                 except Exception:
                     pass
+        self.app.files.notify_search_upsert(dest)
         self.send_json(200, {"ok": True, "file": self.app.files.rel_url_for_path(dest), "bytes": written})
 
 
@@ -301,20 +504,54 @@ class FilesRoutes:
         return record
 
     def _read_upload_outcome(self, clean_id: str) -> Optional[dict]:
+        """Read one atomic outcome receipt through transient Windows locks.
+
+        Windows antivirus/indexing and an immediately preceding ``os.replace``
+        can briefly deny a concurrent open. Treat that as retryable I/O, not as
+        proof that the upload has no terminal state.
+        """
         p = self._outcome_path(clean_id)
-        if not p.is_file():
-            return None
-        try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            return None
+        for attempt in range(6):
+            try:
+                if not p.is_file():
+                    return None
+                value = json.loads(p.read_text(encoding="utf-8"))
+                return value if isinstance(value, dict) else None
+            except (OSError, json.JSONDecodeError):
+                if attempt >= 5:
+                    return None
+                time.sleep(0.004 * (attempt + 1))
+        return None
 
     def _write_upload_outcome(self, clean_id: str, record: dict) -> None:
+        """Atomically publish a parseable receipt before returning."""
         p = self._outcome_path(clean_id)
         tmp = p.with_name(f".{clean_id}.{os.getpid()}.{threading.get_ident()}.tmp")
+        payload = json.dumps(record, ensure_ascii=False)
         try:
-            tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, p)
+            with tmp.open("w", encoding="utf-8", newline="") as stream:
+                stream.write(payload)
+                stream.flush()
+                try:
+                    os.fsync(stream.fileno())
+                except OSError:
+                    pass
+            last_replace_error: Optional[OSError] = None
+            for attempt in range(8):
+                try:
+                    os.replace(tmp, p)
+                    last_replace_error = None
+                    break
+                except PermissionError as exc:
+                    last_replace_error = exc
+                    if attempt >= 7:
+                        raise
+                    time.sleep(0.004 * (attempt + 1))
+            if last_replace_error is not None:
+                raise last_replace_error
+            observed = self._read_upload_outcome(clean_id)
+            if observed != record:
+                raise OSError("upload outcome receipt was not readable after publication")
         finally:
             try:
                 tmp.unlink(missing_ok=True)
@@ -590,6 +827,7 @@ class FilesRoutes:
             self._clear_cancel(clean_id)
             self._write_upload_outcome(clean_id, record)
             shutil.rmtree(stage, ignore_errors=True)
+            self.app.files.notify_search_upsert(final_dest)
         self.send_json(200, {"ok": True, "id": clean_id, **record})
 
     def api_upload_abort(self) -> None:
@@ -620,58 +858,113 @@ class FilesRoutes:
     def api_save(self) -> None:
         data = self.read_json()
         rel = str(data.get("path", ""))
-        content = str(data.get("content", ""))
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(str(rel)))
+        target = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(rel)
+        )
         if not target.is_file():
-            self.send_json(404, {"error": "file not found"}); return
+            self.send_json(404, {"error": "file not found"})
+            return
         if self.app.files.classify(target) != "text":
-            self.send_json(400, {"error": "not a text file"}); return
-        tmp = target.with_name(target.name + f".save-{os.getpid()}.tmp")
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(content)
-        os.replace(tmp, target)
-        self.send_json(200, {"ok": True})
+            self.send_json(400, {"error": "not a text file"})
+            return
+        expected_version = data.get("version")
+        # Preserve the pre-revision API for older clients, but still take a
+        # current snapshot and perform an atomic CAS so a concurrent writer can
+        # never be overwritten between compatibility read and publication.
+        if expected_version is None:
+            try:
+                expected_version = self.app.files.read_text_snapshot(target)["version"]
+            except TextFileError as exc:
+                self.send_json(
+                    exc.status,
+                    {"error": str(exc), **exc.details},
+                )
+                return
+        try:
+            result = self.app.files.save_text_revision(
+                target,
+                data.get("content"),
+                expected_version,
+            )
+        except TextFileError as exc:
+            self.send_json(
+                exc.status,
+                {"error": str(exc), **exc.details},
+            )
+            return
+        self.send_json(200, {"ok": True, **result})
 
     def api_mkdir(self) -> None:
         data = self.read_json()
-        base = self.app.files.safe_join("/" + self.app.files.quote_path(str(data.get("path", ""))))
-        name = self.app.files.clean_component(str(data.get("name", "")))
-        dest = (base / name).resolve()
-        dest.relative_to(self.app.config.root.resolve())
-        dest.mkdir(parents=True, exist_ok=False)
-        self.send_json(200, {"ok": True, "path": self.app.files.rel_url_for_path(dest)})
+        base = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(str(data.get("path", "")))
+        )
+        try:
+            destination = self.app.files.create_directory(
+                base,
+                str(data.get("name", "")),
+            )
+        except FileExistsError:
+            self.send_json(409, {"error": "folder already exists"})
+            return
+        except FileNotFoundError:
+            self.send_json(404, {"error": "parent folder not found"})
+            return
+        self.send_json(
+            200,
+            {"ok": True, "path": self.app.files.rel_url_for_path(destination)},
+        )
 
     def api_newfile(self) -> None:
         data = self.read_json()
-        base = self.app.files.safe_join("/" + self.app.files.quote_path(str(data.get("path", ""))))
-        name = self.app.files.clean_component(str(data.get("name", "")))
-        dest = (base / name).resolve()
-        dest.relative_to(self.app.config.root.resolve())
-        if dest.exists():
-            self.send_json(409, {"error": "file already exists"}); return
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text("", encoding="utf-8")
-        self.send_json(200, {"ok": True, "edit_url": self.app.files.rel_url_for_path(dest) + "?edit=1"})
+        base = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(str(data.get("path", "")))
+        )
+        try:
+            destination = self.app.files.create_file(
+                base,
+                str(data.get("name", "")),
+            )
+        except FileExistsError:
+            self.send_json(409, {"error": "file already exists"})
+            return
+        except FileNotFoundError:
+            self.send_json(404, {"error": "parent folder not found"})
+            return
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "edit_url": self.app.files.rel_url_for_path(destination) + "?edit=1",
+            },
+        )
 
     def api_rename(self) -> None:
         data = self.read_json()
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(str(data.get("path", ""))))
-        name = self.app.files.clean_component(str(data.get("name", "")))
-        if not target.exists():
-            self.send_json(404, {"error": "not found"}); return
-        dest = self.app.files.ensure_under_root(target.parent / name)
-        self.app.files.protect_config_mutation(target)
-        if dest.exists():
-            self.send_json(409, {"error": "target exists"}); return
-        old_rel = self.app.files.rel_url_for_path(target).lstrip("/")
-        target.rename(dest)
-        new_rel = self.app.files.rel_url_for_path(dest).lstrip("/")
+        target = self.app.files.safe_join(
+            "/" + self.app.files.quote_path(str(data.get("path", "")))
+        )
+        if not target.exists() and not target.is_symlink():
+            self.send_json(404, {"error": "not found"})
+            return
+        try:
+            old_rel, destination = self.app.files.rename_item(
+                target,
+                str(data.get("name", "")),
+            )
+        except FileExistsError:
+            self.send_json(409, {"error": "target exists"})
+            return
+        new_rel = self.app.files.rel_url_for_path(destination).lstrip("/")
         if getattr(self.app, "work", None) is not None:
             try:
                 self.app.work.notify_moved(old_rel, new_rel)
             except Exception:
                 pass
-        self.send_json(200, {"ok": True, "path": self.app.files.rel_url_for_path(dest)})
+        self.send_json(
+            200,
+            {"ok": True, "path": self.app.files.rel_url_for_path(destination)},
+        )
 
     def api_copy(self) -> None:
         data = self.read_json()
@@ -734,30 +1027,26 @@ class FilesRoutes:
         items = data.get("items")
         if not isinstance(items, list) or not items:
             raise BadRequest("items must be a non-empty list")
-        planned: List[Tuple[Path, Path]] = []
-        seen: set[Path] = set()
+
+        planned: List[Tuple[Path, str]] = []
         for item in items:
             if not isinstance(item, dict):
                 raise BadRequest("each batch rename item must be an object")
-            src = self.app.files.resolve_existing(str(item.get("path", "")))
-            if src.resolve() == self.app.config.root.resolve():
-                raise BadRequest("cannot rename root")
-            name = self.app.files.clean_component(str(item.get("name", "")))
-            dest = self.app.files.ensure_under_root(src.parent / name)
-            if src.resolve() == dest.resolve():
-                continue
-            if dest in seen:
-                raise BadRequest(f"duplicate target in batch: {name}")
-            if dest.exists():
-                raise BadRequest(f"target exists: {name}")
-            self.app.files.protect_config_mutation(src)
-            planned.append((src, dest))
-            seen.add(dest)
+            source = self.app.files.resolve_existing(str(item.get("path", "")))
+            planned.append((source, str(item.get("name", ""))))
+
+        try:
+            renamed_paths = self.app.files.batch_rename_items(planned)
+        except FileExistsError as exc:
+            self.send_json(
+                409,
+                {"error": f"target exists: {Path(exc.filename or str(exc)).name}"},
+            )
+            return
+
         renamed = []
-        for src, dest in planned:
-            old_rel = self.app.files.rel_url_for_path(src).lstrip("/")
-            src.rename(dest)
-            new_rel = self.app.files.rel_url_for_path(dest).lstrip("/")
+        for old_rel, destination in renamed_paths:
+            new_rel = self.app.files.rel_url_for_path(destination).lstrip("/")
             if getattr(self.app, "work", None) is not None:
                 try:
                     self.app.work.notify_moved(old_rel, new_rel)
@@ -838,6 +1127,7 @@ class FilesRoutes:
                         except Exception:
                             pass
                 os.replace(tmp_zip, dest_zip)
+                self.app.files.notify_search_upsert(dest_zip)
             finally:
                 if tmp_zip.exists():
                     try:
@@ -895,6 +1185,7 @@ class FilesRoutes:
             if target.is_dir():
                 shutil.rmtree(target)
                 deleted += 1
+                self.app.files.notify_search_remove(rel_del)
                 if getattr(self.app, "work", None) is not None:
                     try:
                         self.app.work.notify_deleted(rel_del)
@@ -903,6 +1194,7 @@ class FilesRoutes:
             elif target.exists():
                 target.unlink()
                 deleted += 1
+                self.app.files.notify_search_remove(rel_del)
                 if getattr(self.app, "work", None) is not None:
                     try:
                         self.app.work.notify_deleted(rel_del)
@@ -987,9 +1279,21 @@ class FilesRoutes:
       <div class="actions">
         <button id="mobileSearchBtn" class="btn icon-only mobile-only" onclick="toggleMobileSearch()" title="Search files" aria-label="Search" aria-expanded="false" aria-controls="mobileSearchBar">🔍</button>
         <button class="btn primary" onclick="openUploadDialog()" title="Upload files or folders" aria-label="Upload">⬆️ <span class="label" data-i18n="upload">Upload</span></button>
-        <button class="btn desktop-only" onclick="mkdir()" title="Create new folder" aria-label="New folder">➕ <span class="label" data-i18n="newFolder">New</span></button>
+        <button id="favoritesBtn" class="btn" type="button" title="Favorites" aria-label="Favorites" aria-expanded="false" aria-controls="favoritesPanel">Favorites <span id="favoritesBadge" hidden>0</span></button>
+        <button id="operationsBtn" class="btn operations-center-btn topbar-overflow" type="button" title="File operations" aria-label="Operations" aria-haspopup="dialog" aria-expanded="false" aria-controls="operationsPanel"><span aria-hidden="true">&#8644;</span><span class="label">Operations</span><span id="operationsBadge" class="operations-badge hidden" aria-hidden="true">0</span></button>
+        <button id="newFolderTopBtn" class="btn desktop-only topbar-overflow" onclick="mkdir()" title="Create new folder" aria-label="New folder">➕ <span class="label" data-i18n="newFolder">New</span></button>
         <button id="optionsBtn" class="btn" onclick="toggleOptionsMenu(event)" title="View, sort &amp; settings" aria-label="Options" aria-haspopup="dialog" aria-expanded="false" aria-controls="optionsMenu">⚙ <span class="label" data-i18n="options">Options</span></button>
         <button class="btn terminal-btn desktop-only" onclick="toggleTerminal()" title="Open Terminal &amp; Git" aria-label="Terminal">⌨️ <span class="label">Terminal</span></button>
+      </div>
+    </div>
+    <div id="explorerTabsBar" class="explorer-tabs-bar" aria-label="Explorer tabs">
+      <div id="explorerTabsList" class="explorer-tabs-list" role="tablist" aria-label="Open folders"></div>
+      <label class="sr-only" for="explorerTabSelect">Active Explorer tab</label>
+      <select id="explorerTabSelect" class="explorer-tab-select" aria-label="Active Explorer tab"></select>
+      <div class="explorer-tab-actions" role="group" aria-label="Explorer tab actions">
+        <button id="explorerTabDuplicateBtn" class="btn small icon-only explorer-tab-action" type="button" title="Duplicate tab" aria-label="Duplicate Explorer tab">&#10697;</button>
+        <button id="explorerTabNewBtn" class="btn small icon-only explorer-tab-action" type="button" title="New tab" aria-label="New Explorer tab">&#43;</button>
+        <button id="explorerTabCloseBtn" class="btn small icon-only explorer-tab-action" type="button" title="Close current tab" aria-label="Close current Explorer tab">&#10005;</button>
       </div>
     </div>
     <div id="mobileSearchBar" class="mobile-search-bar hidden" role="search" aria-label="Mobile file search">
@@ -1026,6 +1330,11 @@ class FilesRoutes:
         <option value="ext-asc">Extension A→Z</option>
       </select>
       <button id="previewPaneBtn" class="btn small desktop-only" onclick="togglePreviewPane()" title="Toggle side preview pane" aria-pressed="false">👁 <span class="label" data-i18n="preview">Preview</span></button>
+      <button id="splitPaneBtn" class="btn small" type="button" title="Open split panels" aria-label="Open split panels" aria-controls="splitPaneB" aria-expanded="false" aria-pressed="false">&#9707; <span class="label">Split</span></button>
+      <button id="splitPaneCopyBtn" class="btn small split-only hidden" type="button" title="Copy selected to other panel" aria-label="Copy to other panel">⧉→</button>
+      <button id="splitPaneMoveBtn" class="btn small split-only hidden" type="button" title="Move selected to other panel" aria-label="Move to other panel">→</button>
+      <button id="splitPaneSwapBtn" class="btn small split-only hidden" type="button" title="Swap panel locations" aria-label="Swap panels">⇄</button>
+      <button id="splitPaneCloseBtn" class="btn small ghost split-only hidden" type="button" title="Close split panels" aria-label="Close split panels">✕ Split</button>
       <button class="btn small icon-only desktop-only" onclick="refreshFolder()" title="Refresh folder (F5)" aria-label="↻ Refresh">↻</button>
       <span id="selCount" class="sub desktop-only"></span>
       <div class="grow"></div>
@@ -1035,7 +1344,7 @@ class FilesRoutes:
       <span id="mobileSelCount" class="mobile-sel-count mobile-only"></span>
       <button class="btn small desktop-only" onclick="selectVisible()" title="Select all (Ctrl+A)" data-i18n="selectAll">Select all</button>
       <button class="btn small ghost desktop-only" onclick="clearSel()" data-i18n="clearSel">Clear</button>
-      <button id="previewBtn" class="btn small desktop-only hidden" onclick="previewSelected()">👁 <span data-i18n="open">Open</span></button>
+      <button id="previewBtn" class="btn small hidden" onclick="previewSelected()">👁 <span data-i18n="open">Open</span></button>
       <button id="downloadBtn" class="btn small hidden" onclick="downloadSelected()">⬇️ <span data-i18n="download">Download</span></button>
       <button id="copyBtn" class="btn small desktop-only hidden" onclick="copySel()" title="Copy (Ctrl+C)">📋 <span data-i18n="copy">Copy</span></button>
       <button id="moveBtn" class="btn small desktop-only hidden" onclick="moveSel()" title="Move">➡️ <span data-i18n="move">Move</span></button>
@@ -1072,11 +1381,22 @@ class FilesRoutes:
     <label class="opt-row"><span data-i18n="optPreviewAnim">Mosaic animation</span><select id="previewAnim" class="select compact" onchange="changePreviewAnimation(this)"><option value="none">None</option><option value="fade">Fade</option><option value="flip">Flip</option><option value="slide">Slide</option></select></label>
     <label class="opt-row"><span data-i18n="optPageLimit">Items per page</span><select id="limitSelect" class="select compact" onchange="changeLimit(this)"><option value="100">100</option><option value="220">220</option><option value="500">500</option><option value="1000">1000</option></select></label>
     <label class="opt-row"><span data-i18n="optLanguage">Language</span><select id="langSelect" class="select compact" onchange="setLanguage(this.value)"><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>
+    <label class="opt-row"><span>Density / icon size</span><select id="densitySelect" class="select compact" onchange="changeDensity(this)"><option value="compact">Compact (small icons)</option><option value="comfortable">Comfortable</option></select></label>
+    <div id="updateSection" class="opt-update">
+      <div class="opt-row"><span><strong>Software update</strong> <span id="updateBadge" class="badge" hidden></span></span>
+        <span><button id="updateCheckBtn" class="btn small" type="button">Check for updates</button>
+        <button id="updateApplyBtn" class="btn small primary" type="button" hidden>Update &amp; restart</button></span></div>
+      <div id="updateCurrent" class="sub">Version…</div>
+      <div id="updateStatus" class="sub" role="status" aria-live="polite"></div>
+      <div id="updateCommits"></div>
+    </div>
+    <div id="settingsStatus" class="sub" role="status" aria-live="polite">Browser preferences are device-local; server configuration is separate.</div>
     <div class="opt-actions">
       <button class="btn small" onclick="mkdir(); closeOptionsMenu()">➕ <span data-i18n="newFolder">New Folder</span></button>
       <button class="btn small" onclick="newFile(); closeOptionsMenu()">📝 <span data-i18n="newFile">New File</span></button>
       <button class="btn small" onclick="togglePreviewPane(); closeOptionsMenu()">👁 <span data-i18n="preview">Preview</span></button>
       <button class="btn small" onclick="toggleTerminal(); closeOptionsMenu()">⌨️ Terminal</button>
+      <button id="optionsOperationsBtn" class="btn small" onclick="closeOptionsMenu(); document.getElementById('operationsBtn')?.click()">&#8644; Operations</button>
       <button class="btn small" onclick="addPreviewExtension(); closeOptionsMenu()">＋ Ext</button>
     </div>
   </div>
@@ -1090,15 +1410,49 @@ class FilesRoutes:
         <div class="tree-head-actions">
           <button class="btn small icon-only ghost" onclick="window.LanternTree?.refresh()" title="Refresh folder tree" aria-label="Refresh folder tree">↻</button>
           <button class="btn small icon-only ghost" onclick="window.LanternTree?.collapseAll()" title="Collapse all branches" aria-label="Collapse all folders">⊟</button>
-          <button id="treeCloseBtn" class="btn small icon-only ghost mobile-only" onclick="closeMobileTree(true)" title="Close folder tree" aria-label="Close folder tree">✕</button>
+          <button id="treeCloseBtn" class="btn small icon-only ghost" onclick="toggleTreePane()" title="Close folder tree" aria-label="Close folder tree">✕</button>
         </div>
       </div>
       <div id="treeBody" class="tree-body" role="tree" aria-label="Folder navigation"></div>
       <div id="treeLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
     </aside>
+    <button id="treeReopenHint" class="tree-reopen-hint" type="button" onclick="toggleTreePane()" title="Show folder tree (Ctrl+B)" aria-label="Show folder tree">› Folders</button>
     <div id="treeResizer" class="tree-resizer" title="Drag to resize folder tree" role="separator" aria-orientation="vertical" aria-label="Resize folder tree"></div>
     <div id="browserArea" class="browser-area">
-      <section id="grid" class="dropzone grid" aria-label="File list" tabindex="-1"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
+      <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="Pane A file list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
+      <section id="splitPaneB" class="split-pane split-pane-secondary hidden" aria-label="Pane B">
+        <div class="split-pane-head">
+          <div class="split-pane-nav" role="group" aria-label="Pane B folder history">
+            <button id="splitPaneBackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Pane B back">&#8592;</button>
+            <button id="splitPaneForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Pane B forward">&#8594;</button>
+            <button id="splitPaneUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Pane B parent folder">&#8593;</button>
+          </div>
+          <input id="splitPaneAddress" class="split-pane-address" type="text" spellcheck="false" autocomplete="off" aria-label="Pane B path" placeholder="Folder path">
+          <input id="splitPaneSearch" class="split-pane-search" type="search" aria-label="Search Pane B" placeholder="Search Pane B">
+          <select id="splitPaneSort" class="select compact" aria-label="Sort Pane B">
+            <option value="name-asc">Name A&#8594;Z</option>
+            <option value="name-desc">Name Z&#8594;A</option>
+            <option value="mtime-desc">Newest</option>
+            <option value="mtime-asc">Oldest</option>
+            <option value="size-desc">Largest</option>
+            <option value="size-asc">Smallest</option>
+            <option value="type-asc">Type A&#8594;Z</option>
+            <option value="ext-asc">Extension A&#8594;Z</option>
+          </select>
+          <select id="splitPaneView" class="select compact" aria-label="Pane B view">
+            <option value="grid">Grid</option>
+            <option value="large">Large</option>
+            <option value="list">List</option>
+            <option value="details">Details</option>
+          </select>
+          <button id="splitPaneOpenOtherBtn" class="btn small" type="button" title="Open selected folder in Pane A">Open in A</button>
+        </div>
+        <section id="splitPaneGrid" class="dropzone grid split-pane-grid" role="listbox" aria-multiselectable="true" aria-label="Pane B file list" tabindex="0"></section>
+        <div class="split-pane-footer">
+          <span id="splitPaneStatus" aria-live="polite">0 items</span>
+          <button id="splitPaneLoadMoreBtn" class="btn small hidden" type="button">Load more</button>
+        </div>
+      </section>
       <aside id="sidePreview" class="side-preview" aria-label="File preview">
         <div class="side-title">
           <button id="sideCloseBtn" class="btn small ghost" onclick="closeSidePreview()" title="Close preview (Esc)" aria-label="Close preview">← <span data-i18n="close">Close</span></button>
@@ -1120,6 +1474,27 @@ class FilesRoutes:
   </footer>
   <div id="a11yLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </div>
+<div id="favoritesBackdrop" class="favorites-backdrop" aria-hidden="true"></div>
+<aside id="favoritesPanel" class="favorites-panel" role="dialog" aria-modal="false" aria-labelledby="favoritesTitle">
+  <div class="favorites-head"><strong id="favoritesTitle">Favorites</strong><button id="favoritesCloseBtn" type="button" class="btn small" aria-label="Close Favorites">Close</button></div>
+  <div id="favoritesStatus" role="status" aria-live="polite"></div>
+  <div id="favoritesList" aria-label="Saved favorites"></div>
+</aside>
+<div id="operationsBackdrop" class="operations-backdrop hidden" aria-hidden="true"></div>
+<aside id="operationsPanel" class="operations-panel hidden" role="dialog" aria-modal="false" aria-labelledby="operationsTitle" aria-describedby="operationsStatus">
+  <div class="operations-head">
+    <div>
+      <div id="operationsTitle" class="operations-title">File operations</div>
+      <div id="operationsStatus" class="operations-status" aria-live="polite">0 recent operations</div>
+    </div>
+    <div class="operations-head-actions">
+      <button id="operationsRefreshBtn" class="btn small icon-only ghost" type="button" title="Refresh operations" aria-label="Refresh operations">&#8635;</button>
+      <button id="operationsCloseBtn" class="btn small icon-only" type="button" title="Close operations" aria-label="Close operations">&#10005;</button>
+    </div>
+  </div>
+  <div id="operationsEmpty" class="operations-empty">Copy and move jobs will appear here.</div>
+  <div id="operationsList" class="operations-list" aria-label="Operation history"></div>
+</aside>
 <input id="fileInput" class="hidden" type="file" multiple>
 <input id="folderInput" class="hidden" type="file" webkitdirectory directory multiple>
 <div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" onclick="if(event.target===this)closeModal()">
@@ -1150,6 +1525,21 @@ class FilesRoutes:
       <div id="modalBody" class="modal-body"></div>
       <button id="modalNextFloat" class="modal-nav modal-next" onclick="stepMedia(1,event)" title="Next" aria-label="Next media">›</button>
     </div>
+  </div>
+</div>
+<div id="quickLookModal" class="modal quick-look-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="quickLookTitle">
+  <div class="quick-look-box">
+    <div class="modal-head quick-look-head">
+      <div class="modal-title-wrap">
+        <div id="quickLookTitle" class="modal-title">Quick Look</div>
+        <div id="quickLookMeta" class="modal-meta">Preview</div>
+      </div>
+      <div class="actions quick-look-actions">
+        <a id="quickLookOpenBtn" class="btn small" href="#" target="_blank" rel="noopener">Open</a>
+        <button id="quickLookCloseBtn" class="btn small icon-only quick-look-close" type="button" aria-label="Close Quick Look" title="Close (Space or Esc)">?</button>
+      </div>
+    </div>
+    <div id="quickLookBody" class="quick-look-body"></div>
   </div>
 </div>
 <div id="uploadModal" class="upload-backdrop" role="dialog" aria-modal="true" aria-labelledby="uploadTargetTitle" onclick="if(event.target===this)closeUploadDialog()">
@@ -1192,6 +1582,8 @@ class FilesRoutes:
   <button role="menuitem" tabindex="-1" data-act="selectAll" onclick="contextAction('selectAll')">☑️ <span data-i18n="selectAll">Select all</span></button>
   <button role="menuitem" tabindex="-1" data-act="clearSel" onclick="contextAction('clearSel')">⬜ <span data-i18n="clearSel">Clear selection</span></button>
   <button role="menuitem" tabindex="-1" data-act="open" onclick="contextAction('open')">↗ <span data-i18n="open">Open</span></button>
+  <button role="menuitem" tabindex="-1" data-act="openTab" onclick="contextAction(\'openTab\')">&#128441; Open in Explorer tab</button>
+  <button role="menuitem" tabindex="-1" data-act="openOtherPane" onclick="contextAction(\'openOtherPane\')">&#9707; Open in other pane</button>
   <button role="menuitem" tabindex="-1" data-act="preview" onclick="contextAction('preview')">👁 <span data-i18n="preview">Quick Preview</span></button>
   <button role="menuitem" tabindex="-1" data-act="edit" onclick="contextAction('edit')">📝 Edit</button>
   <button role="menuitem" tabindex="-1" data-act="rename" onclick="contextAction('rename')">✏️ <span data-i18n="rename">Rename</span> (F2)</button>
@@ -1205,6 +1597,7 @@ class FilesRoutes:
   <button role="menuitem" tabindex="-1" data-act="archive" onclick="contextAction('archive')">🗜 Archive (Zip/Tar)</button>
   <button role="menuitem" tabindex="-1" data-act="extract" onclick="contextAction('extract')">📦 <span data-i18n="extract">Extract</span></button>
   <button role="menuitem" tabindex="-1" data-act="share" onclick="contextAction('share')">🔗 Copy Link</button>
+  <button role="menuitem" tabindex="-1" data-act="favorite" onclick="contextAction('favorite')">Favorite / Unfavorite</button>
   <button role="menuitem" tabindex="-1" data-act="properties" onclick="contextAction('properties')">ℹ️ Properties</button>
   <button role="menuitem" tabindex="-1" data-act="delete" class="danger" onclick="contextAction('delete')">🗑 <span data-i18n="delete">Delete</span> (Del)</button>
 </div>
@@ -1222,15 +1615,15 @@ class FilesRoutes:
             self.send_error(413, "text file too large to edit safely"); return
         rel = path.resolve().relative_to(self.app.config.root.resolve()).as_posix()
         is_markdown = path.suffix.lower() in {".md", ".markdown"}
-        version = None
         try:
-            if is_markdown:
-                document = read_markdown_document(path)
-                content = document["content"]
-                version = document["version"]
-            else:
-                content = path.read_text(encoding="utf-8", errors="replace")
-        except MarkdownEditorError as e:
+            document = (
+                read_markdown_document(path)
+                if is_markdown
+                else self.app.files.read_text_snapshot(path)
+            )
+            content = document["content"]
+            version = document["version"]
+        except (MarkdownEditorError, TextFileError) as e:
             self.send_error(e.status, str(e)); return
         except Exception as e:
             self.send_error(500, f"cannot read file: {e}"); return
@@ -1260,15 +1653,14 @@ if (window.APP) window.APP.currentPath = {self.app.files.json_dumps("" if parent
 async function saveEdit(){{
   const st=document.getElementById('saveStatus'); st.textContent='Saving...';
   try{{
-    const data={{path:{self.app.files.json_dumps(rel)},content:document.getElementById('editarea').value}};
-    if(markdownSource)data.version=sourceVersion;
+    const data={{path:{self.app.files.json_dumps(rel)},content:document.getElementById('editarea').value,version:sourceVersion}};
     const r=await fetch(markdownSource?'/api/md/save':'/api/save',{{
       method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(data)
     }});
     const j=await r.json();
     if(r.status===409)throw new Error('Conflict: file changed on disk or another client. Your draft is retained; reload to reconcile.');
     if(!r.ok||j.error) throw new Error(j.error||r.statusText);
-    if(markdownSource)sourceVersion=j.version;
+    sourceVersion=j.version;
     st.textContent='Saved'; setTimeout(()=>st.textContent='',2000);
   }}catch(e){{ st.textContent='Error: '+e.message; }}
 }}

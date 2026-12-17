@@ -153,6 +153,97 @@ class AppRoutes:
         }
         self.send_json(200, data)
 
+    # --- Settings auto-update (REG-SETTINGS-AUTO-UPDATE) ---
+    def _update_authorized(self):
+        """(ok, reason). Origin required + same-origin for POST update
+        actions; LAN IP alone is not auth (see updater.authorized_update)."""
+        from lantern import updater
+        import urllib.parse as _up
+        origin = (self.headers.get("Origin") or "").strip()
+        host = (self.headers.get("Host") or "").strip().lower()
+        parsed = _up.urlsplit(origin)
+        if not origin or parsed.scheme not in ("http", "https") or parsed.netloc.lower() != host:
+            return False, "Update requires a same-origin browser request (Origin header)."
+        return updater.authorized_update(
+            self.client_address[0], getattr(self.app, "terminal_access", None),
+            self.headers.get("Cookie", ""),
+            self.headers.get("X-Lantern-Update-Token", ""))
+
+    def _update_status_payload(self, fetch=False):
+        from lantern import updater
+        data = updater.status(fetch=fetch)
+        ok, reason = updater.authorized_update(
+            self.client_address[0], getattr(self.app, "terminal_access", None),
+            self.headers.get("Cookie", ""),
+            self.headers.get("X-Lantern-Update-Token", ""))
+        data["can_update"] = ok
+        data["update_auth_reason"] = "" if ok else reason
+        try:
+            import json as _json
+            sf = self.app.config.cache_dir / "lantern-update-status.json"
+            if sf.exists():
+                saved = _json.loads(sf.read_text(encoding="utf-8", errors="replace") or "{}")
+                if isinstance(saved, dict) and saved.get("phase"):
+                    # Helper-written restart state wins while restarting/failed,
+                    # and a done state matching current HEAD stays visible.
+                    if saved.get("phase") in ("restarting", "failed") or saved.get("new_head") == data.get("head"):
+                        data["state"] = {**data.get("state", {}), **saved}
+        except Exception:
+            pass
+        return data
+
+    def api_update_status(self) -> None:
+        self.send_json(200, self._update_status_payload(fetch=False))
+
+    def api_update_check(self) -> None:
+        ok, reason = self._update_authorized()
+        if not ok:
+            self.send_json(403, {"ok": False, "error": reason}); return
+        self.send_json(200, self._update_status_payload(fetch=True))
+
+    def api_update_apply(self) -> None:
+        import json as _json, os as _os, subprocess as _sp, sys as _sys, threading as _th
+        from lantern import updater
+        ok, reason = self._update_authorized()
+        if not ok:
+            self.send_json(403, {"ok": False, "error": reason}); return
+        repo = updater.repo_dir()
+        cache_dir = self.app.config.cache_dir
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        status_file = cache_dir / "lantern-update-status.json"
+        port = self.app.config.port
+        server = self.server
+
+        def restart(new_head, prev_head):
+            if new_head == prev_head:
+                return True, "already running this version; no restart needed"
+            plan = {
+                "old_pid": _os.getpid(), "prev_head": prev_head, "new_head": new_head,
+                "argv": [_sys.executable, str(repo / "main.py")] + list(_sys.argv[1:]),
+                "cwd": str(repo), "repo": str(repo),
+                "health_url": f"http://127.0.0.1:{port}/api/update/status",
+                "status_file": str(status_file),
+                "lock_path": str(updater.lock_path(repo)),
+                "uv_cmd": updater._uv_cmd(repo),
+            }
+            plan_file = cache_dir / "lantern-update-plan.json"
+            plan_file.write_text(_json.dumps(plan), encoding="utf-8")
+            env = dict(_os.environ); env.pop("PYTHONHOME", None); env.pop("PYTHONPATH", None)
+            kwargs = {"cwd": str(repo), "env": env, "stdout": _sp.DEVNULL,
+                      "stderr": _sp.DEVNULL, "stdin": _sp.DEVNULL}
+            if _os.name == "nt":
+                kwargs["creationflags"] = 0x00000008 | 0x00000200
+            else:
+                kwargs["start_new_session"] = True
+            _sp.Popen([_sys.executable, "-m", "lantern.update_helper", str(plan_file)], **kwargs)
+            # Response goes out first; helper waits for this process to exit,
+            # starts the new server, health-checks, rolls back on failure.
+            _th.Timer(1.0, server.shutdown).start()
+            return True, "restart helper spawned"
+
+        result = updater.apply_update(repo, restart=restart, lock_transferred_on_restart=True)
+        self.send_json(200 if result.get("ok") else 409, result)
+
     def api_config_get(self) -> None:
         self.send_json(200, config_to_dict(self.app.config))
 

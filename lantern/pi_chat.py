@@ -7,244 +7,31 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 from uuid import uuid4
 
+from .agent.context import ContextBuilder
+from .agent.runtime import PiRuntime
+from .agent.turn import TurnController
+from .agent.session import (
+    SessionRepository,
+    SessionService,
+    SessionSharingService,
+    TranscriptPipeline,
+    extract_message_structured,
+    parse_task_notifications,
+)
 from .working_copy import WorkingCopyError, WorkingCopyStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
 
 
-@dataclass
-class _Pending:
-    event: threading.Event
-    response: Optional[dict[str, Any]] = None
-    error: Optional[BaseException] = None
-
-
-def extract_message_structured(msg: dict[str, Any]) -> dict[str, Any]:
-    """Safely extract text, thinking, tool calls, tool results, and subagent notifications
-    from any Pi RPC or JSONL message without ever producing '[object Object]'."""
-    if not isinstance(msg, dict):
-        return {"role": "system", "text": str(msg or ""), "thinking": "", "tools": [], "subagents": []}
-
-    role = str(msg.get("role") or "system")
-    content = msg.get("content")
-    text_parts: list[str] = []
-    thinking_parts: list[str] = []
-    tools: list[dict[str, Any]] = []
-
-    if isinstance(content, str):
-        text_parts.append(content)
-    elif isinstance(content, list):
-        for item in content:
-            if isinstance(item, str):
-                text_parts.append(item)
-            elif isinstance(item, dict):
-                btype = str(item.get("type") or "")
-                if btype == "text":
-                    text_parts.append(str(item.get("text") or item.get("content") or ""))
-                elif btype in ("thinking", "reasoning"):
-                    thinking_parts.append(str(item.get("thinking") or item.get("text") or ""))
-                elif btype in ("toolCall", "tool_use", "tool_call"):
-                    tools.append({
-                        "id": str(item.get("id") or item.get("toolCallId") or ""),
-                        "name": str(item.get("name") or item.get("toolName") or "tool"),
-                        "arguments": item.get("arguments") or item.get("input") or item.get("args") or {},
-                    })
-                elif btype in ("toolResult", "tool_result"):
-                    inner = item.get("content")
-                    if isinstance(inner, list):
-                        inner_txt = "\n".join(
-                            str(p.get("text") or "") if isinstance(p, dict) else str(p)
-                            for p in inner
-                        )
-                    elif isinstance(inner, dict):
-                        try:
-                            inner_txt = json.dumps(inner, ensure_ascii=False)
-                        except Exception:
-                            inner_txt = str(inner)
-                    else:
-                        inner_txt = str(inner or item.get("text") or "")
-                    tr_entry: dict[str, Any] = {
-                        "id": str(item.get("toolUseId") or item.get("toolCallId") or ""),
-                        "name": str(item.get("toolName") or "result"),
-                        "result": inner_txt,
-                        "isError": bool(item.get("isError")),
-                    }
-                    if isinstance(item.get("details"), dict):
-                        tr_entry["details"] = item["details"]
-                    tools.append(tr_entry)
-                elif isinstance(item.get("text"), str):
-                    text_parts.append(item["text"])
-                elif isinstance(item.get("content"), str):
-                    text_parts.append(item["content"])
-                elif isinstance(item.get("nested"), list):
-                    for sub_item in item["nested"]:
-                        if isinstance(sub_item, dict):
-                            sub_txt = sub_item.get("text") or sub_item.get("content")
-                            if isinstance(sub_txt, str):
-                                text_parts.append(sub_txt)
-    elif isinstance(content, dict):
-        if isinstance(content.get("text"), str):
-            text_parts.append(content["text"])
-        else:
-            text_parts.append(json.dumps(content, ensure_ascii=False))
-
-    if not text_parts and isinstance(msg.get("text"), str):
-        text_parts.append(msg["text"])
-    if not text_parts and isinstance(msg.get("displayText"), str):
-        text_parts.append(msg["displayText"])
-    if not thinking_parts and isinstance(msg.get("thinking"), str) and msg["thinking"]:
-        thinking_parts.append(msg["thinking"])
-    if not tools and isinstance(msg.get("tools"), list):
-        tools.extend(t for t in msg["tools"] if isinstance(t, dict))
-    if not tools and isinstance(msg.get("toolCalls"), list):
-        tools.extend(t for t in msg["toolCalls"] if isinstance(t, dict))
-
-    full_text = "\n".join(p for p in text_parts if p is not None)
-    subagents = parse_task_notifications(full_text)
-
-    # Build chronological steps from content blocks so UI renders [text -> box(thinking,skill,tools) -> subagent -> text]
-    steps: list[dict[str, Any]] = []
-    if isinstance(msg.get("steps"), list) and msg["steps"]:
-        steps = [dict(s) for s in msg["steps"] if isinstance(s, dict)]
-    elif role == "assistant" and isinstance(content, list):
-        cur_step: dict[str, Any] = {"textBeforeBox": "", "thinking": "", "toolCalls": [], "subagents": [], "textAfterBox": ""}
-        saw_tool_result_in_step = False
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            btype = str(item.get("type") or "")
-            if btype in ("thinking", "reasoning"):
-                thk_str = str(item.get("thinking") or item.get("text") or "").strip()
-                if not thk_str:
-                    continue
-                if cur_step["toolCalls"] and saw_tool_result_in_step and cur_step["textAfterBox"]:
-                    steps.append(cur_step)
-                    cur_step = {"textBeforeBox": "", "thinking": thk_str, "toolCalls": [], "subagents": [], "textAfterBox": ""}
-                    saw_tool_result_in_step = False
-                else:
-                    cur_step["thinking"] = f"{cur_step['thinking']}\n{thk_str}".strip() if cur_step["thinking"] else thk_str
-            elif btype == "text":
-                txt_str = str(item.get("text") or item.get("content") or "").strip()
-                if not txt_str:
-                    continue
-                if cur_step["toolCalls"]:
-                    if saw_tool_result_in_step:
-                        steps.append(cur_step)
-                        cur_step = {"textBeforeBox": txt_str, "thinking": "", "toolCalls": [], "subagents": [], "textAfterBox": ""}
-                        saw_tool_result_in_step = False
-                    else:
-                        cur_step["textAfterBox"] = f"{cur_step['textAfterBox']}\n\n{txt_str}".strip() if cur_step["textAfterBox"] else txt_str
-                else:
-                    cur_step["textBeforeBox"] = f"{cur_step['textBeforeBox']}\n\n{txt_str}".strip() if cur_step["textBeforeBox"] else txt_str
-            elif btype in ("toolCall", "tool_use", "tool_call"):
-                if saw_tool_result_in_step and (cur_step["textAfterBox"]):
-                    steps.append(cur_step)
-                    cur_step = {"textBeforeBox": "", "thinking": "", "toolCalls": [], "subagents": [], "textAfterBox": ""}
-                    saw_tool_result_in_step = False
-                cur_step["toolCalls"].append({
-                    "id": str(item.get("id") or item.get("toolCallId") or ""),
-                    "name": str(item.get("name") or item.get("toolName") or "tool"),
-                    "arguments": item.get("arguments") or item.get("input") or item.get("args") or {},
-                })
-            elif btype in ("toolResult", "tool_result"):
-                saw_tool_result_in_step = True
-                inner = item.get("content")
-                if isinstance(inner, list):
-                    inner_txt = "\n".join(str(p.get("text") or "") if isinstance(p, dict) else str(p) for p in inner)
-                elif isinstance(inner, dict):
-                    try:
-                        inner_txt = json.dumps(inner, ensure_ascii=False)
-                    except Exception:
-                        inner_txt = str(inner)
-                else:
-                    inner_txt = str(inner or item.get("text") or "")
-                tr_id = str(item.get("toolUseId") or item.get("toolCallId") or "")
-                tr_name = str(item.get("toolName") or "result")
-                matched = False
-                for tc in cur_step["toolCalls"]:
-                    if tr_id and tc.get("id") == tr_id and "result" not in tc:
-                        tc["result"] = inner_txt
-                        tc["isError"] = bool(item.get("isError"))
-                        if isinstance(item.get("details"), dict):
-                            tc["details"] = item["details"]
-                        matched = True
-                        break
-                if not matched:
-                    tr_entry: dict[str, Any] = {
-                        "id": tr_id,
-                        "name": tr_name,
-                        "result": inner_txt,
-                        "isError": bool(item.get("isError")),
-                    }
-                    if isinstance(item.get("details"), dict):
-                        tr_entry["details"] = item["details"]
-                    cur_step["toolCalls"].append(tr_entry)
-        if cur_step["textBeforeBox"] or cur_step["thinking"] or cur_step["toolCalls"] or cur_step["textAfterBox"]:
-            # If the final step has NO toolCalls, move textBeforeBox to textAfterBox so any final thinking box sits above the final response
-            if not cur_step["toolCalls"] and cur_step["textBeforeBox"] and not cur_step["textAfterBox"]:
-                cur_step["textAfterBox"] = cur_step["textBeforeBox"]
-                cur_step["textBeforeBox"] = ""
-            steps.append(cur_step)
-
-    return {
-        "id": str(msg.get("id") or ""),
-        "role": role,
-        "text": full_text,
-        "thinking": "\n".join(t for t in thinking_parts if t),
-        "tools": tools,
-        "subagents": subagents,
-        "steps": steps,
-        "timestamp": msg.get("timestamp") or msg.get("createdAt"),
-        "usage": msg.get("usage") if isinstance(msg.get("usage"), dict) else None,
-    }
-
-
-_TASK_NOTIFICATION_RE = re.compile(
-    r"<task-notification>([\s\S]*?)</task-notification>"
-    r"(?:\s*Full transcript available at:\s*([^\r\n<]+))?",
-    re.IGNORECASE,
-)
-
-
-def _xml_tag(block: str, tag: str) -> str:
-    m = re.search(rf"<{tag}>([\s\S]*?)</{tag}>", block, re.IGNORECASE)
-    return m.group(1).strip() if m else ""
-
-
-def parse_task_notifications(text: str) -> list[dict[str, Any]]:
-    """Parse <task-notification> blocks from subagent outputs into structured dicts."""
-    if not text or "<task-notification>" not in text:
-        return []
-    results: list[dict[str, Any]] = []
-    for match in _TASK_NOTIFICATION_RE.finditer(text):
-        body = match.group(1) or ""
-        transcript_tail = (match.group(2) or "").strip()
-        usage_raw = _xml_tag(body, "usage")
-        output_file = _xml_tag(body, "output-file") or transcript_tail
-        results.append({
-            "taskId": _xml_tag(body, "task-id"),
-            "toolUseId": _xml_tag(body, "tool-use-id"),
-            "outputFile": output_file,
-            "status": _xml_tag(body, "status") or "Done",
-            "summary": _xml_tag(body, "summary"),
-            "result": _xml_tag(body, "result"),
-            "usage": {
-                "totalTokens": int(_xml_tag(usage_raw, "total_tokens") or 0) if _xml_tag(usage_raw, "total_tokens").isdigit() else 0,
-                "toolUses": int(_xml_tag(usage_raw, "tool_uses") or 0) if _xml_tag(usage_raw, "tool_uses").isdigit() else 0,
-                "contextPercent": int(_xml_tag(usage_raw, "context_percent") or 0) if _xml_tag(usage_raw, "context_percent").isdigit() else 0,
-                "durationMs": int(_xml_tag(usage_raw, "duration_ms") or 0) if _xml_tag(usage_raw, "duration_ms").isdigit() else 0,
-            },
-        })
-    return results
+_SESSION_REPOSITORY = SessionRepository()
+_TRANSCRIPT_PIPELINE = TranscriptPipeline()
 
 
 class LanternBotManager:
@@ -262,6 +49,54 @@ class LanternBotManager:
     - Full-context HTML transcript export & Subagent transcript inspection
     """
 
+    @property
+    def streaming(self) -> bool:
+        return self.turn_controller.streaming
+
+    @streaming.setter
+    def streaming(self, value: bool) -> None:
+        self.turn_controller.streaming = value
+
+    @property
+    def _turn_in_progress(self) -> bool:
+        return self.turn_controller.in_progress
+
+    @_turn_in_progress.setter
+    def _turn_in_progress(self, value: bool) -> None:
+        self.turn_controller.in_progress = value
+
+    @property
+    def turn_started_at(self) -> float:
+        return self.turn_controller.started_at
+
+    @turn_started_at.setter
+    def turn_started_at(self, value: float) -> None:
+        self.turn_controller.started_at = value
+
+    @property
+    def _active_turn_scope(self) -> str:
+        return self.turn_controller.active_scope
+
+    @_active_turn_scope.setter
+    def _active_turn_scope(self, value: str) -> None:
+        self.turn_controller.active_scope = value
+
+    @property
+    def _active_turn_session_id(self) -> str:
+        return self.turn_controller.active_session_id
+
+    @_active_turn_session_id.setter
+    def _active_turn_session_id(self, value: str) -> None:
+        self.turn_controller.active_session_id = value
+
+    @property
+    def _active_turn_session_file(self) -> Optional[Path]:
+        return self.turn_controller.active_session_file
+
+    @_active_turn_session_file.setter
+    def _active_turn_session_file(self, value: Optional[Path]) -> None:
+        self.turn_controller.active_session_file = value
+
     def __init__(
         self,
         root: Path,
@@ -276,6 +111,12 @@ class LanternBotManager:
         client_session_id: str = "",
         parent_bot: Optional["LanternBotManager"] = None,
         access_scope: str = "local",
+        session_repository: Optional[SessionRepository] = None,
+        session_service: Optional[SessionService] = None,
+        session_sharing_service: Optional[SessionSharingService] = None,
+        transcript_pipeline: Optional[TranscriptPipeline] = None,
+        context_builder: Optional[ContextBuilder] = None,
+        turn_controller: Optional[TurnController] = None,
     ) -> None:
         self.root = Path(root).resolve()
         self.access_scope = "lan" if str(access_scope or "").strip().lower() == "lan" else "local"
@@ -295,9 +136,7 @@ class LanternBotManager:
         self.client_session_id: str = safe_cid
         self._parent_bot: Optional["LanternBotManager"] = parent_bot
         self._child_bots: dict[str, "LanternBotManager"] = {}
-        self._shared_bots: dict[str, "LanternBotManager"] = {}
         self._running_session_bots: dict[str, "LanternBotManager"] = {}
-        self._shared_bindings: dict[str, str] = {}
         self._private_clients: set[str] = set()
         self._cached_models: dict[str, list[dict[str, Any]]] = {}
         self._session_file_cache: dict[tuple[str, float, int], dict[str, Any]] = {}
@@ -312,11 +151,43 @@ class LanternBotManager:
             self.base_session_dir = raw_sdir.parent.resolve()
         else:
             self.base_session_dir = raw_sdir
-        if self.access_scope == "lan":
-            self.session_dir = (self.base_session_dir / "lan").resolve()
+        if parent_bot is not None:
+            self.session_service = parent_bot.session_service
+            self.session_repository = self.session_service.repository
+        elif session_service is not None:
+            if session_service.base_session_dir != self.base_session_dir:
+                raise ValueError("session service base directory does not match session_dir")
+            if (
+                session_repository is not None
+                and session_service.repository is not session_repository
+            ):
+                raise ValueError("session service and repository must share one repository")
+            self.session_service = session_service
+            self.session_repository = session_service.repository
         else:
-            self.session_dir = self.base_session_dir
-        self.shared_registry_path: Path = self.base_session_dir / "lantern-shared.json"
+            self.session_repository = session_repository or SessionRepository()
+            self.session_service = SessionService(
+                self.base_session_dir,
+                repository=self.session_repository,
+            )
+        if parent_bot is not None:
+            self.session_sharing_service = parent_bot.session_sharing_service
+        elif session_sharing_service is not None:
+            if session_sharing_service.sessions is not self.session_service:
+                raise ValueError(
+                    "session sharing service must use the manager session service"
+                )
+            self.session_sharing_service = session_sharing_service
+        else:
+            self.session_sharing_service = SessionSharingService(self.session_service)
+        self._shared_bots: dict[str, "LanternBotManager"] = (
+            self.session_sharing_service.owners
+        )
+        self._shared_bindings: dict[str, str] = (
+            self.session_sharing_service.bindings
+        )
+        self.session_dir = self.session_service.scope_dir(self.access_scope)
+        self.shared_registry_path: Path = self.session_sharing_service.registry_path
         self.rebind_emit(emit)
         state_fname = f"lantern-active-{self.client_session_id}.json" if self.client_session_id else "lantern-active.json"
         self.state_path = self.session_dir / state_fname
@@ -324,6 +195,21 @@ class LanternBotManager:
         self.session_names_path = self.session_dir / "lantern-session-names.json"
         self.prefs_path = self.session_dir / "lantern-model-prefs.json"
         self.work_store = work_store
+        if parent_bot is not None:
+            self.context_builder = parent_bot.context_builder
+        elif context_builder is not None:
+            if context_builder.root != self.root:
+                raise ValueError("context builder root does not match manager root")
+            self.context_builder = context_builder
+        else:
+            self.context_builder = ContextBuilder(
+                self.root,
+                markdown_suffixes=getattr(
+                    self.work_store,
+                    "suffixes",
+                    {".md", ".markdown"},
+                ),
+            )
         self.guard_extension = Path(__file__).with_name("pi_working_copy_guard.ts").resolve()
         self.argv_override = list(argv_override) if argv_override else None
         self.request_timeout = max(1.0, float(request_timeout))
@@ -333,16 +219,36 @@ class LanternBotManager:
         )
         self.selection_initialized: set[str] = set()
         self.lock = threading.RLock()
-        self.write_lock = threading.Lock()
-        self.turn_lock = threading.RLock()
+        self.runtime = PiRuntime()
+        self.transcript_pipeline = (
+            parent_bot.transcript_pipeline
+            if parent_bot is not None
+            else (
+                transcript_pipeline
+                if transcript_pipeline is not None
+                else TranscriptPipeline()
+            )
+        )
+        # Each manager owns one independent runtime/turn controller. Child tabs
+        # share durable session services but never share active-turn state.
+        if (
+            turn_controller is not None
+            and turn_controller.default_scope != self.access_scope
+        ):
+            raise ValueError(
+                "turn controller default scope does not match manager access scope"
+            )
+        self.turn_controller = turn_controller or TurnController(
+            default_scope=self.access_scope
+        )
+        self.turn_lock = self.turn_controller.lock
         self.turn_rel: Optional[str] = None
         self.turn_last_hash: Optional[str] = None
-        self.turn_started_at: float = 0.0
+        self.turn_started_at = 0.0
         self._turn_extra_locked_rels: dict[str, Optional[str]] = {}
         self.proc: Optional[subprocess.Popen[str]] = None
         self.reader: Optional[threading.Thread] = None
         self.stderr_reader: Optional[threading.Thread] = None
-        self.pending: dict[str, _Pending] = {}
         self.stderr_tail: deque[str] = deque(maxlen=120)
         self.last_state: dict[str, Any] = {}
         self.streaming = False
@@ -350,7 +256,7 @@ class LanternBotManager:
         self._turn_in_progress = False
         self.thinking_level: str = "medium"
         self.tool_preset: str = "full"
-        self.steer_queue: deque[dict[str, Any]] = deque()
+        self.steer_queue = self.turn_controller.steer_queue
         self.unsupported_cli_flags: set[str] = set()
         self._cli_probed: bool = False
         self._session_messages: list[dict[str, Any]] = []
@@ -389,39 +295,11 @@ class LanternBotManager:
 
     @staticmethod
     def _atomic_write_text(target: Path, content: str) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=f".{target.stem}-", suffix=".tmp", dir=str(target.parent))
-        tmp_path = Path(tmp)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(content)
-                fh.flush()
-                try:
-                    os.fsync(fh.fileno())
-                except OSError:
-                    pass
-            for attempt in range(8):
-                try:
-                    os.replace(tmp_path, target)
-                    tmp_path = None
-                    break
-                except (PermissionError, OSError):
-                    if attempt == 7:
-                        raise
-                    time.sleep(0.025 * (attempt + 1))
-        finally:
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+        """Compatibility wrapper; durable session writes belong to SessionRepository."""
+        _SESSION_REPOSITORY.atomic_write_text(target, content)
 
     def _scope_session_dir(self, scope: Optional[str] = None) -> Path:
-        eff = str(scope or self.access_scope or "local").strip().lower()
-        base = getattr(self, "base_session_dir", self.session_dir)
-        if eff == "lan":
-            return (base / "lan").resolve()
-        return base
+        return self.session_service.scope_dir(scope, default=self.access_scope)
 
     def _scope_cwd(self, scope: Optional[str] = None) -> Path:
         eff = str(scope or self.access_scope or "local").strip().lower()
@@ -448,7 +326,7 @@ class LanternBotManager:
                     if alt.is_file():
                         cand_path = alt
                 if cand_path and cand_path.is_file():
-                    self._atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+                    self.session_repository.atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
                     self._switched_session_override = {"sessionId": sid or cand_path.stem, "sessionFile": str(cand_path)}
                     self.last_state["sessionId"] = sid or cand_path.stem
                     self.last_state["sessionFile"] = str(cand_path)
@@ -486,7 +364,7 @@ class LanternBotManager:
         prefs.update(patch)
         try:
             with self.lock:
-                self._atomic_write_text(self.prefs_path, json.dumps(prefs, ensure_ascii=False, indent=2) + "\n")
+                self.session_repository.atomic_write_text(self.prefs_path, json.dumps(prefs, ensure_ascii=False, indent=2) + "\n")
         except Exception:
             pass
         return prefs
@@ -841,84 +719,36 @@ class LanternBotManager:
         return f"{eff_scope}:{cid}"
 
     def shared_sessions(self) -> dict[str, str]:
-        """Read <base_session_dir>/lantern-shared.json mapping shared localhost sessionId -> file path."""
+        """Return the sanitized localhost sessions currently shared with LAN."""
         root_bot = self._parent_bot or self
-        reg_path = root_bot.shared_registry_path
-        if not reg_path.is_file():
-            return {}
-        try:
-            raw = json.loads(reg_path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                return {}
-            out: dict[str, str] = {}
-            local_sdir = root_bot._scope_session_dir("local")
-            for k, v in raw.items():
-                sid = str(k or "").strip()
-                spath = str(v or "").strip()
-                if not sid:
-                    continue
-                cand = Path(spath) if spath else (local_sdir / f"{sid}.jsonl")
-                if not cand.is_file():
-                    alt = local_sdir / f"{sid}.jsonl"
-                    if alt.is_file():
-                        cand = alt
-                if cand.is_file():
-                    out[sid] = str(cand.resolve())
-            return out
-        except Exception:
-            return {}
+        return root_bot.session_sharing_service.load_registry()
 
     def _save_shared_sessions(self, mapping: dict[str, str]) -> None:
+        """Compatibility wrapper for durable shared-session registry writes."""
         root_bot = self._parent_bot or self
-        self._atomic_write_text(
-            root_bot.shared_registry_path,
-            json.dumps(mapping, ensure_ascii=False, indent=2) + "\n",
+        root_bot.session_sharing_service.save_registry(mapping)
+
+    def _extract_session_id_from_file(self, fpath: Path) -> str:
+        """Compatibility wrapper; session identity parsing belongs to SessionRepository."""
+        return self.session_repository.extract_session_id(fpath)
+
+    def _find_session_file_in_dir(
+        self,
+        sdir: Path,
+        session_id: str = "",
+        session_path: str = "",
+    ) -> Optional[Path]:
+        resolved_dir = Path(sdir).resolve(strict=False)
+        scope = (
+            "lan"
+            if resolved_dir == self.session_service.scope_dir("lan")
+            else "local"
         )
-
-    @staticmethod
-    def _extract_session_id_from_file(fpath: Path) -> str:
-        sid = fpath.stem
-        try:
-            if fpath.is_file():
-                with fpath.open("r", encoding="utf-8", errors="replace") as fh:
-                    for idx, line in enumerate(fh):
-                        if idx > 10:
-                            break
-                        line = line.strip()
-                        if not line:
-                            continue
-                        obj = json.loads(line)
-                        if isinstance(obj, dict):
-                            if obj.get("type") == "session" and obj.get("id"):
-                                return str(obj["id"]).strip()
-                            if obj.get("sessionId"):
-                                return str(obj["sessionId"]).strip()
-        except Exception:
-            pass
-        return sid
-
-    def _find_session_file_in_dir(self, sdir: Path, session_id: str = "", session_path: str = "") -> Optional[Path]:
-        if session_path:
-            try:
-                cp = Path(session_path).expanduser().resolve()
-                if cp.is_file() and cp.parent.resolve() == sdir.resolve():
-                    return cp
-            except Exception:
-                pass
-        clean_id = str(session_id or "").strip()
-        if not clean_id and session_path:
-            clean_id = Path(session_path).stem
-        if not clean_id or not sdir.is_dir():
-            return None
-        direct = (sdir / f"{clean_id}.jsonl").resolve()
-        if direct.is_file():
-            return direct
-        for fp in sorted(sdir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True):
-            if fp.stem == clean_id or fp.stem.endswith(f"_{clean_id}"):
-                return fp.resolve()
-            if self._extract_session_id_from_file(fp) == clean_id:
-                return fp.resolve()
-        return None
+        return self.session_service.find_file(
+            scope,
+            session_id=session_id,
+            session_path=session_path,
+        )
 
     def _materialize_session_file_if_needed(self, bot_inst: "LanternBotManager", sdir: Path, session_id: str) -> Path:
         existing = self._find_session_file_in_dir(sdir, session_id, bot_inst._saved_session_file() or "")
@@ -952,7 +782,7 @@ class LanternBotManager:
                 "message": m,
             }, ensure_ascii=False, separators=(",", ":")))
             prev_id = eid
-        self._atomic_write_text(target, "\n".join(lines_out) + "\n")
+        self.session_repository.atomic_write_text(target, "\n".join(lines_out) + "\n")
         return target
 
     def set_session_shared(
@@ -1326,17 +1156,7 @@ class LanternBotManager:
             return cur_bot
 
     def _load_session_names(self, scope: Optional[str] = None) -> dict[str, str]:
-        sdir = self._scope_session_dir(scope)
-        names_file = sdir / "lantern-session-names.json"
-        if not names_file.is_file():
-            return {}
-        try:
-            raw = json.loads(names_file.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                return {str(k): str(v) for k, v in raw.items() if str(v).strip()}
-        except Exception:
-            pass
-        return {}
+        return self.session_service.load_names(scope or self.access_scope)
 
     def rename_session(
         self,
@@ -1349,34 +1169,20 @@ class LanternBotManager:
     ) -> dict[str, Any]:
         root_bot = self._parent_bot or self
         clean_id = str(session_id or "").strip()
-        clean_name = str(name or "").strip()[:120]
-        if clean_name.startswith("[Lan]-"):
-            clean_name = clean_name[len("[Lan]-"):].strip()
-        target_scope = str(scope or "").strip().lower()
-        if target_scope not in ("local", "lan"):
-            lan_sdir = root_bot._scope_session_dir("lan")
-            if session_path and Path(session_path).expanduser().resolve().is_relative_to(lan_sdir):
-                target_scope = "lan"
-            elif root_bot._find_session_file_in_dir(lan_sdir, clean_id, session_path) is not None and root_bot._find_session_file_in_dir(root_bot._scope_session_dir("local"), clean_id, session_path) is None:
-                target_scope = "lan"
-            else:
-                target_scope = self.access_scope or "local"
-        sdir = root_bot._scope_session_dir(target_scope)
-        names_file = sdir / "lantern-session-names.json"
+        target_scope = root_bot.session_service.infer_scope(
+            requested_scope=scope,
+            session_id=clean_id,
+            session_path=session_path,
+            default_scope=self.access_scope or "local",
+        )
         with root_bot.lock:
-            names = root_bot._load_session_names(target_scope)
-            if clean_id:
-                if clean_name:
-                    names[clean_id] = clean_name
-                else:
-                    names.pop(clean_id, None)
-            if session_path:
-                stem = Path(session_path).stem
-                if clean_name:
-                    names[stem] = clean_name
-                else:
-                    names.pop(stem, None)
-            self._atomic_write_text(names_file, json.dumps(names, ensure_ascii=False, indent=2) + "\n")
+            renamed = root_bot.session_service.rename_metadata(
+                target_scope,
+                session_id=clean_id,
+                name=name,
+                session_path=session_path,
+            )
+        clean_name = renamed.name
         list_sc = str(viewer_scope or scope or self.access_scope or "local").strip().lower()
         try:
             root_bot._raw_emit({"type": "chat_sessions_changed", "sessionId": clean_id})
@@ -1403,18 +1209,13 @@ class LanternBotManager:
         promote direct children to root sessions without modifying their mtime."""
         root_bot = self._parent_bot or self
         clean_id = str(session_id or "").strip()
-        target_scope = str(scope or "").strip().lower()
-        lan_sdir = root_bot._scope_session_dir("lan")
-        local_sdir = root_bot._scope_session_dir("local")
-        if target_scope not in ("local", "lan"):
-            if session_path and Path(session_path).expanduser().resolve().is_relative_to(lan_sdir):
-                target_scope = "lan"
-            elif root_bot._find_session_file_in_dir(lan_sdir, clean_id, session_path) is not None and root_bot._find_session_file_in_dir(local_sdir, clean_id, session_path) is None:
-                target_scope = "lan"
-            else:
-                target_scope = self.access_scope or "local"
+        target_scope = root_bot.session_service.infer_scope(
+            requested_scope=scope,
+            session_id=clean_id,
+            session_path=session_path,
+            default_scope=self.access_scope or "local",
+        )
         sdir = root_bot._scope_session_dir(target_scope)
-        names_file = sdir / "lantern-session-names.json"
         cur_sid = self.current_session_id()
         deleted_ids: set[str] = {clean_id} if clean_id else set()
         deleted_files: list[str] = []
@@ -1462,7 +1263,7 @@ class LanternBotManager:
                                     hdr.pop("parentSessionId", None)
                                     hdr.pop("forkTurn", None)
                                     raw_lines[0] = json.dumps(hdr, ensure_ascii=False, separators=(",", ":"))
-                                    self._atomic_write_text(fp, "\n".join(raw_lines) + "\n")
+                                    self.session_repository.atomic_write_text(fp, "\n".join(raw_lines) + "\n")
                                     os.utime(fp, (orig_stat.st_atime, orig_stat.st_mtime))
                         except Exception:
                             pass
@@ -1495,17 +1296,13 @@ class LanternBotManager:
                         deleted_files.append(str(fp))
                 except Exception:
                     pass
-            names = root_bot._load_session_names(target_scope)
-            changed_names = False
-            for k in list(names.keys()):
-                if k in deleted_ids or (session_path and k == Path(session_path).stem):
-                    names.pop(k, None)
-                    changed_names = True
-            if changed_names:
-                try:
-                    self._atomic_write_text(names_file, json.dumps(names, ensure_ascii=False, indent=2) + "\n")
-                except Exception:
-                    pass
+            aliases = set(deleted_ids)
+            if session_path:
+                aliases.add(Path(session_path).stem)
+            try:
+                root_bot.session_service.remove_metadata(target_scope, aliases)
+            except Exception:
+                pass
             reg = root_bot.shared_sessions()
             reg_changed = False
             for del_sid in deleted_ids:
@@ -1949,7 +1746,7 @@ class LanternBotManager:
 
     def _reset_tool_scope(self) -> None:
         with self.turn_lock:
-            self._turn_in_progress = False
+            self.turn_controller.finish(clear_identity=False)
             # Do not downgrade shared work_store scope to 'lan' if another tab's bot is actively in a local turn
             any_local_turn = any(
                 b is not self and b._turn_in_progress and b._active_turn_scope == "local"
@@ -1988,61 +1785,8 @@ class LanternBotManager:
 
     @staticmethod
     def _repair_pi_session_file(path: Path) -> bool:
-        """Validate and auto-repair a Pi session .jsonl file. Removes any corrupted
-        lines (such as malformed non-Pi entries missing id/parentId) and promotes a buried
-        session header if needed to prevent 'Error: Session file is not a valid pi session'."""
-        try:
-            if not path.is_file() or path.stat().st_size == 0:
-                return False
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                raw_lines = [l.strip() for l in fh if l.strip()]
-            if not raw_lines:
-                return False
-            header_idx = -1
-            for idx, l in enumerate(raw_lines):
-                try:
-                    obj = json.loads(l)
-                    if isinstance(obj, dict) and obj.get("type") == "session":
-                        header_idx = idx
-                        break
-                except Exception:
-                    continue
-            if header_idx < 0:
-                return False
-            valid_lines = [raw_lines[header_idx]]
-            modified = header_idx != 0
-            for idx, l in enumerate(raw_lines):
-                if idx == header_idx:
-                    continue
-                try:
-                    obj = json.loads(l)
-                    if not isinstance(obj, dict):
-                        modified = True
-                        continue
-                    otype = obj.get("type")
-                    if otype == "session":
-                        modified = True
-                        continue
-                    if otype == "message":
-                        if "id" not in obj and "parentId" not in obj:
-                            modified = True
-                            continue
-                    elif otype not in (
-                        "model_change", "thinking_level_change", "usage",
-                        "compaction", "context_edit", "branch_summary",
-                        "custom", "custom_message", "label", "session_info"
-                    ):
-                        modified = True
-                        continue
-                    valid_lines.append(l)
-                except Exception:
-                    modified = True
-                    continue
-            if modified:
-                LanternBotManager._atomic_write_text(path, "\n".join(valid_lines) + "\n")
-            return True
-        except Exception:
-            return False
+        """Compatibility wrapper; JSONL repair belongs to SessionRepository."""
+        return _SESSION_REPOSITORY.repair_session_file(path)
 
     def _clear_session_file(self) -> None:
         with self.lock:
@@ -2051,7 +1795,7 @@ class LanternBotManager:
                 if self.state_path.is_file():
                     raw = json.loads(self.state_path.read_text(encoding="utf-8"))
                     raw["sessionFile"] = ""
-                    self._atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+                    self.session_repository.atomic_write_text(self.state_path, json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
             except Exception:
                 pass
 
@@ -2088,7 +1832,7 @@ class LanternBotManager:
                             "sessionFile": str(path),
                         }
                 return ""
-            if not self._repair_pi_session_file(path):
+            if not self.session_repository.repair_session_file(path):
                 try:
                     bak = path.with_suffix(f".corrupted-{int(time.time())}.bak")
                     path.rename(bak)
@@ -2125,44 +1869,9 @@ class LanternBotManager:
         safe_sid = re.sub(r"[^A-Za-z0-9._-]+", "-", sid).strip("-") or "default-session"
         return (self.session_dir / f"{safe_sid}.jsonl").resolve()
 
-    _GLOBAL_JSONL_CACHE: dict[tuple[str, float, int], list[dict[str, Any]]] = {}
-
-    @staticmethod
-    def _load_messages_from_jsonl(jsonl_path: Optional[Path]) -> list[dict[str, Any]]:
-        if not jsonl_path or not jsonl_path.is_file():
-            return []
-        try:
-            st = jsonl_path.stat()
-            ckey = (str(jsonl_path.resolve()), st.st_mtime, st.st_size)
-            cached = LanternBotManager._GLOBAL_JSONL_CACHE.get(ckey)
-            if cached is not None:
-                return [dict(m) for m in cached]
-        except Exception:
-            ckey = None
-        loaded: list[dict[str, Any]] = []
-        try:
-            with jsonl_path.open("r", encoding="utf-8", errors="replace") as fh:
-                for raw_line in fh:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    msg = obj.get("message") if isinstance(obj.get("message"), dict) else obj
-                    role = str(msg.get("role") or "")
-                    if role in ("user", "assistant", "toolResult", "tool"):
-                        loaded.append(dict(msg))
-        except Exception:
-            pass
-        if ckey is not None:
-            if len(LanternBotManager._GLOBAL_JSONL_CACHE) > 128:
-                LanternBotManager._GLOBAL_JSONL_CACHE.clear()
-            LanternBotManager._GLOBAL_JSONL_CACHE[ckey] = [dict(m) for m in loaded]
-        return loaded
+    def _load_messages_from_jsonl(self, jsonl_path: Optional[Path]) -> list[dict[str, Any]]:
+        """Compatibility wrapper; JSONL parsing/cache belong to SessionRepository."""
+        return self.session_repository.load_messages(jsonl_path)
 
     def _append_message_to_session_jsonl(
         self,
@@ -2317,9 +2026,9 @@ class LanternBotManager:
             }
             serialized = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
             try:
-                self._atomic_write_text(self.state_path, serialized)
+                self.session_repository.atomic_write_text(self.state_path, serialized)
                 if session_file and self.latest_state_path != self.state_path:
-                    self._atomic_write_text(self.latest_state_path, serialized)
+                    self.session_repository.atomic_write_text(self.latest_state_path, serialized)
             except Exception:
                 pass
 
@@ -2526,13 +2235,13 @@ class LanternBotManager:
         with self.lock:
             if self.closed:
                 raise RuntimeError("Lanbot manager is closed")
-            if self.proc is not None and self.proc.poll() is None:
+            if self.runtime.is_running(self.proc):
                 return
             self._probe_cli_flags_if_needed()
             self.session_dir.mkdir(parents=True, exist_ok=True)
             try:
                 for sf in list(self.session_dir.glob("*.jsonl")):
-                    if not self._repair_pi_session_file(sf):
+                    if not self.session_repository.repair_session_file(sf):
                         # Only quarantine if the file is not valid JSON message records either
                         loaded_check = self._load_messages_from_jsonl(sf)
                         if not loaded_check:
@@ -2542,14 +2251,9 @@ class LanternBotManager:
                                 pass
             except Exception:
                 pass
-            # On Windows, use STARTUPINFO(SW_HIDE) instead of CREATE_NO_WINDOW so child
-            # processes keep a valid hidden console station; this prevents MSYS2/Git Bash
-            # fork() from failing with exit code 0xC0000142 (STATUS_DLL_INIT_FAILED).
-            startupinfo = None
-            if os.name == "nt" and hasattr(subprocess, "STARTUPINFO"):
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
-                startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            # STARTUPINFO(SW_HIDE), rather than CREATE_NO_WINDOW, preserves the
+            # hidden console station required by MSYS2/Git Bash child processes.
+            startupinfo = self.runtime.hidden_startupinfo()
             from .terminal import _strip_python_venv_env
             child_env = _strip_python_venv_env(dict(os.environ))
             child_env["PYTHONIOENCODING"] = "utf-8"
@@ -2561,25 +2265,13 @@ class LanternBotManager:
             max_attempts = 4
             for attempt in range(max_attempts):
                 cmd = self._command()
-                proc = subprocess.Popen(
+                proc = self.runtime.spawn(
                     cmd,
                     cwd=str(self.root),
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    startupinfo=startupinfo,
                     env=child_env,
+                    startupinfo=startupinfo,
                 )
-                early_code = None
-                for _ in range(8):
-                    early_code = proc.poll()
-                    if early_code is not None:
-                        break
-                    time.sleep(0.04)
+                early_code = self.runtime.wait_for_early_exit(proc)
                 if early_code is not None and early_code != 0:
                     err_lines = []
                     try:
@@ -2602,7 +2294,7 @@ class LanternBotManager:
                             try:
                                 bp = Path(bad_target)
                                 if bp.is_file():
-                                    if not self._repair_pi_session_file(bp):
+                                    if not self.session_repository.repair_session_file(bp):
                                         bp.rename(bp.with_suffix(f".corrupted-{int(time.time())}.bak"))
                             except Exception:
                                 pass
@@ -2628,24 +2320,9 @@ class LanternBotManager:
         except Exception:
             pass
 
-    @staticmethod
-    def _extract_stream_deltas(event: dict[str, Any]) -> tuple[str, str]:
-        """Return (text_delta, thinking_delta) from a Pi RPC stream event."""
-        text_delta = ""
-        thinking_delta = ""
-        ev_type = str(event.get("type") or "")
-        if ev_type in ("message_update", "assistant_delta") and isinstance(event.get("delta"), str):
-            text_delta = event["delta"]
-        elif ev_type == "thinking_delta" and isinstance(event.get("delta"), str):
-            thinking_delta = event["delta"]
-        inner = event.get("assistantMessageEvent") or event.get("event")
-        if isinstance(inner, dict):
-            itype = str(inner.get("type") or "")
-            if itype == "text_delta":
-                text_delta = str(inner.get("delta") or inner.get("text") or text_delta)
-            elif itype in ("thinking_delta", "reasoning_delta"):
-                thinking_delta = str(inner.get("delta") or inner.get("thinking") or inner.get("text") or thinking_delta)
-        return text_delta, thinking_delta
+    def _extract_stream_deltas(self, event: dict[str, Any]) -> tuple[str, str]:
+        """Compatibility wrapper; Pi event-shape logic belongs to PiRuntime."""
+        return self.runtime.extract_stream_deltas(event)
 
     def _build_turn_assistant_message(self, raw_msg: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         base = dict(raw_msg) if isinstance(raw_msg, dict) else {}
@@ -2747,25 +2424,15 @@ class LanternBotManager:
             return
         try:
             for raw in proc.stdout:
-                line = raw.rstrip("\r\n")
-                if not line:
+                decoded = self.runtime.decode_line(raw)
+                if decoded.warning_line:
+                    self.emit({"type": "chat_protocol_warning", "line": decoded.warning_line})
                     continue
-                try:
-                    event = json.loads(line)
-                except Exception:
-                    self.emit({"type": "chat_protocol_warning", "line": line[:2000]})
+                event = decoded.event
+                if event is None:
                     continue
-                if not isinstance(event, dict):
+                if self.runtime.claim_response(event):
                     continue
-                req_id = str(event.get("id") or "")
-                pending = None
-                if event.get("type") == "response" and req_id:
-                    with self.lock:
-                        pending = self.pending.pop(req_id, None)
-                    if pending is not None:
-                        pending.response = event
-                        pending.event.set()
-                        continue
                 typ = str(event.get("type") or "")
                 if typ == "agent_start":
                     if not self._turn_assistant_saved and (self._turn_stream_text or self._turn_stream_tools or self._turn_stream_blocks):
@@ -2831,7 +2498,7 @@ class LanternBotManager:
                         if not self._active_turn_session_id:
                             self._active_turn_session_id = self.current_session_id()
                             self._active_turn_session_file = self._resolve_session_jsonl_path(session_id=self._active_turn_session_id)
-                    txt_d, think_d = self._extract_stream_deltas(event)
+                    txt_d, think_d = self.runtime.extract_stream_deltas(event)
                     if txt_d:
                         self._subturn_stream_text.append(txt_d)
                     if think_d:
@@ -3041,7 +2708,7 @@ class LanternBotManager:
                 if bad_target:
                     try:
                         bp = Path(bad_target)
-                        if bp.is_file() and not self._repair_pi_session_file(bp):
+                        if bp.is_file() and not self.session_repository.repair_session_file(bp):
                             bp.rename(bp.with_suffix(f".corrupted-{int(time.time())}.bak"))
                     except Exception:
                         pass
@@ -3051,38 +2718,27 @@ class LanternBotManager:
             if newly_unsupported:
                 setattr(error, "_retry_without_flags", True)
             with self.lock:
-                is_current_proc = (self.proc is proc)
-                waiting = list(self.pending.values()) if is_current_proc else []
+                is_current_proc = self.proc is proc
                 if is_current_proc:
-                    self.pending.clear()
                     self.proc = None
-            if not is_current_proc:
-                return
-            for item in waiting:
-                item.error = error
-                item.event.set()
-            self.streaming = False
-            if newly_unsupported or is_bad_session:
-                threading.Thread(target=self.ensure_started, daemon=True).start()
-            else:
-                self.emit({"type": "chat_process_exit", "exitCode": code, "stderr": stderr_hint})
+            if is_current_proc:
+                self.runtime.fail_all(error)
+                self.streaming = False
+                if newly_unsupported or is_bad_session:
+                    threading.Thread(target=self.ensure_started, daemon=True).start()
+                else:
+                    self.emit({
+                        "type": "chat_process_exit",
+                        "exitCode": code,
+                        "stderr": stderr_hint,
+                    })
 
     def send_fire_and_forget(self, payload: dict[str, Any]) -> bool:
-        """Send a payload to Pi stdin that does not expect a response frame
-        (e.g. extension_ui_response). Prevents RPC timeout crashes (Issue 15)."""
+        """Send a Pi control frame that does not expect a response."""
         self.ensure_started()
         with self.lock:
             proc = self.proc
-        if not proc or not proc.stdin:
-            return False
-        try:
-            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with self.write_lock:
-                proc.stdin.write(raw)
-                proc.stdin.flush()
-            return True
-        except Exception:
-            return False
+        return self.runtime.try_send(proc, payload)
 
     def respond_extension_ui(self, request_id: str, value: Any) -> dict[str, Any]:
         ok = self.send_fire_and_forget({
@@ -3100,41 +2756,18 @@ class LanternBotManager:
 
         self.ensure_started()
         payload = {k: v for k, v in command.items() if k != "_retried_flags"}
-        req_id = str(payload.get("id") or uuid4().hex)
-        payload["id"] = req_id
-        pending = _Pending(threading.Event())
-        with self.lock:
-            self.pending[req_id] = pending
-            proc = self.proc
-        if not proc or not proc.stdin:
-            with self.lock:
-                self.pending.pop(req_id, None)
-            raise RuntimeError("LanternBot runtime stdin unavailable")
-        try:
-            raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-            with self.write_lock:
-                proc.stdin.write(raw)
-                proc.stdin.flush()
-        except Exception:
-            with self.lock:
-                self.pending.pop(req_id, None)
-            raise
         wait = self.request_timeout if timeout is None else max(0.1, float(timeout))
-        if not pending.event.wait(wait):
-            with self.lock:
-                self.pending.pop(req_id, None)
-            raise TimeoutError(f"LanternBot runtime request timed out: {payload.get('type')}")
-        if pending.error:
-            if getattr(pending.error, "_retry_without_flags", False) and not command.get("_retried_flags"):
+        with self.lock:
+            proc = self.proc
+        try:
+            return self.runtime.request(proc, payload, timeout=wait)
+        except Exception as error:
+            if getattr(error, "_retry_without_flags", False) and not command.get("_retried_flags"):
                 self.stderr_tail.clear()
                 retry_cmd = dict(command)
                 retry_cmd["_retried_flags"] = True
                 return self.request(retry_cmd, timeout=timeout)
-            raise pending.error
-        response = pending.response or {}
-        if response.get("success") is False:
-            raise RuntimeError(str(response.get("error") or f"LanternBot runtime failed: {payload.get('type')}"))
-        return response
+            raise
 
     def _record_event_usage(self, event: dict[str, Any]) -> None:
         message = event.get("message") if isinstance(event.get("message"), dict) else {}
@@ -3352,79 +2985,19 @@ class LanternBotManager:
         return data
 
     @staticmethod
-    def _message_to_chronological_blocks(item: dict[str, Any]) -> list[dict[str, Any]]:
-        content = item.get("content")
-        if isinstance(content, list):
-            return [dict(b) if isinstance(b, dict) else {"type": "text", "text": str(b)} for b in content]
-        struct = extract_message_structured(item)
-        blocks: list[dict[str, Any]] = []
-        if struct["thinking"]:
-            blocks.append({"type": "thinking", "thinking": struct["thinking"]})
-        if struct["text"] and struct["tools"]:
-            blocks.append({"type": "text", "text": struct["text"]})
-        for t in struct["tools"]:
-            if "result" in t:
-                blocks.append({
-                    "type": "toolResult",
-                    "toolCallId": t.get("id", ""),
-                    "toolName": t.get("name", "tool"),
-                    "content": t.get("result", ""),
-                    "isError": bool(t.get("isError")),
-                })
-            else:
-                blocks.append({
-                    "type": "toolCall",
-                    "id": t.get("id", ""),
-                    "name": t.get("name", "tool"),
-                    "arguments": t.get("arguments") or {},
-                })
-        if struct["text"] and not struct["tools"]:
-            blocks.append({"type": "text", "text": struct["text"]})
-        return blocks
+    def _message_to_chronological_blocks(
+        item: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Compatibility wrapper for existing callers and extensions."""
+        return _TRANSCRIPT_PIPELINE.message_to_chronological_blocks(item)
 
     @classmethod
-    def _coalesce_transcript_list(cls, raw_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Coalesce consecutive assistant / toolResult sub-turns into a single unified assistant
-        message per user prompt while strictly preserving chronological block order."""
-        out: list[dict[str, Any]] = []
-        for item in raw_list:
-            if not isinstance(item, dict):
-                continue
-            role = str(item.get("role") or "assistant")
-            struct = extract_message_structured(item)
-            if role in ("toolResult", "tool"):
-                tr_block: dict[str, Any] = {
-                    "type": "toolResult",
-                    "toolCallId": str(item.get("toolCallId") or item.get("toolUseId") or ""),
-                    "toolName": str(item.get("toolName") or item.get("name") or "result"),
-                    "content": struct["text"],
-                    "isError": bool(item.get("isError")),
-                }
-                if isinstance(item.get("details"), dict):
-                    tr_block["details"] = item["details"]
-                if out and str(out[-1].get("role") or "") == "assistant":
-                    prev_blocks = cls._message_to_chronological_blocks(out[-1])
-                    prev_blocks.append(tr_block)
-                    updated = dict(out[-1])
-                    updated["content"] = prev_blocks
-                    updated.pop("steps", None)
-                    out[-1] = updated
-                continue
-            if role == "assistant":
-                if not struct["text"] and not struct["thinking"] and not struct["tools"] and not item.get("errorMessage"):
-                    continue
-                if out and str(out[-1].get("role") or "") == "assistant":
-                    prev_blocks = cls._message_to_chronological_blocks(out[-1])
-                    new_blocks = cls._message_to_chronological_blocks(item)
-                    updated = dict(out[-1])
-                    updated["content"] = prev_blocks + new_blocks
-                    updated.pop("steps", None)
-                    if isinstance(item.get("usage"), dict):
-                        updated["usage"] = item["usage"]
-                    out[-1] = updated
-                    continue
-            out.append(dict(item))
-        return out
+    def _coalesce_transcript_list(
+        cls,
+        raw_list: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Compatibility wrapper for existing callers and extensions."""
+        return _TRANSCRIPT_PIPELINE.coalesce(raw_list)
 
     @classmethod
     def _reconcile_transcript(
@@ -3432,24 +3005,15 @@ class LanternBotManager:
         rpc_msgs: list[dict[str, Any]],
         local_msgs: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        c_rpc = cls._coalesce_transcript_list(rpc_msgs)
-        c_local = cls._coalesce_transcript_list(local_msgs)
-        if not c_local:
-            return c_rpc
-        if not c_rpc:
-            return c_local
-        rpc_assistant_count = sum(1 for m in c_rpc if str(m.get("role") or "") == "assistant")
-        local_assistant_count = sum(1 for m in c_local if str(m.get("role") or "") == "assistant")
-        if local_assistant_count > rpc_assistant_count or len(c_local) > len(c_rpc):
-            return c_local
-        return c_rpc
+        """Compatibility wrapper for existing callers and extensions."""
+        return _TRANSCRIPT_PIPELINE.reconcile(rpc_msgs, local_msgs)
 
     def get_messages(self) -> list[dict[str, Any]]:
         with self.lock:
             if self._ephemeral_new_chat and not self._session_messages and not self.streaming:
                 return []
             if self._switched_session_override and not self.streaming:
-                return self._coalesce_transcript_list(self._session_messages)
+                return self.transcript_pipeline.coalesce(self._session_messages)
         rpc_msgs: list[dict[str, Any]] = []
         try:
             with self.lock:
@@ -3473,8 +3037,8 @@ class LanternBotManager:
                 if disk_msgs:
                     self._session_messages = disk_msgs
             if self._switched_session_override:
-                return self._coalesce_transcript_list(self._session_messages)
-            merged = self._reconcile_transcript(rpc_msgs, self._session_messages)
+                return self.transcript_pipeline.coalesce(self._session_messages)
+            merged = self.transcript_pipeline.reconcile(rpc_msgs, self._session_messages)
             if len(merged) > len(self._session_messages):
                 for m in merged[len(self._session_messages):]:
                     self._append_message_to_session_jsonl(m)
@@ -3488,120 +3052,26 @@ class LanternBotManager:
         max_bytes: int = 512_000,
         tool_preview_chars: int = 1200,
     ) -> dict[str, Any]:
-        """Return a bounded slice of conversation history (by both message count and byte budget)
-        with oversized tool outputs replaced by lightweight previews in the transport copy only.
-        Never mutates self._session_messages or disk JSONL."""
-        all_msgs = self.get_messages()
-        total = len(all_msgs)
-        end_idx = total if before_index is None else max(0, min(total, int(before_index)))
-        limit_messages = max(1, min(100, int(limit_messages or 24)))
-        max_bytes = max(32_000, min(4_000_000, int(max_bytes or 512_000)))
-        tool_preview_chars = max(200, int(tool_preview_chars or 1200))
+        """Return a bounded, non-destructive transcript transport page."""
+        return self.transcript_pipeline.paginate(
+            self.get_messages(),
+            before_index=before_index,
+            limit_messages=limit_messages,
+            max_bytes=max_bytes,
+            tool_preview_chars=tool_preview_chars,
+        )
 
-        collected: list[dict[str, Any]] = []
-        used_bytes = 0
-        start_idx = end_idx
-
-        for idx in range(end_idx - 1, -1, -1):
-            raw_m = all_msgs[idx]
-            if not isinstance(raw_m, dict):
-                continue
-            parsed = extract_message_structured(raw_m)
-            role = str(parsed.get("role") or raw_m.get("role") or "assistant")
-            text_val = str(parsed.get("text") or "")
-            thinking_val = str(parsed.get("thinking") or "")
-            text_truncated = False
-            full_text_len = len(text_val)
-            if full_text_len > 80_000:
-                text_val = text_val[:80_000] + f"\n\n… [Preview truncated at 80,000 / {full_text_len:,} chars]"
-                text_truncated = True
-            if len(thinking_val) > 40_000:
-                thinking_val = thinking_val[:40_000] + "\n… [Thinking preview truncated]"
-
-            tools_out: list[dict[str, Any]] = []
-            for t_idx, t in enumerate(parsed.get("tools") or []):
-                t_copy = dict(t)
-                if "result" in t_copy:
-                    res_str = str(t_copy.get("result") or "")
-                    full_len = len(res_str)
-                    if full_len > tool_preview_chars:
-                        t_copy["result"] = res_str[:tool_preview_chars]
-                        t_copy["truncated"] = True
-                        t_copy["fullLength"] = full_len
-                        t_copy["msgIndex"] = idx
-                        t_copy["toolIndex"] = t_idx
-                else:
-                    args_str = json.dumps(t_copy.get("arguments") or {}, ensure_ascii=False)
-                    if len(args_str) > tool_preview_chars:
-                        t_copy["arguments"] = args_str[:tool_preview_chars] + "… [truncated]"
-                tools_out.append(t_copy)
-
-            view_msg: dict[str, Any] = {
-                "role": role,
-                "text": text_val,
-                "thinking": thinking_val,
-                "toolCalls": tools_out,
-                "subagents": parsed.get("subagents") or [],
-                "steps": parsed.get("steps") or [],
-                "_msgIndex": idx,
-            }
-            if text_truncated:
-                view_msg["textTruncated"] = True
-                view_msg["fullTextLength"] = full_text_len
-            if isinstance(raw_m.get("usage"), dict):
-                view_msg["usage"] = raw_m["usage"]
-            if isinstance(raw_m.get("context"), dict):
-                view_msg["context"] = raw_m["context"]
-            elif role == "user":
-                raw_content = str(raw_m.get("content") or raw_m.get("text") or "")
-                if "<lantern_context>" in raw_content:
-                    view_msg["content"] = raw_content[:80_000]
-
-            item_bytes = len(json.dumps(view_msg, ensure_ascii=False).encode("utf-8"))
-            if collected and (len(collected) >= limit_messages or (used_bytes + item_bytes) > max_bytes):
-                break
-            collected.append(view_msg)
-            used_bytes += item_bytes
-            start_idx = idx
-
-        collected.reverse()
-        return {
-            "messages": collected,
-            "totalMessages": total,
-            "startIndex": start_idx,
-            "oldestIndex": start_idx,
-            "endIndex": end_idx,
-            "hasMoreOlder": start_idx > 0,
-            "olderCount": start_idx,
-            "pageBytes": used_bytes,
-        }
-
-    def get_tool_output_full(self, msg_index: int, tool_index: int = 0) -> dict[str, Any]:
-        """Fetch the full unabbreviated tool output or message text for a specific message/tool index on demand."""
-        all_msgs = self.get_messages()
-        if msg_index < 0 or msg_index >= len(all_msgs):
-            raise IndexError("Message index out of range")
-        raw_m = all_msgs[msg_index]
-        parsed = extract_message_structured(raw_m)
-        tools = parsed.get("tools") or []
-        if 0 <= tool_index < len(tools):
-            target_tool = tools[tool_index]
-            res_val = str(target_tool.get("result") or "")
-            return {
-                "ok": True,
-                "msgIndex": msg_index,
-                "toolIndex": tool_index,
-                "name": target_tool.get("name", "tool"),
-                "result": res_val,
-                "content": res_val,
-                "isError": bool(target_tool.get("isError")),
-            }
-        return {
-            "ok": True,
-            "msgIndex": msg_index,
-            "toolIndex": tool_index,
-            "text": str(parsed.get("text") or ""),
-        }
+    def get_tool_output_full(
+        self,
+        msg_index: int,
+        tool_index: int = 0,
+    ) -> dict[str, Any]:
+        """Fetch exact tool output or text from canonical history on demand."""
+        return self.transcript_pipeline.full_output(
+            self.get_messages(),
+            msg_index,
+            tool_index,
+        )
 
     def rerun_from_turn(
         self,
@@ -3680,7 +3150,7 @@ class LanternBotManager:
                         "message": m,
                     }, ensure_ascii=False, separators=(",", ":")))
                     prev_id = eid
-                self._atomic_write_text(jsonl_path, "\n".join(lines_out) + "\n")
+                self.session_repository.atomic_write_text(jsonl_path, "\n".join(lines_out) + "\n")
             except Exception:
                 pass
         try:
@@ -3873,10 +3343,7 @@ class LanternBotManager:
                 self.send_fire_and_forget({"type": "abort"})
             except Exception:
                 pass
-        self.streaming = False
-        with self.turn_lock:
-            self._turn_in_progress = False
-            self.steer_queue.clear()
+        self.turn_controller.reset(clear_queue=True, clear_identity=True)
         self._emit_work_update(final=True)
         self._reset_tool_scope()
         if skip_if_empty and not self._session_messages:
@@ -3937,10 +3404,7 @@ class LanternBotManager:
                 self.send_fire_and_forget({"type": "abort"})
             except Exception:
                 pass
-        self.streaming = False
-        with self.turn_lock:
-            self._turn_in_progress = False
-            self.steer_queue.clear()
+        self.turn_controller.reset(clear_queue=True, clear_identity=True)
         self._emit_work_update(final=True)
         self._reset_tool_scope()
         sdir = self._scope_session_dir(scope)
@@ -4017,7 +3481,7 @@ class LanternBotManager:
                 }
                 prev_id = eid
                 lines_out.append(json.dumps(rec, ensure_ascii=False, separators=(",", ":")))
-            self._atomic_write_text(fork_path, "\n".join(lines_out) + "\n")
+            self.session_repository.atomic_write_text(fork_path, "\n".join(lines_out) + "\n")
             with self.lock:
                 self._session_messages = list(prior_messages)
                 self._needs_history_hydration = bool(prior_messages)
@@ -4163,12 +3627,10 @@ class LanternBotManager:
                     b.send_fire_and_forget({"type": "abort"})
             except Exception:
                 pass
-            b.streaming = False
+            b.turn_controller.reset(clear_queue=True, clear_identity=True)
             with b.turn_lock:
-                b._turn_in_progress = False
                 b.turn_rel = None
                 b.turn_last_hash = None
-                b.steer_queue.clear()
             with b.lock:
                 b._turn_stream_text.clear()
                 b._turn_stream_thinking.clear()
@@ -4307,77 +3769,8 @@ class LanternBotManager:
 </html>"""
 
     def normalize_context(self, context: Optional[dict[str, Any]]) -> dict[str, Any]:
-        source = context if isinstance(context, dict) else {}
-        result: dict[str, Any] = {}
-        kind = str(source.get("kind") or "unknown").strip().lower()
-        if kind == "files":
-            kind = "folder"
-        result["kind"] = kind if kind in {"folder", "file", "markdown"} else "unknown"
-
-        def canonical(value: Any) -> str:
-            if isinstance(value, dict):
-                value = value.get("path") or value.get("rel") or value.get("name") or ""
-            raw = str(value or "").strip()
-            if not raw:
-                return ""
-            cleaned = raw.replace("\\", os.sep).replace("/", os.sep)
-            candidate = Path(cleaned)
-            if not candidate.is_absolute():
-                candidate = self.root / cleaned.lstrip("\\/")
-            candidate = candidate.resolve()
-            try:
-                candidate.relative_to(self.root)
-            except ValueError as exc:
-                raise ValueError("Chat context path must stay inside the configured root") from exc
-            return str(candidate)
-
-        for key in ("path", "folder"):
-            value = canonical(source.get(key))
-            if value:
-                result[key] = value
-
-        mode = str(source.get("markdownMode") or "").strip().lower()
-        if mode == "paged":
-            mode = "visual"
-        if mode in {"preview", "visual", "source"}:
-            result["markdownMode"] = mode
-        if source.get("line") not in (None, ""):
-            try:
-                line = int(source["line"])
-            except (TypeError, ValueError) as exc:
-                raise ValueError("Chat context line must be an integer") from exc
-            if line > 0:
-                result["line"] = min(line, 10_000_000)
-        selected = str(source.get("selectedText") or "")
-        if selected:
-            result["selectedText"] = selected[:8000]
-        raw_attachments = source.get("attachments")
-        if not isinstance(raw_attachments, list):
-            raw_attachments = source.get("attachmentPaths")
-        if isinstance(raw_attachments, list):
-            normalized_attachments: list[str] = []
-            seen: set[str] = set()
-            md_suffixes = getattr(self.work_store, "suffixes", {".md", ".markdown"})
-            for item in raw_attachments[:32]:
-                raw_path_val = item.get("path") or item.get("rel") or item.get("name") or "" if isinstance(item, dict) else item
-                item_source = str(item.get("source") or "").strip().lower() if isinstance(item, dict) else ""
-                raw_str = str(raw_path_val or "").strip()
-                if not raw_str:
-                    continue
-                if Path(raw_str).suffix.lower() in md_suffixes:
-                    clean_rel = raw_str.replace("\\", "/").lstrip("/")
-                    if clean_rel == ".lantern_uploads" or clean_rel.startswith(".lantern_uploads/") or item_source in {"upload", "paste", "drop", "picker"}:
-                        raise ValueError(
-                            f"Không xác định được file Markdown gốc cho bản upload/copy '{Path(raw_str).name}'. "
-                            "Hãy đính kèm hoặc kéo thả file trực tiếp từ thư mục dự án trong Lantern."
-                        )
-                value = canonical(item)
-                if value and value not in seen:
-                    seen.add(value)
-                    normalized_attachments.append(value)
-            if normalized_attachments:
-                result["attachments"] = normalized_attachments
-        return result
+        """Compatibility facade for canonical context normalization."""
+        return self.context_builder.normalize(context)
 
     def _ensure_markdown_attachment_baselines(self, normalized: Optional[dict[str, Any]]) -> list[str]:
         """Ensure md_temp baseline exists for every Markdown (.md, .markdown) attachment
@@ -4415,74 +3808,13 @@ class LanternBotManager:
 
     @staticmethod
     def _build_history_hydration_block(messages: list[dict[str, Any]]) -> str:
-        """Build a compact <conversation_history> block from prior session turns so switched
-        or forked sessions retain full conversational continuity on a fresh Pi RPC session."""
-        if not messages:
-            return ""
-        lines: list[str] = []
-        recent = messages[-16:]
-        for idx, m in enumerate(recent, 1):
-            if not isinstance(m, dict):
-                continue
-            parsed = extract_message_structured(m)
-            role = "User" if parsed.get("role") == "user" else "Assistant"
-            raw_txt = str(parsed.get("text") or "").strip()
-            ctx_m = re.search(r"<lantern_context>\s*([\s\S]*?)\s*</lantern_context>", raw_txt)
-            ctx_file = ""
-            if ctx_m:
-                pm = re.search(r"(?:logicalPath|path):\s*([^\r\n]+)", ctx_m.group(1))
-                if pm:
-                    ctx_file = pm.group(1).strip()
-            req_m = re.search(r"<user_request>\s*([\s\S]*?)\s*</user_request>", raw_txt)
-            clean_txt = (req_m.group(1).strip() if req_m else raw_txt)[:2500]
-            if clean_txt:
-                ctx_tag = f" (file open during this turn: {ctx_file})" if (role == "User" and ctx_file) else ""
-                lines.append(f"[Turn {idx} - {role}{ctx_tag}]:\n{clean_txt}")
-        if not lines:
-            return ""
-        return "<conversation_history>\n" + "\n\n".join(lines) + "\n</conversation_history>"
+        """Compatibility facade for bounded conversation history hydration."""
+        return ContextBuilder.build_history_hydration_block(messages)
 
     @staticmethod
     def build_prompt(message: str, context: Optional[dict[str, Any]] = None) -> str:
-        text = str(message or "").strip()
-        if not text:
-            raise ValueError("Chat message is empty")
-        if len(text) > 200_000:
-            raise ValueError("Chat message is too large")
-        # Issue 16: If the message is a slash command (starts with '/'), never wrap
-        # <lantern_context> in front of the leading slash so Pi recognizes the command.
-        if text.startswith("/"):
-            return text
-        context = context if isinstance(context, dict) else {}
-        fields = []
-        for key in ("kind", "folder", "path", "logicalPath", "workingPath",
-                    "markdownMode", "line"):
-            value = context.get(key)
-            if value is not None and value != "":
-                fields.append(f"{key}: {value}")
-        selected = str(context.get("selectedText") or "")
-        if selected:
-            fields.append("selectedText:\n" + selected[:8000])
-        attachments = context.get("attachments")
-        if isinstance(attachments, list) and attachments:
-            att_lines: list[str] = []
-            for item in attachments:
-                if isinstance(item, dict):
-                    p = str(item.get("path") or item.get("name") or "").strip()
-                    if p:
-                        att_lines.append(f"- {p}")
-                elif item:
-                    att_lines.append(f"- {item}")
-            if att_lines:
-                fields.append("attachments:\n" + "\n".join(att_lines))
-        custom_sys = str(context.get("customSystemPrompt") or "").strip()
-        if custom_sys:
-            fields.append("customSystemPrompt:\n" + custom_sys[:8000])
-        skill_paths = context.get("skillPaths")
-        if isinstance(skill_paths, list) and skill_paths:
-            fields.append("skillPaths:\n" + "\n".join(f"- {sp}" for sp in skill_paths[:24]))
-        block = "\n".join(fields) if fields else "kind: unknown"
-        return f"<lantern_context>\n{block}\n</lantern_context>\n\n<user_request>\n{text}\n</user_request>"
+        """Compatibility facade for the canonical Pi prompt envelope."""
+        return ContextBuilder.build_prompt(message, context)
 
     def execute_slash_command(
         self,
@@ -4851,176 +4183,185 @@ class LanternBotManager:
             max_tokens=self.bot_config.max_tokens_per_day,
         )
 
-        # Issue 5 & 11: Auto-recover any stale turn lock if the bot is not currently streaming
+        # Atomically recover/claim exactly one active turn before any context or
+        # working-copy side effects. This closes the concurrent prompt race that
+        # existed when admission and claim were separated by prompt preparation.
         with self.turn_lock:
-            if not self.streaming and self._turn_in_progress:
-                self._turn_in_progress = False
-            if self.turn_rel and not self.streaming and not self._turn_in_progress:
+            admission = self.turn_controller.admit_prompt(max_age=25.0)
+            if self.turn_rel and not self.turn_controller.busy:
                 self._emit_work_update(final=True)
-            if self._turn_in_progress or self.streaming:
-                if self.turn_started_at and (time.monotonic() - self.turn_started_at) > 25.0:
-                    self.streaming = False
-                    self._turn_in_progress = False
-                    self._emit_work_update(final=True)
-                else:
-                    raise RuntimeError("LanternBot is already completing a turn")
-        normalized = {} if is_slash_cmd else self.normalize_context(context)
-        if not is_slash_cmd:
-            self._turn_attached_md_rels = self._ensure_markdown_attachment_baselines(normalized)
-            self._pre_ensure_prompt_markdown_baselines(raw_message)
-        else:
-            self._turn_attached_md_rels = []
+            if not admission.allowed:
+                raise RuntimeError("LanternBot is already completing a turn")
+            turn_session_id = self.current_session_id()
+            turn_session_file = self._resolve_session_jsonl_path(
+                session_id=turn_session_id
+            )
+            self.turn_controller.begin(
+                scope=scope,
+                session_id=turn_session_id,
+                session_file=turn_session_file,
+            )
+        try:
+            normalized = {} if is_slash_cmd else self.normalize_context(context)
+            if not is_slash_cmd:
+                self._turn_attached_md_rels = self._ensure_markdown_attachment_baselines(normalized)
+                self._pre_ensure_prompt_markdown_baselines(raw_message)
+            else:
+                self._turn_attached_md_rels = []
 
-        if not is_slash_cmd and normalized.get("kind") == "markdown":
-            real_path = normalized.get("path")
-            if not real_path:
-                raise ValueError("Markdown chat context is missing its path")
-            real = Path(str(real_path)).resolve()
-            try:
-                rel = real.relative_to(self.root).as_posix()
-            except ValueError as exc:
-                raise ValueError("Markdown chat path must stay inside the configured root") from exc
-            with self.turn_lock:
+            if not is_slash_cmd and normalized.get("kind") == "markdown":
+                real_path = normalized.get("path")
+                if not real_path:
+                    raise ValueError("Markdown chat context is missing its path")
+                real = Path(str(real_path)).resolve()
+                try:
+                    rel = real.relative_to(self.root).as_posix()
+                except ValueError as exc:
+                    raise ValueError("Markdown chat path must stay inside the configured root") from exc
+                with self.turn_lock:
+                    if self.turn_rel or self._turn_extra_locked_rels:
+                        self._emit_work_update(final=True)
+                    turn = None
+                    try:
+                        turn = self.work_store.begin_turn(rel, work_hash)
+                    except WorkingCopyError as exc:
+                        # Auto-recover if a prior turn left a stale pi_turn lock or stale work_hash
+                        if getattr(exc, "details", {}).get("reason") == "pi_turn":
+                            other_active = any(
+                                b is not self and (b.streaming or b._turn_in_progress) and b.turn_rel == rel
+                                for b in self._all_bot_instances()
+                            )
+                            if not other_active:
+                                try:
+                                    self.work_store.end_turn(rel)
+                                except Exception:
+                                    pass
+                        try:
+                            fresh_hash = self.work_store.peek_hash(rel)
+                            turn = self.work_store.begin_turn(rel, fresh_hash)
+                        except WorkingCopyError as exc2:
+                            if getattr(exc2, "details", {}).get("reason") == "pi_turn":
+                                # Another tab is actively editing this file; allow chat turn without locking turn_rel
+                                turn = {"workingPath": str(real), "hash": None}
+                            else:
+                                raise RuntimeError(str(exc2)) from exc2
+                    if turn and turn.get("hash") is not None or not any(
+                        b is not self and b.turn_rel == rel for b in self._all_bot_instances()
+                    ):
+                        self.turn_rel = rel
+                        self.turn_last_hash = str((turn or {}).get("hash") or "") or None
+                        self.emit({
+                            "type": "chat_work_locked",
+                            "path": rel,
+                            "locked": True,
+                        })
+                    self.turn_started_at = time.monotonic()
+                normalized["logicalPath"] = rel
+                normalized["workingPath"] = str((turn or {}).get("workingPath") or real)
+            elif not is_slash_cmd and normalized.get("path"):
+                # Support Context: ON for all non-.md files (.py, .txt, .json, .csv, .html, etc.)
                 if self.turn_rel or self._turn_extra_locked_rels:
                     self._emit_work_update(final=True)
-                turn = None
+                real = Path(str(normalized["path"])).resolve()
                 try:
-                    turn = self.work_store.begin_turn(rel, work_hash)
-                except WorkingCopyError as exc:
-                    # Auto-recover if a prior turn left a stale pi_turn lock or stale work_hash
-                    if getattr(exc, "details", {}).get("reason") == "pi_turn":
-                        other_active = any(
-                            b is not self and (b.streaming or b._turn_in_progress) and b.turn_rel == rel
-                            for b in self._all_bot_instances()
-                        )
-                        if not other_active:
-                            try:
-                                self.work_store.end_turn(rel)
-                            except Exception:
-                                pass
-                    try:
-                        fresh_hash = self.work_store.peek_hash(rel)
-                        turn = self.work_store.begin_turn(rel, fresh_hash)
-                    except WorkingCopyError as exc2:
-                        if getattr(exc2, "details", {}).get("reason") == "pi_turn":
-                            # Another tab is actively editing this file; allow chat turn without locking turn_rel
-                            turn = {"workingPath": str(real), "hash": None}
-                        else:
-                            raise RuntimeError(str(exc2)) from exc2
-                if turn and turn.get("hash") is not None or not any(
-                    b is not self and b.turn_rel == rel for b in self._all_bot_instances()
-                ):
-                    self.turn_rel = rel
-                    self.turn_last_hash = str((turn or {}).get("hash") or "") or None
-                    self.emit({
-                        "type": "chat_work_locked",
-                        "path": rel,
-                        "locked": True,
-                    })
-                self.turn_started_at = time.monotonic()
-            normalized["logicalPath"] = rel
-            normalized["workingPath"] = str((turn or {}).get("workingPath") or real)
-        elif not is_slash_cmd and normalized.get("path"):
-            # Support Context: ON for all non-.md files (.py, .txt, .json, .csv, .html, etc.)
-            if self.turn_rel or self._turn_extra_locked_rels:
+                    rel = real.relative_to(self.root).as_posix()
+                    normalized["logicalPath"] = rel
+                    normalized["workingPath"] = str(real)
+                    if normalized.get("kind") in ("unknown", "folder"):
+                        normalized["kind"] = "file"
+                except ValueError:
+                    pass
+            elif self.turn_rel or self._turn_extra_locked_rels:
                 self._emit_work_update(final=True)
-            real = Path(str(normalized["path"])).resolve()
-            try:
-                rel = real.relative_to(self.root).as_posix()
-                normalized["logicalPath"] = rel
-                normalized["workingPath"] = str(real)
-                if normalized.get("kind") in ("unknown", "folder"):
-                    normalized["kind"] = "file"
-            except ValueError:
-                pass
-        elif self.turn_rel or self._turn_extra_locked_rels:
-            self._emit_work_update(final=True)
 
-        for att_rel in self._turn_attached_md_rels:
-            self._lock_extra_markdown_rel(att_rel)
+            for att_rel in self._turn_attached_md_rels:
+                self._lock_extra_markdown_rel(att_rel)
 
-        prefs = self._load_prefs()
-        if not is_slash_cmd:
-            if prefs.get("customSystemPrompt"):
-                normalized["customSystemPrompt"] = str(prefs["customSystemPrompt"])
-            if prefs.get("customSkillPaths"):
-                normalized["skillPaths"] = [s["path"] for s in self.discover_skills() if s.get("scope") == "custom"]
-        wrapped = self.build_prompt(raw_message, normalized)
-        rpc_message = wrapped
-        with self.lock:
-            self._ephemeral_new_chat = False
-            ctx_target_id = str(normalized.get("logicalPath") or normalized.get("path") or normalized.get("folder") or "")
-            ctx_sig = f"{normalized.get('kind', '')}:{ctx_target_id}"
-            has_turn_specific_ctx = bool(normalized.get("selectedText") or normalized.get("attachments") or normalized.get("line"))
-            if not is_slash_cmd and self._needs_history_hydration and self._session_messages:
-                hist_block = self._build_history_hydration_block(self._session_messages)
-                if hist_block:
-                    rpc_message = f"{hist_block}\n\n{wrapped}"
-                self._needs_history_hydration = False
-                self._last_sent_context_sig = ctx_sig
-            elif not is_slash_cmd and ctx_sig and ctx_sig == self._last_sent_context_sig and not has_turn_specific_ctx and self._session_messages:
-                # v7.92 Context Deduplication: when staying in the same file without new selection/attachments,
-                # avoid re-sending the full context envelope to save tokens!
-                rpc_message = f"<lantern_context>\nactiveFile: {ctx_target_id} (unchanged)\n</lantern_context>\n\n<user_request>\n{raw_message}\n</user_request>"
-            elif not is_slash_cmd and ctx_sig:
-                self._last_sent_context_sig = ctx_sig
-        with self.turn_lock:
-            if self._turn_in_progress:
-                raise RuntimeError("LanternBot is already completing a turn")
-            self._turn_in_progress = True
-            self._active_turn_scope = scope
-            self._active_turn_session_id = self.current_session_id()
-            self._active_turn_session_file = self._resolve_session_jsonl_path(session_id=self._active_turn_session_id)
-            self._turn_had_tool_call = False
-            self._last_stop_reason = ""
-            self._turn_stream_text.clear()
-            self._turn_stream_thinking.clear()
-            self._turn_stream_tools.clear()
-            self._turn_assistant_saved = False
-            setter = getattr(self.work_store, "set_runtime_scope", None)
-            try:
-                if callable(setter):
-                    setter(scope, self.bot_config.access_policy(scope).tools)
-            except Exception:
-                self._turn_in_progress = False
-                self._emit_work_update(final=True)
-                raise
-        try:
-            self._append_message_to_session_jsonl({
-                "role": "user",
-                "content": wrapped,
-                "timestamp": int(time.time() * 1000),
-            })
-            try:
-                response = self.request({"type": "prompt", "message": rpc_message})
-            except Exception:
-                if not self.argv_override:
-                    # Auto-recover if Pi CLI had a corrupt in-memory session state
-                    try:
-                        self.request({"type": "new_session"}, timeout=4.0)
-                    except Exception:
-                        self._restart_process()
-                    prior_without_current = list(self._session_messages[:-1]) if len(self._session_messages) > 1 else []
-                    retry_msg = wrapped
-                    if prior_without_current:
-                        hb = self._build_history_hydration_block(prior_without_current)
-                        if hb:
-                            retry_msg = f"{hb}\n\n{wrapped}"
-                    response = self.request({"type": "prompt", "message": retry_msg})
-                else:
+            prefs = self._load_prefs()
+            if not is_slash_cmd:
+                if prefs.get("customSystemPrompt"):
+                    normalized["customSystemPrompt"] = str(prefs["customSystemPrompt"])
+                if prefs.get("customSkillPaths"):
+                    normalized["skillPaths"] = [s["path"] for s in self.discover_skills() if s.get("scope") == "custom"]
+            wrapped = self.build_prompt(raw_message, normalized)
+            rpc_message = wrapped
+            with self.lock:
+                self._ephemeral_new_chat = False
+                ctx_target_id = str(normalized.get("logicalPath") or normalized.get("path") or normalized.get("folder") or "")
+                ctx_sig = f"{normalized.get('kind', '')}:{ctx_target_id}"
+                has_turn_specific_ctx = bool(normalized.get("selectedText") or normalized.get("attachments") or normalized.get("line"))
+                if not is_slash_cmd and self._needs_history_hydration and self._session_messages:
+                    hist_block = self._build_history_hydration_block(self._session_messages)
+                    if hist_block:
+                        rpc_message = f"{hist_block}\n\n{wrapped}"
+                    self._needs_history_hydration = False
+                    self._last_sent_context_sig = ctx_sig
+                elif not is_slash_cmd and ctx_sig and ctx_sig == self._last_sent_context_sig and not has_turn_specific_ctx and self._session_messages:
+                    # v7.92 Context Deduplication: when staying in the same file without new selection/attachments,
+                    # avoid re-sending the full context envelope to save tokens!
+                    rpc_message = f"<lantern_context>\nactiveFile: {ctx_target_id} (unchanged)\n</lantern_context>\n\n<user_request>\n{raw_message}\n</user_request>"
+                elif not is_slash_cmd and ctx_sig:
+                    self._last_sent_context_sig = ctx_sig
+            with self.turn_lock:
+                self._turn_had_tool_call = False
+                self._last_stop_reason = ""
+                self._turn_stream_text.clear()
+                self._turn_stream_thinking.clear()
+                self._turn_stream_tools.clear()
+                self._turn_assistant_saved = False
+                setter = getattr(self.work_store, "set_runtime_scope", None)
+                try:
+                    if callable(setter):
+                        setter(scope, self.bot_config.access_policy(scope).tools)
+                except Exception:
+                    self.turn_controller.finish(clear_identity=False)
+                    self._emit_work_update(final=True)
                     raise
-            self.usage.record_prompt()
-            return response
+            try:
+                self._append_message_to_session_jsonl({
+                    "role": "user",
+                    "content": wrapped,
+                    "timestamp": int(time.time() * 1000),
+                })
+                try:
+                    response = self.request({"type": "prompt", "message": rpc_message})
+                except Exception:
+                    if not self.argv_override:
+                        # Auto-recover if Pi CLI had a corrupt in-memory session state
+                        try:
+                            self.request({"type": "new_session"}, timeout=4.0)
+                        except Exception:
+                            self._restart_process()
+                        prior_without_current = list(self._session_messages[:-1]) if len(self._session_messages) > 1 else []
+                        retry_msg = wrapped
+                        if prior_without_current:
+                            hb = self._build_history_hydration_block(prior_without_current)
+                            if hb:
+                                retry_msg = f"{hb}\n\n{wrapped}"
+                        response = self.request({"type": "prompt", "message": retry_msg})
+                    else:
+                        raise
+                self.usage.record_prompt()
+                return response
+            except Exception:
+                self._emit_work_update(final=True)
+                self._reset_tool_scope()
+                raise
+
         except Exception:
-            self._emit_work_update(final=True)
-            self._reset_tool_scope()
+            if (
+                self.turn_controller.busy
+                or self.turn_rel
+                or self._turn_extra_locked_rels
+            ):
+                self._emit_work_update(final=True)
+                self._reset_tool_scope()
             raise
 
     def _schedule_next_steer(self) -> None:
-        with self.turn_lock:
-            if not self.steer_queue or self._turn_in_progress or self.streaming:
-                return
-            next_item = self.steer_queue.popleft()
+        next_item = self.turn_controller.claim_next_steer()
+        if next_item is None:
+            return
 
         def _run() -> None:
             try:
@@ -5053,15 +4394,13 @@ class LanternBotManager:
         if not raw_message.startswith("/"):
             self._ensure_markdown_attachment_baselines(self.normalize_context(context))
         with self.turn_lock:
-            is_busy = self._turn_in_progress or self.streaming
-            if is_busy:
-                self.steer_queue.append({
+            if self.turn_controller.busy:
+                qsize = self.turn_controller.enqueue_steer({
                     "message": raw_message,
                     "context": context,
                     "work_hash": work_hash,
                     "scope": scope,
                 })
-                qsize = len(self.steer_queue)
                 self.emit({
                     "type": "chat_steer_queued",
                     "message": raw_message,
@@ -5072,8 +4411,7 @@ class LanternBotManager:
         return {"ok": True, "steered": False, "queued": False, "queueSize": 0, "response": res}
 
     def abort(self) -> dict[str, Any]:
-        with self.turn_lock:
-            self.steer_queue.clear()
+        self.turn_controller.clear_steer_queue()
         try:
             response = self.request({"type": "abort"}, timeout=5.0)
         finally:
@@ -5141,7 +4479,7 @@ class LanternBotManager:
             "customSystemPrompt": str(prefs.get("customSystemPrompt") or ""),
             "useGlobalSkills": bool(prefs.get("useGlobalSkills", True)),
             "customSkillPaths": list(prefs.get("customSkillPaths") or []),
-            "steerQueueSize": len(self.steer_queue),
+            "steerQueueSize": self.turn_controller.queue_size,
             "terminalId": "lantern_bot",
             "name": "LanternBot",
             "policy": self.bot_config.public_policy(scope),
@@ -5153,42 +4491,12 @@ class LanternBotManager:
         with self.lock:
             proc = self.proc
             self.proc = None
-            waiting = list(self.pending.values())
-            self.pending.clear()
-        for item in waiting:
-            item.error = RuntimeError("LanternBot process restarted")
-            item.event.set()
-        if proc:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            if os.name == "nt" and proc.pid:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        capture_output=True,
-                        timeout=2.5,
-                    )
-                except Exception:
-                    pass
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=0.5)
-                except Exception:
-                    pass
-            for stream in (proc.stdout, proc.stderr):
-                try:
-                    if stream:
-                        stream.close()
-                except Exception:
-                    pass
+        self.runtime.fail_all(RuntimeError("LanternBot process restarted"))
+        self.runtime.stop(
+            proc,
+            graceful_timeout=1.5,
+            kill_timeout=0.5,
+        )
         self.ensure_started()
 
     def close(self) -> None:
@@ -5199,57 +4507,19 @@ class LanternBotManager:
             self._child_bots.clear()
             proc = self.proc
             self.proc = None
-            waiting = list(self.pending.values())
-            self.pending.clear()
+        self.runtime.fail_all(RuntimeError("LanternBot manager closed"))
         for child in children:
             try:
                 child.close()
             except Exception:
                 pass
-        for item in waiting:
-            item.error = RuntimeError("LanternBot manager closed")
-            item.event.set()
         if not proc:
             return
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
-            pass
-        if os.name == "nt" and proc.pid:
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    timeout=2.5,
-                )
-            except Exception:
-                pass
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=2)
-        except Exception:
-            try:
-                proc.kill()
-                proc.wait(timeout=1)
-            except Exception:
-                pass
-        if os.name == "nt" and proc.pid:
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    timeout=2.5,
-                )
-            except Exception:
-                pass
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                if stream:
-                    stream.close()
-            except Exception:
-                pass
+        self.runtime.stop(
+            proc,
+            graceful_timeout=2.0,
+            kill_timeout=1.0,
+        )
         current = threading.current_thread()
         for thread in (self.reader, self.stderr_reader):
             if thread and thread is not current and thread.is_alive():
