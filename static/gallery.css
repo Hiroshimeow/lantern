@@ -1886,11 +1886,11 @@ img.lazy-loaded{opacity:1}
    bot FAB never covers the last grid row. Icon/Grid-Large sizing is
    deliberately untouched pending Duong's confirmation. */
 @media (max-width:640px){
-  .top-inner{padding:max(6px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px;min-height:56px}
+  .top-inner{padding:max(4px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) 4px max(8px,env(safe-area-inset-left));gap:6px;min-height:52px}
   .crumbs a{display:inline-flex;align-items:center;min-height:44px;height:44px}
   .actions{gap:6px;flex:0 0 auto}
   .actions .terminal-btn{display:inline-flex!important}
-  .toolbar{flex-wrap:nowrap!important;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:4px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px}
+  .toolbar{flex-wrap:nowrap!important;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:3px max(8px,env(safe-area-inset-right)) 4px max(8px,env(safe-area-inset-left));gap:6px}
   .toolbar::-webkit-scrollbar{display:none}
   .toolbar>*{flex:0 0 auto}
   .toolbar .view-toggle{display:inline-flex!important}
