@@ -7,7 +7,9 @@ class Lantern10Frontend(unittest.TestCase):
     def test_reg_single_pane_fullwidth_and_split_toggle(self):
         assert "if (model.snapshot().open) close();" in read("static/gallery_split.js")
         css = read("static/gallery.css")
-        assert "body:not(.split-panes-open) #paneAContainer{flex:1 1 100%!important" in css
+        assert "body:not(.split-panes-open) #paneAContainer{flex:1 1 auto!important" in css
+        assert "body:not(.split-panes-open) #browserArea{flex:1 1 auto!important" in css
+        assert "removeProperty?.('--lantern-split-ratio')" in read("static/gallery_split.js")
 
 
     def test_reg_md_chrome_hidden(self):

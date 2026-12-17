@@ -1778,7 +1778,9 @@ body.split-panes-open #splitPaneB.panel-showing-file #splitPaneOpenOtherBtn{disp
 /* Lantern 10 (2026-12-17) REG-SINGLE-PANE-FULLWIDTH: non-split single
    pane always takes the full browser-area width; hidden B/divider take
    no flex space. */
-body:not(.split-panes-open) #paneAContainer{flex:1 1 100%!important;min-width:0!important}
+body:not(.split-panes-open) #browserArea{flex:1 1 auto!important;min-width:0!important;width:auto!important;max-width:none!important}
+body:not(.split-panes-open) #paneAContainer{flex:1 1 auto!important;min-width:0!important;width:auto!important;max-width:none!important}
+body:not(.split-panes-open) #paneAContainer #grid{width:100%!important;max-width:none!important}
 body:not(.split-panes-open) #splitPaneB,body:not(.split-panes-open) .split-pane-divider{display:none!important}
 /* REG-MD-CHROME-HIDDEN: in a panel file (md) view the LD/path/root top
    chrome and Explorer toolbar controls hide; only the shared

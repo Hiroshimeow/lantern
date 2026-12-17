@@ -88,7 +88,13 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         # type -> blur commits the block edit.
         frame.locator(".md-docx-surface p").first.click()
         edit = frame.locator('[contenteditable="true"]').first
-        edit.wait_for(timeout=15000)
+        try:
+            edit.wait_for(timeout=4000)
+        except Exception:
+            # First click in an inactive panel only selects/activates it;
+            # a second click opens the inline editor (real-user flow).
+            frame.locator(".md-docx-surface p").first.click()
+            edit.wait_for(timeout=15000)
         edit.press("End")
         edit.press_sequentially(text)
         frame.locator(".md-docx-surface h1").first.click()
@@ -120,7 +126,13 @@ class Lantern10RegressionsE2E(unittest.TestCase):
 
     # REG-SINGLE-PANE-FULLWIDTH
     def test_reg_single_pane_fullwidth(self):
-        p = self.page()
+        # Wide screen (Duong 2026-12-17: green frame stuck at half width):
+        # fresh non-split pane must reach the right edge, not ~50%.
+        p = self.page(w=2560, h=1000)
+        fresh = p.evaluate("""() => ({a: document.getElementById('paneAContainer').getBoundingClientRect(),
+            area: document.getElementById('browserArea').getBoundingClientRect(), inner: innerWidth})""")
+        self.assertGreater(fresh["a"]["right"], fresh["inner"] - 20)
+        self.assertGreater(fresh["a"]["width"], fresh["area"]["width"] * 0.95)
         p.locator("#splitPaneBtn").click()
         p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
         p.wait_for_timeout(800)
@@ -132,7 +144,25 @@ class Lantern10RegressionsE2E(unittest.TestCase):
             b: getComputedStyle(document.getElementById('splitPaneB')).display, inner: innerWidth})""")
         self.assertEqual(w["b"], "none")
         self.assertGreater(w["a"], split_w * 1.5)
-        self.assertGreater(w["a"], w["inner"] * 0.7)
+        self.assertGreater(w["a"], w["inner"] * 0.85)
+        # Stale inline half-width from split/older build must not stick:
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        p.evaluate("""() => { const a = document.getElementById('paneAContainer');
+            a.style.width = '50%'; a.style.flex = 'none'; }""")
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => !window.LanternSplitPanes.snapshot().open")
+        p.wait_for_timeout(400)
+        w2 = p.evaluate("""() => ({a: document.getElementById('paneAContainer').getBoundingClientRect(),
+            inner: innerWidth})""")
+        self.assertGreater(w2["a"]["right"], w2["inner"] - 20)
+        # Reload in non-split stays full width.
+        p.reload(wait_until="domcontentloaded")
+        p.wait_for_selector('.card[data-rel="doc.md"]', timeout=20000)
+        p.wait_for_timeout(500)
+        w3 = p.evaluate("""() => ({a: document.getElementById('paneAContainer').getBoundingClientRect(),
+            inner: innerWidth})""")
+        self.assertGreater(w3["a"]["right"], w3["inner"] - 20)
 
     # REG-MD-CHROME-HIDDEN + REG-MD-LOCK (button) + REG-POLL-BACKOFF
     def test_reg_md_chrome_lock_poll(self):

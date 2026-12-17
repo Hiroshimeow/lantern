@@ -526,7 +526,27 @@
     elements.controls?.classList?.toggle('hidden', !snapshot.open);
     document.querySelectorAll('.split-only').forEach(el => el.classList.toggle('hidden', !snapshot.open));
     elements.pane?.classList?.toggle('hidden', !snapshot.open);
+    if (!snapshot.open) {
+      // Non-split must be full width even if a stale inline size/ratio
+      // survived from split mode or an older build (Duong 2026-12-17:
+      // green frame stuck at half width on a wide screen).
+      const area = elements.pane?.parentNode;
+      area?.style?.removeProperty?.('--lantern-split-ratio');
+      for (const el of [area, document.getElementById('paneAContainer'),
+                        elements.pane, elements.primaryGrid, elements.grid]) {
+        if (!el?.style) continue;
+        for (const prop of ['width', 'flex', 'flex-basis', 'max-width']) {
+          el.style.removeProperty(prop);
+        }
+      }
+      elements.divider?.classList?.add('hidden');
+    }
     applyRatio();
+    if (elements.openButton) {
+      const label = snapshot.open ? 'Close split panels' : 'Open split panels';
+      elements.openButton.title = label;
+      elements.openButton.setAttribute('aria-label', label);
+    }
     elements.openButton?.setAttribute('aria-expanded', snapshot.open ? 'true' : 'false');
     elements.openButton?.setAttribute('aria-pressed', snapshot.open ? 'true' : 'false');
     elements.aButton?.setAttribute('aria-pressed', snapshot.activePane === 'A' ? 'true' : 'false');
