@@ -69,16 +69,29 @@ def spawn(argv: list[str], cwd: str) -> subprocess.Popen:
 
 
 def run(plan: dict) -> int:
+    lock = Path(plan["lock_path"]) if plan.get("lock_path") else None
+    lock_token = ""
+    lock_owner_identity = ""
+    if lock:
+        from lantern import updater
+        lock_token, error = updater.transfer_file_lock(
+            lock, int(plan.get("old_pid") or 0), os.getpid())
+        if error:
+            write_status(plan["status_file"], phase="failed", step="restarting",
+                         error=f"Update helper could not acquire lock ownership: {error}")
+            return 1
+        lock_owner_identity = updater._process_start_identity(os.getpid()) or ""
+        if not lock_owner_identity:
+            write_status(plan["status_file"], phase="failed", step="restarting",
+                         error="Update helper process identity is unavailable; lock retained.")
+            return 1
     try:
         return _run(plan)
     finally:
-        # Helper owns the cross-process update lock after transfer.
-        lock = plan.get("lock_path")
-        if lock:
-            try:
-                Path(lock).unlink()
-            except OSError:
-                pass
+        if lock and lock_token:
+            from lantern import updater
+            updater.release_file_lock(lock, lock_token, owner_pid=os.getpid(),
+                                      owner_identity=lock_owner_identity)
 
 
 def _run(plan: dict) -> int:
@@ -95,7 +108,15 @@ def _run(plan: dict) -> int:
                      error="Old server did not exit in time; replacement not started.",
                      rollback="")
         return 1
-    proc = spawn(plan["argv"], plan["cwd"])
+    try:
+        proc = spawn(plan["argv"], plan["cwd"])
+    except Exception as exc:
+        write_status(
+            status_file, phase="failed", step="restarting",
+            error=f"Could not start the replacement server: {exc}. The previous server has exited; service is unavailable.",
+            rollback="not attempted; replacement process not started; service unavailable",
+            replacement_started=False, service_available=False, new_pid=None)
+        return 1
     if health(plan["health_url"], plan.get("new_head", "")):
         write_status(status_file, phase="done", step="done", error="",
                      new_pid=proc.pid, rollback="")
@@ -110,10 +131,11 @@ def _run(plan: dict) -> int:
     sys.path.insert(0, str(repo))
     from lantern import updater  # noqa: E402
     dirty = updater.dirty_tracked(repo)
-    if dirty:
+    conflicts = updater.untracked_conflicts(repo, plan["prev_head"])
+    if dirty or conflicts:
         write_status(status_file, phase="failed", step="restarting",
-                     error="New version failed health check; rollback aborted, tree dirty.",
-                     rollback=f"aborted dirty={dirty[:10]}")
+                     error="New version failed health check; rollback aborted to preserve user data.",
+                     rollback=f"aborted tracked={dirty[:10]} untracked_conflicts={conflicts[:10]}")
         return 1
     rc, _, err = updater.git(repo, "reset", "--hard", plan["prev_head"], timeout=120)
     if rc != 0:
@@ -129,12 +151,28 @@ def _run(plan: dict) -> int:
                      stderr_tail=err[-800:],
                      rollback=f"code rolled back to {str(plan.get('prev_head',''))[:8]}, uv sync failed")
         return 1
-    proc2 = spawn(plan["argv"], plan["cwd"])
+    try:
+        proc2 = spawn(plan["argv"], plan["cwd"])
+    except Exception as exc:
+        write_status(
+            status_file, phase="failed", step="restarting",
+            error=f"Previous code and dependencies were restored, but the previous server could not start: {exc}. Service is unavailable.",
+            rollback=f"code and dependencies restored to {str(plan.get('prev_head', ''))[:8]}; process start failed; service unavailable",
+            code_rollback_complete=True, dependencies_rollback_complete=True,
+            rollback_process_started=False, rollback_health=None,
+            service_available=False, new_pid=None)
+        return 1
     ok = health(plan["health_url"], plan.get("prev_head", ""))
-    write_status(status_file, phase="failed" if ok else "failed", step="restarting",
-                 error="New version failed health check; rolled back to previous version.",
-                 rollback=f"rolled back to {str(plan.get('prev_head',''))[:8]}",
-                 new_pid=proc2.pid)
+    if ok:
+        error = "New version failed health check; previous server restarted and passed its health check."
+        rollback = f"code and dependencies restored to {str(plan.get('prev_head',''))[:8]}; process started and health check passed"
+    else:
+        error = "New version failed health check; previous server process started but failed its health check. Service health is not confirmed."
+        rollback = f"code and dependencies restored to {str(plan.get('prev_head',''))[:8]}; process started but health check failed"
+    write_status(status_file, phase="failed", step="restarting", error=error,
+                 rollback=rollback, code_rollback_complete=True,
+                 dependencies_rollback_complete=True, rollback_process_started=True,
+                 rollback_health=ok, service_available=ok, new_pid=proc2.pid)
     return 0 if ok else 1
 
 

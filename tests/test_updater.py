@@ -1,10 +1,13 @@
 """REG-SETTINGS-AUTO-UPDATE: safe self-update core (bare-remote fixture)."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -122,6 +125,7 @@ class UpdaterFixture(unittest.TestCase):
             self.assertEqual((self.repo / "app.txt").read_text(), "v1\n")
         finally:
             holder.kill(); holder.wait(timeout=10)
+            holder.stdout.close()
 
     def test_authorized_update_fail_closed(self):
         self.assertTrue(updater.authorized_update("127.0.0.1")[0])
@@ -160,6 +164,327 @@ class UpdaterFixture(unittest.TestCase):
         self.assertTrue(updater.trusted_client("100.123.9.33"))
         self.assertFalse(updater.trusted_client("8.8.8.8"))
         self.assertFalse(updater.trusted_client("not-an-ip"))
+
+
+    def prepare_file_directory_collision(self):
+        node = self.seed / "node"
+        node.write_text("v1 node file\n")
+        git(self.seed, "add", "-A"); git(self.seed, "commit", "-m", "v1 node file")
+        git(self.seed, "push", "origin", "main")
+        git(self.repo, "pull", "--ff-only", "origin", "main")
+        previous = updater.status(self.repo)["head"]
+        node.unlink()
+        node.mkdir()
+        (node / "tracked-child.txt").write_text("v2 child\n")
+        git(self.seed, "add", "-A"); git(self.seed, "commit", "-m", "v2 node directory")
+        git(self.seed, "push", "origin", "main")
+        return previous
+
+    def test_update_refuses_untracked_collision_with_target_tree(self):
+        (self.repo / "future-dir").write_bytes(b"preserve update sentinel")
+        (self.seed / "future-dir").mkdir()
+        (self.seed / "future-dir" / "tracked-child.txt").write_text("remote child\n")
+        git(self.seed, "add", "-A"); git(self.seed, "commit", "-m", "add colliding directory")
+        git(self.seed, "push", "origin", "main")
+        previous = updater.status(self.repo)["head"]
+        result = updater.apply_update(self.repo, uv_cmd=self.ok_uv)
+        self.assertFalse(result["ok"])
+        self.assertIn("Untracked user data conflicts", result["error"])
+        self.assertEqual(updater.status(self.repo)["head"], previous)
+        self.assertEqual((self.repo / "future-dir").read_bytes(), b"preserve update sentinel")
+
+    def test_untracked_collision_survives_update_failure_rollback(self):
+        previous = self.prepare_file_directory_collision()
+        create_sentinel = (
+            "from pathlib import Path; Path('node/user-untracked.txt').write_bytes(b'KEEP\\x00BYTES'); "
+            "raise SystemExit(7)"
+        )
+        result = updater.apply_update(
+            self.repo, uv_cmd=[sys.executable, "-c", create_sentinel])
+        sentinel = self.repo / "node" / "user-untracked.txt"
+        self.assertFalse(result["ok"])
+        self.assertIn("rollback aborted", result["rollback"])
+        self.assertEqual(updater.status(self.repo)["head"], result["new_head"])
+        self.assertNotEqual(result["new_head"], previous)
+        self.assertEqual(sentinel.read_bytes(), b"KEEP\x00BYTES")
+
+    def test_helper_rollback_preserves_untracked_file_directory_collision(self):
+        previous = self.prepare_file_directory_collision()
+        git(self.repo, "fetch", "origin")
+        git(self.repo, "merge", "--ff-only", "origin/main")
+        sentinel = self.repo / "node" / "helper-user-data.bin"
+        sentinel.write_bytes(b"helper sentinel\x00")
+        new_head = updater.status(self.repo)["head"]
+
+        class FakeProcess:
+            pid = 987654
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+
+        status_file = Path(self.tmp.name) / "helper-status.json"
+        plan = {"old_pid": 987655, "prev_head": previous, "new_head": new_head,
+                "argv": [sys.executable, "-c", "pass"], "cwd": str(self.repo),
+                "health_url": "http://127.0.0.1:1/api/update/status",
+                "status_file": str(status_file), "repo": str(self.repo),
+                "uv_cmd": self.ok_uv}
+        with patch("lantern.update_helper.pid_alive", return_value=False), \
+             patch("lantern.update_helper.spawn", return_value=FakeProcess()), \
+             patch("lantern.update_helper.health", return_value=False):
+            self.assertEqual(update_helper._run(plan), 1)
+        self.assertEqual(sentinel.read_bytes(), b"helper sentinel\x00")
+        self.assertEqual(updater.status(self.repo)["head"], new_head)
+        self.assertIn("untracked_conflicts", status_file.read_text())
+
+    def _helper_rollback_plan(self, status_file):
+        self.advance_remote()
+        previous = updater.status(self.repo)["head"]
+        git(self.repo, "fetch", "origin")
+        git(self.repo, "merge", "--ff-only", "origin/main")
+        current = updater.status(self.repo)["head"]
+        return {
+            "old_pid": 987655, "prev_head": previous, "new_head": current,
+            "argv": [sys.executable, "-c", "pass"], "cwd": str(self.repo),
+            "health_url": "http://127.0.0.1:1/api/update/status",
+            "status_file": str(status_file), "repo": str(self.repo),
+            "uv_cmd": self.ok_uv,
+        }
+
+    def test_helper_new_version_spawn_exception_reports_unavailable(self):
+        status_file = Path(self.tmp.name) / "spawn-failed.json"
+        plan = self._helper_rollback_plan(status_file)
+        with patch("lantern.update_helper.pid_alive", return_value=False), \
+             patch("lantern.update_helper.spawn", side_effect=OSError("exec denied")), \
+             patch("lantern.update_helper.health") as health_check:
+            self.assertEqual(update_helper._run(plan), 1)
+        state = json.loads(status_file.read_text(encoding="utf-8"))
+        self.assertEqual(state["phase"], "failed")
+        self.assertIn("Could not start", state["error"])
+        self.assertIn("service unavailable", state["rollback"])
+        self.assertFalse(state["replacement_started"])
+        self.assertFalse(state["service_available"])
+        self.assertIsNone(state["new_pid"])
+        health_check.assert_not_called()
+
+    def test_helper_rollback_spawn_exception_reports_code_restored_service_down(self):
+        status_file = Path(self.tmp.name) / "rollback-spawn-failed.json"
+        plan = self._helper_rollback_plan(status_file)
+
+        class FakeProcess:
+            pid = 987654
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+
+        with patch("lantern.update_helper.pid_alive", return_value=False), \
+             patch("lantern.update_helper.spawn", side_effect=[FakeProcess(), OSError("old exec denied")]), \
+             patch("lantern.update_helper.health", return_value=False):
+            self.assertEqual(update_helper._run(plan), 1)
+        state = json.loads(status_file.read_text(encoding="utf-8"))
+        self.assertEqual(state["phase"], "failed")
+        self.assertIn("could not start", state["error"])
+        self.assertTrue(state["code_rollback_complete"])
+        self.assertTrue(state["dependencies_rollback_complete"])
+        self.assertFalse(state["rollback_process_started"])
+        self.assertIsNone(state["rollback_health"])
+        self.assertFalse(state["service_available"])
+        self.assertIn("process start failed", state["rollback"])
+        self.assertNotIn("service recovered", state["error"].lower())
+
+    def test_helper_rollback_health_failure_does_not_claim_recovery(self):
+        status_file = Path(self.tmp.name) / "rollback-health-failed.json"
+        plan = self._helper_rollback_plan(status_file)
+
+        class FakeProcess:
+            pid = 987654
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+
+        with patch("lantern.update_helper.pid_alive", return_value=False), \
+             patch("lantern.update_helper.spawn", return_value=FakeProcess()), \
+             patch("lantern.update_helper.health", side_effect=[False, False]):
+            self.assertEqual(update_helper._run(plan), 1)
+        state = json.loads(status_file.read_text(encoding="utf-8"))
+        self.assertEqual(state["phase"], "failed")
+        self.assertTrue(state["code_rollback_complete"])
+        self.assertTrue(state["dependencies_rollback_complete"])
+        self.assertTrue(state["rollback_process_started"])
+        self.assertFalse(state["rollback_health"])
+        self.assertFalse(state["service_available"])
+        self.assertIn("health check failed", state["rollback"])
+        self.assertIn("health is not confirmed", state["error"])
+        self.assertNotIn("passed its health check", state["error"])
+
+    def test_live_owner_older_than_stale_threshold_is_not_stolen(self):
+        lock, token, error = updater.acquire_file_lock(self.repo)
+        self.assertFalse(error)
+        info = json.loads(lock.read_text(encoding="utf-8"))
+        info["created_at"] = int(time.time()) - 1801
+        lock.write_text(json.dumps(info), encoding="utf-8")
+        replacement, replacement_token, message = updater.acquire_file_lock(self.repo)
+        self.assertIsNone(replacement)
+        self.assertEqual(replacement_token, "")
+        self.assertIn("already running", message)
+        self.assertEqual(json.loads(lock.read_text())["token"], token)
+        updater.release_file_lock(lock, token)
+
+    def test_helper_ownership_transfer_and_second_process_contention(self):
+        lock, server_token, error = updater.acquire_file_lock(
+            self.repo, handoff_pending=True)
+        self.assertFalse(error)
+        helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        helper_identity = updater._process_start_identity(helper.pid)
+        try:
+            helper_token, error = updater.transfer_file_lock(
+                lock, os.getpid(), helper.pid)
+            self.assertFalse(error)
+            self.assertEqual(helper_token, server_token)
+            info = json.loads(lock.read_text(encoding="utf-8"))
+            self.assertEqual(info["pid"], helper.pid)
+            self.assertEqual(info["owner"], "helper")
+            self.assertFalse(info["handoff_pending"])
+            second, _, message = updater.acquire_file_lock(self.repo)
+            self.assertIsNone(second)
+            self.assertIn("already running", message)
+        finally:
+            helper.kill()
+            helper.wait(timeout=10)
+            updater.release_file_lock(lock, server_token, owner_pid=helper.pid,
+                                      owner_identity=helper_identity)
+
+    def test_helper_run_transfers_and_releases_owned_lock(self):
+        lock, _, error = updater.acquire_file_lock(self.repo, handoff_pending=True)
+        self.assertFalse(error)
+        status_file = Path(self.tmp.name) / "handoff-status.json"
+        plan = {"old_pid": os.getpid(), "old_exit_timeout_s": 0.1,
+                "prev_head": "a" * 40, "new_head": "b" * 40,
+                "argv": [sys.executable, "-c", "pass"], "cwd": str(self.repo),
+                "health_url": "http://127.0.0.1:1/api/update/status",
+                "status_file": str(status_file), "repo": str(self.repo),
+                "lock_path": str(lock)}
+        self.assertEqual(update_helper.run(plan), 1)
+        self.assertFalse(lock.exists())
+        self.assertIn("did not exit", status_file.read_text())
+
+    def test_helper_can_claim_pending_handoff_after_server_exit(self):
+        lock = updater.lock_path(self.repo)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(json.dumps({
+            "pid": 2147483647, "process_start": "exited-server",
+            "token": "pending-handoff-token", "created_at": int(time.time()),
+            "owner": "server", "handoff_pending": True}), encoding="utf-8")
+        helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        helper_identity = updater._process_start_identity(helper.pid)
+        try:
+            token, error = updater.transfer_file_lock(lock, 2147483647, helper.pid)
+            self.assertFalse(error)
+            self.assertEqual(token, "pending-handoff-token")
+            info = json.loads(lock.read_text(encoding="utf-8"))
+            self.assertEqual(info["pid"], helper.pid)
+            self.assertEqual(info["owner"], "helper")
+        finally:
+            helper.kill()
+            helper.wait(timeout=10)
+            updater.release_file_lock(lock, "pending-handoff-token",
+                                      owner_pid=helper.pid, owner_identity=helper_identity)
+
+    def test_pid_reuse_blocks_helper_lock_transfer(self):
+        lock, token, error = updater.acquire_file_lock(
+            self.repo, handoff_pending=True)
+        self.assertFalse(error)
+        helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            with patch("lantern.updater._process_state", return_value="reused"):
+                transferred, message = updater.transfer_file_lock(
+                    lock, os.getpid(), helper.pid)
+            self.assertEqual(transferred, "")
+            self.assertIn("PID was reused", message)
+            self.assertEqual(json.loads(lock.read_text())["token"], token)
+        finally:
+            helper.kill()
+            helper.wait(timeout=10)
+            updater.release_file_lock(lock, token)
+
+    def test_old_helper_cannot_release_replacement_owner_lock(self):
+        lock, token, error = updater.acquire_file_lock(self.repo)
+        self.assertFalse(error)
+        original = json.loads(lock.read_text(encoding="utf-8"))
+        replacement = dict(original, token="replacement-token",
+                           pid=os.getpid(), process_start=updater._process_start_identity(os.getpid()))
+        lock.write_text(json.dumps(replacement), encoding="utf-8")
+        updater.release_file_lock(lock, token)
+        self.assertTrue(lock.exists())
+        self.assertEqual(json.loads(lock.read_text())["token"], "replacement-token")
+        lock.unlink()
+
+    def test_malformed_or_ambiguous_lock_fails_closed(self):
+        lock = updater.lock_path(self.repo)
+        lock.write_text("{not-json", encoding="utf-8")
+        replacement, _, message = updater.acquire_file_lock(self.repo)
+        self.assertIsNone(replacement)
+        self.assertIn("unreadable", message)
+        lock.unlink()
+
+    def test_lock_metadata_requires_owner_and_strict_integer_fields(self):
+        lock = updater.lock_path(self.repo)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        valid = {
+            "pid": os.getpid(),
+            "process_start": updater._process_start_identity(os.getpid()),
+            "token": "metadata-validation-token",
+            "created_at": int(time.time()),
+            "owner": "server",
+            "handoff_pending": False,
+        }
+        malformed_records = []
+        missing_owner = dict(valid)
+        missing_owner.pop("owner")
+        malformed_records.append(("missing owner", missing_owner))
+        malformed_records.append(("unsupported owner", dict(valid, owner="worker")))
+        malformed_records.append(("boolean pid", dict(valid, pid=True)))
+        malformed_records.append(("boolean timestamp", dict(valid, created_at=True)))
+
+        for label, record in malformed_records:
+            with self.subTest(label=label):
+                original = json.dumps(record).encode("utf-8")
+                lock.write_bytes(original)
+                replacement, token, message = updater.acquire_file_lock(self.repo)
+                self.assertIsNone(replacement)
+                self.assertEqual(token, "")
+                self.assertIn("malformed", message)
+                self.assertEqual(lock.read_bytes(), original)
+                lock.unlink()
+
+    def test_ambiguous_owner_fails_closed(self):
+        lock, token, error = updater.acquire_file_lock(self.repo)
+        self.assertFalse(error)
+        with patch("lantern.updater._process_state", return_value="unknown"):
+            replacement, _, message = updater.acquire_file_lock(self.repo)
+        self.assertIsNone(replacement)
+        self.assertIn("ambiguous", message)
+        updater.release_file_lock(lock, token)
+
+    def test_dead_stale_owner_can_be_reclaimed(self):
+        lock = updater.lock_path(self.repo)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(json.dumps({
+            "pid": 2147483647, "process_start": "dead-owner",
+            "token": "stale-token", "created_at": int(time.time()) - 1801,
+            "owner": "server", "handoff_pending": False}), encoding="utf-8")
+        replacement, token, error = updater.acquire_file_lock(self.repo)
+        self.assertIsNotNone(replacement, error)
+        self.assertTrue(token)
+        updater.release_file_lock(replacement, token)
+
+    def test_dead_pending_handoff_is_not_stolen(self):
+        lock = updater.lock_path(self.repo)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(json.dumps({
+            "pid": 2147483647, "process_start": "dead-owner",
+            "token": "handoff-token", "created_at": int(time.time()) - 3600,
+            "owner": "server", "handoff_pending": True}), encoding="utf-8")
+        replacement, _, message = updater.acquire_file_lock(self.repo)
+        self.assertIsNone(replacement)
+        self.assertIn("handoff is pending", message)
+        lock.unlink()
 
 
 if __name__ == "__main__":
