@@ -1831,4 +1831,9 @@ html,body{width:100dvw;height:100dvh;overflow:hidden}
 @media (max-width:900px){
   .tree-pane{position:fixed;inset:0 auto 0 0;height:100dvh;max-height:100dvh}
   .side-preview{position:fixed;inset:auto 0 0 0;height:85dvh}
+  /* Mobile chrome budget: header + pane head + status bar must leave the
+     grid at least viewport-180px even where font metrics render the
+     header 1px taller (Windows). Trim pane-head vertical padding; the
+     44px tab select touch target is unchanged. */
+  .lantern-pane-head{padding-top:1px!important;padding-bottom:1px!important}
 }

@@ -2579,17 +2579,23 @@
         const restoredScroll = pendingExplorerScrollRestore;
         pendingExplorerScrollRestore = null;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        restoreExplorerScroll(restoredScroll);
+        // The history cache already applied this offset during navigation.
+        // If the pane has since been scrolled elsewhere (e.g. explicitly
+        // back to the top) while this restore was pending, that newer
+        // position wins: resurrecting the stale offset here would also
+        // persist it over the explicit one on pagehide. A current offset
+        // that is merely clamped by a not-yet-scrollable grid (range
+        // smaller than the target) is not an explicit scroll, so the
+        // restore still applies in that case.
+        const targetScroll = Math.max(0, Number(
+          restoredScroll.gridScrollTop ?? restoredScroll.scrollY ?? 0));
+        const currentScroll = Math.max(0, Number(grid?.scrollTop || 0));
+        const maxScroll = grid
+          ? Math.max(0, grid.scrollHeight - grid.clientHeight) : 0;
+        if (Math.abs(currentScroll - targetScroll) <= 2 || maxScroll < targetScroll) {
+          restoreExplorerScroll(restoredScroll);
+        }
         syncExplorerTab({ render: false });
-        // Async refresh/anchor passes can re-scroll the pane after the
-        // initial restore; re-apply once settled unless the user scrolled.
-        let userScrolled = false;
-        const mark = () => { userScrolled = true; };
-        grid?.addEventListener('wheel', mark, { passive: true, once: true });
-        grid?.addEventListener('touchstart', mark, { passive: true, once: true });
-        setTimeout(() => {
-          if (!userScrolled) { restoreExplorerScroll(restoredScroll); syncExplorerTab({ render: false }); }
-        }, 600);
       }
       void refreshSysTelemetry();
       setInterval(() => { if (!document.hidden) void refreshSysTelemetry(); }, 30000);
