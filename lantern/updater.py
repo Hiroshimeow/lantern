@@ -194,7 +194,7 @@ def _uv_cmd(repo: Path) -> list[str]:
         return default
     try:
         command = json.loads(override)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return default
     if (not isinstance(command, list) or not command
             or any(not isinstance(part, str) or not part.strip() for part in command)):

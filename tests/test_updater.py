@@ -60,7 +60,7 @@ class UpdaterFixture(unittest.TestCase):
         uv = updater.shutil.which("uv") or "uv"
         default = [uv, "sync", "--locked", "--offline"]
         invalid = ("{", '{"command":"uv sync"}', "[]", '[1]', '["uv", 1]',
-                   '["uv", ""]')
+                   '["uv", ""]', "[" * 10000 + "]" * 10000)
         for value in invalid:
             with self.subTest(value=value), patch.dict(
                     os.environ, {"LANTERN_UPDATE_UV_CMD": value}):
