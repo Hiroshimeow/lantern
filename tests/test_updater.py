@@ -479,7 +479,7 @@ class UpdaterFixture(unittest.TestCase):
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(json.dumps({
             "pid": 2147483647, "process_start": "dead-owner",
-            "token": "handoff-token", "created_at": int(time.time()) - 1799,
+            "token": "handoff-token", "created_at": int(time.time()) - 1700,
             "owner": "server", "handoff_pending": True}), encoding="utf-8")
         replacement, _, message = updater.acquire_file_lock(self.repo)
         self.assertIsNone(replacement)
