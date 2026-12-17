@@ -502,13 +502,65 @@ def _terminal_session_matches_peer(access: Any, ip: str, cookie: str) -> bool:
         return isinstance(binding, str) and secrets.compare_digest(binding, ip)
 
 
+def is_loopback_host_authority(host: Optional[str]) -> bool:
+    """Return whether a raw HTTP Host authority is strictly loopback-only.
+
+    This is deliberately not a DNS lookup: names other than localhost never
+    qualify, preventing a rebinding hostname from inheriting the loopback
+    peer shortcut. Invalid/ambiguous authority syntax fails closed.
+    """
+    if not isinstance(host, str) or not host or host != host.strip():
+        return False
+    if any(ord(char) <= 32 or ord(char) >= 127 for char in host):
+        return False
+
+    hostname = host
+    if host.startswith("["):
+        closing = host.find("]")
+        if closing < 0:
+            return False
+        hostname = host[1:closing]
+        suffix = host[closing + 1:]
+        if suffix:
+            port = suffix[1:] if suffix.startswith(":") else ""
+            if not port or len(port) > 5 or not port.isascii() or not port.isdigit():
+                return False
+            if not 1 <= int(port) <= 65535:
+                return False
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            return False
+        return address.version == 6 and address.is_loopback
+    if host.count(":") > 1 or "@" in host or any(c in host for c in "/\\?#"):
+        return False
+    if ":" in host:
+        hostname, port = host.rsplit(":", 1)
+        if not port or len(port) > 5 or not port.isascii() or not port.isdigit():
+            return False
+        if not 1 <= int(port) <= 65535:
+            return False
+    if not hostname:
+        return False
+    hostname = hostname[:-1] if hostname.endswith(".") else hostname
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def authorized_update(ip: str, access: Any = None, cookie: str = "",
                       token_header: str = "", *,
-                      forwarded_headers: bool = False) -> tuple[bool, str]:
+                      forwarded_headers: bool = False,
+                      loopback_host_authority: bool = True) -> tuple[bool, str]:
     """Fail-closed auth for check/apply.
 
-    Forwarding headers are never parsed or trusted. Their presence disables
-    only the loopback shortcut; token and valid terminal sessions still work.
+    Forwarding headers are never parsed or trusted. Their presence, or a
+    non-loopback/invalid Host authority, disables only the loopback shortcut;
+    token and valid terminal sessions still work. The Host argument defaults
+    to True for backward compatibility with existing direct callers.
     """
     expected = os.environ.get("LANTERN_UPDATE_TOKEN", "")
     if expected and token_header and secrets.compare_digest(token_header, expected):
@@ -518,13 +570,17 @@ def authorized_update(ip: str, access: Any = None, cookie: str = "",
     except ValueError:
         return False, "Invalid client address."
     if is_loopback:
-        if not forwarded_headers:
-            return True, "loopback"
+        if not forwarded_headers and loopback_host_authority:
+            return True, "loopback peer and loopback Host authority"
         if _terminal_session_matches_peer(access, ip, cookie or ""):
             return True, "terminal-password session"
-        return False, ("Proxy-forwarded headers are present; loopback alone is not "
-                       "update authorization. Use a valid terminal-password session "
-                       "or LANTERN_UPDATE_TOKEN.")
+        if forwarded_headers:
+            return False, ("Proxy-forwarded headers are present; loopback alone is not "
+                           "update authorization. Use a valid terminal-password session "
+                           "or LANTERN_UPDATE_TOKEN.")
+        return False, ("Loopback peer with a non-loopback or invalid Host authority "
+                       "is not update authorization (DNS rebinding protection). Use "
+                       "a valid terminal-password session or LANTERN_UPDATE_TOKEN.")
     if access is not None and getattr(access, "configured", False) \
             and access.required(ip) and access.permitted(ip, cookie or ""):
         return True, "terminal-password session"

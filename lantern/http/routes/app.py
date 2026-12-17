@@ -184,7 +184,9 @@ class AppRoutes:
             self.client_address[0], getattr(self.app, "terminal_access", None),
             self.headers.get("Cookie", ""),
             self.headers.get("X-Lantern-Update-Token", ""),
-            forwarded_headers=self._update_has_proxy_forwarding_headers())
+            forwarded_headers=self._update_has_proxy_forwarding_headers(),
+            loopback_host_authority=updater.is_loopback_host_authority(
+                self.headers.get("Host")))
 
     def _update_status_payload(self, fetch=False):
         from lantern import updater
@@ -193,7 +195,9 @@ class AppRoutes:
             self.client_address[0], getattr(self.app, "terminal_access", None),
             self.headers.get("Cookie", ""),
             self.headers.get("X-Lantern-Update-Token", ""),
-            forwarded_headers=self._update_has_proxy_forwarding_headers())
+            forwarded_headers=self._update_has_proxy_forwarding_headers(),
+            loopback_host_authority=updater.is_loopback_host_authority(
+                self.headers.get("Host")))
         data["can_update"] = ok
         data["update_auth_reason"] = "" if ok else reason
         try:

@@ -57,7 +57,8 @@ class UpdateHttpSecurityTests(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, route, *, origin_marker="same", token=None, cookie=None,
-                forwarded_proto=None, forwarded_headers=None, method="POST"):
+                forwarded_proto=None, forwarded_headers=None, method="POST",
+                host_override=None):
         headers = {}
         if origin_marker == "same":
             headers["Origin"] = self.base
@@ -69,6 +70,8 @@ class UpdateHttpSecurityTests(unittest.TestCase):
             headers["Origin"] = f"http://127.0.0.1:{self.port + 1}"
         elif origin_marker is not None:
             headers["Origin"] = origin_marker
+        if host_override is not None:
+            headers["Host"] = host_override
         if token is not None:
             headers["X-Lantern-Update-Token"] = token
         if cookie is not None:
@@ -248,6 +251,68 @@ class UpdateHttpSecurityTests(unittest.TestCase):
             code, payload = self.request("/api/update/check")
         self.assertEqual(code, 200, payload)
         status.assert_called_once_with(fetch=True)
+
+    def test_loopback_rebinding_host_denies_check_apply_and_status(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status, \
+             patch("lantern.updater.apply_update") as apply_update:
+            for route in ("/api/update/check", "/api/update/apply"):
+                code, payload = self.request(route, origin_marker="http://evil.example", host_override="evil.example")
+                self.assertEqual(code, 403, payload)
+                self.assertRegex(payload["error"], "(?i)(host|rebinding)")
+            code, payload = self.request("/api/update/status", method="GET", origin_marker=None, host_override="evil.example")
+            self.assertEqual(code, 200, payload)
+            self.assertFalse(payload["can_update"])
+            self.assertRegex(payload["update_auth_reason"], "(?i)(host|rebinding)")
+            code, empty_host_payload = self.request("/api/update/status", method="GET", origin_marker=None, host_override="")
+        self.assertEqual(code, 200, empty_host_payload)
+        self.assertFalse(empty_host_payload["can_update"])
+        status.assert_has_calls([unittest.mock.call(fetch=False), unittest.mock.call(fetch=False)])
+        apply_update.assert_not_called()
+
+    def test_loopback_host_authority_accepts_only_loopback_literals_and_localhost(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status:
+            for host in ("localhost:9999", "127.0.0.1:9999", "[::1]:9999"):
+                with self.subTest(host=host):
+                    code, payload = self.request("/api/update/check", origin_marker=f"http://{host}", host_override=host)
+                    self.assertEqual(code, 200, payload)
+            for host in ("192.168.1.10", "100.64.0.1", "", "evil.example"):
+                with self.subTest(host=host):
+                    code, payload = self.request("/api/update/check", origin_marker=f"http://{host}", host_override=host)
+                    self.assertEqual(code, 403, payload)
+        self.assertEqual(status.call_count, 3)
+
+    def test_loopback_rebinding_host_still_accepts_valid_token(self):
+        self._switch_to_loopback_peer()
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": "route-secret"}), \
+             patch("lantern.updater.status", return_value={"head": "current", "state": {}}) as status:
+            code, payload = self.request("/api/update/check", origin_marker="http://evil.example", host_override="evil.example", token="route-secret")
+        self.assertEqual(code, 200, payload)
+        status.assert_called_once_with(fetch=True)
+
+    def test_loopback_host_parser_rejects_malformed_authorities(self):
+        for host in (None, "", " evil.example", "evil.example ", "user@localhost", "localhost..", "localhost:bad", "[::1", "::1", "localhost/path", "localhost\\@evil"):
+            with self.subTest(host=host):
+                self.assertFalse(updater.is_loopback_host_authority(host))
+        self.assertTrue(updater.is_loopback_host_authority("LOCALHOST."))
+        self.assertTrue(updater.is_loopback_host_authority("localhost"))
+        self.assertTrue(updater.is_loopback_host_authority("127.0.0.1"))
+        self.assertTrue(updater.is_loopback_host_authority("[::1]"))
+        self.assertTrue(updater.is_loopback_host_authority("[::1]:9999"))
+        self.assertFalse(updater.is_loopback_host_authority("[::1]:99999"))
+        self.assertFalse(updater.is_loopback_host_authority("localhost:" + "9" * 5000))
+
+    def test_loopback_rebinding_host_still_accepts_valid_terminal_session(self):
+        code, token = self.access.login("127.0.0.1", "correct-horse")
+        self.assertEqual(code, 200)
+        cookie = self.access.cookie_header(token, secure=False)
+        with patch.dict(os.environ, {"LANTERN_UPDATE_TOKEN": ""}):
+            self.assertTrue(updater.authorized_update(
+                "127.0.0.1", self.access, cookie,
+                loopback_host_authority=False)[0])
 
 
 if __name__ == "__main__":
