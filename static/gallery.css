@@ -1932,3 +1932,6 @@ body.split-panes-open #splitPaneB .split-pane-head{margin:0!important}
 body.split-panes-open #paneAContainer{padding:0!important}
 
 /* REG-PANE-SYMMETRY gap */ body.split-panes-open #paneAContainer,body.split-panes-open #splitPaneB{gap:0!important;row-gap:0!important}
+
+/* REG-PHONE-GRID-HEIGHT: reclaim chrome padding so grid keeps height */
+@media (max-width:700px){.toolbar{padding-top:2px!important;padding-bottom:2px!important}#statusBar{padding-top:1px!important;padding-bottom:1px!important}.lantern-pane-head{height:44px!important;min-height:44px!important;max-height:44px!important;overflow:hidden}}
