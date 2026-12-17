@@ -163,8 +163,8 @@
     }
     const add = document.createElement('button');
     add.type = 'button'; add.className = 'pane-tab pane-tab-add'; add.textContent = '+';
-    add.title = 'New tab in pane B';
-    add.setAttribute('aria-label', 'New tab in pane B');
+    add.title = 'New tab';
+    add.setAttribute('aria-label', 'New tab');
     add.addEventListener('click', () => newBTab());
     strip.appendChild(add);
   }
@@ -200,7 +200,7 @@
     paneA.setAttribute('aria-label', 'Pane A');
     const headA = document.createElement('div');
     headA.className = 'lantern-pane-head';
-    headA.innerHTML = '<span class="lantern-pane-label">Pane A</span>';
+    headA.innerHTML = '';
     const tabsBar = $('explorerTabsBar');
     if (tabsBar) headA.appendChild(tabsBar); // A's own tab strip lives in pane A
     // Panel A is an independent browser like Panel B: in split mode it gets
@@ -224,12 +224,12 @@
       paneB.dataset.pane = 'B';
       const headB = document.createElement('div');
       headB.className = 'lantern-pane-head';
-      headB.innerHTML = '<span class="lantern-pane-label">Pane B</span>';
+      headB.innerHTML = '';
       const strip = document.createElement('div');
       strip.id = 'paneBTabStrip'; strip.className = 'pane-tab-strip';
       headB.appendChild(strip);
       paneB.insertBefore(headB, paneB.firstChild);
-      renderBTabs();
+      if (!bTabs.tabs.length) ensureBTab(panePath('B')); else renderBTabs();
     }
     for (const [el, pane] of [[paneA, 'A'], [paneB, 'B']]) {
       if (!el) continue;
@@ -274,7 +274,7 @@
   }
   function syncTreeHead() {
     const title = $('treeHeadTitle');
-    if (title) title.textContent = 'Folders \u00b7 Panel ' + activePaneId();
+    if (title) title.textContent = 'Folders';
   }
 
   let lastActivePane = 'A';

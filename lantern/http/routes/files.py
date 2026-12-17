@@ -1326,9 +1326,7 @@ class FilesRoutes:
         <button data-mode="gallery" aria-pressed="false" onclick="setAppMode('gallery')" data-i18n="modeGallery">Gallery</button>
       </div>
       <div class="view-toggle desktop-only" role="group" aria-label="View layout">
-        <button data-view="large" onclick="setView('large')" title="Large thumbnails">Large</button>
         <button data-view="grid" onclick="setView('grid')" title="Standard grid">Grid</button>
-        <button data-view="list" onclick="setView('list')" title="Compact list">List</button>
         <button data-view="details" onclick="setView('details')" title="Detailed table">Details</button>
       </div>
       <div id="galleryFilterBar" class="gallery-filters hidden" role="group" aria-label="Media filter">
@@ -1384,9 +1382,7 @@ class FilesRoutes:
     <div class="opt-row">
       <span data-i18n="optViewLayout">Layout</span>
       <div class="view-toggle" role="group" aria-label="View layout">
-        <button data-view="large" onclick="setView('large')">Large</button>
         <button data-view="grid" onclick="setView('grid')">Grid</button>
-        <button data-view="list" onclick="setView('list')">List</button>
         <button data-view="details" onclick="setView('details')">Details</button>
       </div>
     </div>
@@ -1436,35 +1432,18 @@ class FilesRoutes:
     <button id="treeReopenHint" class="tree-reopen-hint" type="button" onclick="toggleTreePane()" title="Show folder tree (Ctrl+B)" aria-label="Show folder tree">› Folders</button>
     <div id="treeResizer" class="tree-resizer" title="Drag to resize folder tree" role="separator" aria-orientation="vertical" aria-label="Resize folder tree"></div>
     <div id="browserArea" class="browser-area">
-      <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="Pane A file list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
-      <section id="splitPaneB" class="split-pane split-pane-secondary hidden" aria-label="Pane B">
+      <section id="grid" class="dropzone grid" role="listbox" aria-multiselectable="true" aria-label="File list" tabindex="0"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></section>
+      <section id="splitPaneB" class="split-pane split-pane-secondary hidden" aria-label="Split pane">
         <div class="split-pane-head">
-          <div class="split-pane-nav" role="group" aria-label="Pane B folder history">
-            <button id="splitPaneBackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Pane B back">&#8592;</button>
-            <button id="splitPaneForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Pane B forward">&#8594;</button>
-            <button id="splitPaneUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Pane B parent folder">&#8593;</button>
+          <div class="split-pane-nav" role="group" aria-label="Folder history">
+            <button id="splitPaneBackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Back">&#8592;</button>
+            <button id="splitPaneForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Forward">&#8594;</button>
+            <button id="splitPaneUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Parent folder">&#8593;</button>
           </div>
-          <input id="splitPaneAddress" class="split-pane-address" type="text" spellcheck="false" autocomplete="off" aria-label="Pane B path" placeholder="Folder path">
-          <input id="splitPaneSearch" class="split-pane-search" type="search" aria-label="Search Pane B" placeholder="Search Pane B">
-          <select id="splitPaneSort" class="select compact" aria-label="Sort Pane B">
-            <option value="name-asc">Name A&#8594;Z</option>
-            <option value="name-desc">Name Z&#8594;A</option>
-            <option value="mtime-desc">Newest</option>
-            <option value="mtime-asc">Oldest</option>
-            <option value="size-desc">Largest</option>
-            <option value="size-asc">Smallest</option>
-            <option value="type-asc">Type A&#8594;Z</option>
-            <option value="ext-asc">Extension A&#8594;Z</option>
-          </select>
-          <select id="splitPaneView" class="select compact" aria-label="Pane B view">
-            <option value="grid">Grid</option>
-            <option value="large">Large</option>
-            <option value="list">List</option>
-            <option value="details">Details</option>
-          </select>
-          <button id="splitPaneOpenOtherBtn" class="btn small" type="button" title="Open selected folder in Pane A">Open in A</button>
+          <input id="splitPaneAddress" class="split-pane-address" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path" placeholder="Folder path">
+          <button id="splitPaneParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder">&#8593; Parent folder</button>
         </div>
-        <section id="splitPaneGrid" class="dropzone grid split-pane-grid" role="listbox" aria-multiselectable="true" aria-label="Pane B file list" tabindex="0"></section>
+        <section id="splitPaneGrid" class="dropzone grid split-pane-grid" role="listbox" aria-multiselectable="true" aria-label="File list" tabindex="0"></section>
         <div class="split-pane-footer">
           <span id="splitPaneStatus" aria-live="polite">0 items</span>
           <button id="splitPaneLoadMoreBtn" class="btn small hidden" type="button">Load more</button>

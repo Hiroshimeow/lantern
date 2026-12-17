@@ -31,3 +31,13 @@ These rules apply to every agent and contributor working in this repository.
    - **Retired `Todo` Mode**: The legacy Todo button/popover (`#lcTodoBtn`, `#lcTodoPopover`) is removed.
    - **Single-Line `[skill]` Display**: Skills render strictly as a compact 1-line summary in `.lc-work-box-summary` (`[skill] <skill list> · ⚡ N tool call(s)`) and a single 1-line `.lc-pi-skill-card` inside `.lc-work-box-body` (`[skill] <skill list> (ctrl+o to expand)`), without duplicate outer skill stacks or false-positive matches from directory listings.
    - **Per-Tab (`#bot1`, `#bot2`) Model Isolation & Rapid Switch Stability**: Each `#bot` worker tab (`clientSessionId`) and saved session (`sessionId`) maintains its own independent `provider / model` selection (`_pinned_model` & `sessionModels`) and absorbs background WebSocket state/history/stream packets without race conditions during rapid tab switching.
+
+## Release screen-check gate (Duong, 2026-12-18)
+
+- **No feature before regression.** Fix degrade/regression first; do not ship a new feature while known UX regressions remain.
+- **Screen-check every release** with scripted real-user Playwright screenshots + geometry at desktop, half-screen (~900px), and phone (390px). Look at the screenshots before push; DOM assertions alone are not a screen check.
+- **Panes are symmetric independent browsers:** balanced default widths, identical Back/Forward/Up + address + Parent folder controls (same size/order) in every pane, own tabs/tree/scroll/selection. No visible `Pane A`/`Pane B` labels or label row.
+- **Views: Grid / Details only.** No Large (and no List button). Details columns stay aligned. Icons stay small (grid file icon <=14px, split <=13px); do not grow cards/icons without owner approval.
+- **Workspace UX is simple:** one tap switches machine, auto-route LAN > Tailscale > relay with only a route badge visible; pair once per machine; rename/route/delete/manual diagnostics hide behind a menu, never a config form on the main surface.
+- **Bot/status:** Lantern bot pushes UI aside; only Auto-hide overlays fullscreen. Bot/dock/terminal never cover the bottom status line; CPU/RAM/temperature stay visible.
+- **Every button click-tested** in scripted E2E (real clicks, hit-test) at desktop/half/phone. Every owner-found bug becomes a `REG-*` case; never delete/weaken REG cases.

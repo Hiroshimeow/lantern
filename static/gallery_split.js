@@ -393,6 +393,7 @@
       backButton: byId('splitPaneBackBtn'),
       forwardButton: byId('splitPaneForwardBtn'),
       upButton: byId('splitPaneUpBtn'),
+      parentButton: byId('splitPaneParentBtn'),
       search: byId('splitPaneSearch'),
       sort: byId('splitPaneSort'),
       view: byId('splitPaneView'),
@@ -1039,6 +1040,7 @@
         void fetchList(true);
       }
     });
+    elements.parentButton?.addEventListener('click', () => elements.upButton?.click());
     elements.upButton?.addEventListener('click', () => {
       void navigateSecondary(secondary().path.split('/').slice(0, -1).join('/'));
     });
