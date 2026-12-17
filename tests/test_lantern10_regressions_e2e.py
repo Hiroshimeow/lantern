@@ -169,16 +169,26 @@ class Lantern10RegressionsE2E(unittest.TestCase):
     # few-item folder must not leave a dead gap below the pane; active
     # pane border is muted green, not solid bright accent.
     def test_reg_pane_fills_height_muted_border(self):
-        p = self.page(w=1920, h=1080)
-        d = p.evaluate("""() => { const r = s => document.querySelector(s).getBoundingClientRect();
-          const pane = document.getElementById('paneAContainer');
-          return {paneBottom: r('#paneAContainer').bottom, statusTop: r('.status-bar').top,
-            gridBottom: r('#grid').bottom, border: getComputedStyle(pane).borderColor}; }""")
-        self.assertLessEqual(d["statusTop"] - d["paneBottom"], 16, d)
-        self.assertLessEqual(d["paneBottom"] - d["gridBottom"], 4, d)
-        self.assertIn("rgba", d["border"], d)
-        alpha = float(d["border"].rstrip(")").split(",")[-1])
-        self.assertLessEqual(alpha, 0.45, d)
+        # REG-FLUID-FULL-EDGE: app = 100dvw x 100dvh at ANY resolution;
+        # pane flush to status bar + right edge, no dead gap, no doc scroll.
+        for w, h in [(3440,1440),(2560,1440),(1920,1080),(1366,768),(390,844)]:
+            p = self.page(w=w, h=h)
+            d = p.evaluate("""() => { const r = s => document.querySelector(s).getBoundingClientRect();
+              const pane = document.getElementById('paneAContainer');
+              return {iw: innerWidth, ih: innerHeight, app: r('.app.explorer-app'),
+                pane: r('#paneAContainer'), statusTop: r('.status-bar').top,
+                gridBottom: r('#grid').bottom, border: getComputedStyle(pane).borderColor,
+                docScroll: document.documentElement.scrollHeight - innerHeight}; }""")
+            self.assertAlmostEqual(d["app"]["width"], w, delta=1, msg=str(d))
+            self.assertAlmostEqual(d["app"]["height"], h, delta=1, msg=str(d))
+            self.assertAlmostEqual(d["pane"]["right"], w, delta=1, msg=str(d))
+            self.assertAlmostEqual(d["pane"]["bottom"], d["statusTop"], delta=1, msg=str(d))
+            self.assertAlmostEqual(d["gridBottom"], d["pane"]["bottom"], delta=1, msg=str(d))
+            self.assertLessEqual(d["docScroll"], 1, d)
+            self.assertIn("rgba", d["border"], d)
+            alpha = float(d["border"].rstrip(")").split(",")[-1])
+            self.assertLessEqual(alpha, 0.45, d)
+            p.context.close()
 
     def test_reg_md_chrome_lock_poll(self):
         p = self.page()

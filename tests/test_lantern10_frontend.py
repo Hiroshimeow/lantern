@@ -67,6 +67,10 @@ class Lantern10Frontend(unittest.TestCase):
         assert "--accent-muted:rgba(104,227,122,.38)" in css
         assert 'body[data-active-pane="A"] #paneAContainer' in css
         assert "border-color:var(--accent-muted)" in css
+        # REG-FLUID-FULL-EDGE: viewport-sized app, flex shell, no calc gap
+        assert "REG-FLUID-FULL-EDGE" in css
+        assert "html,body{width:100dvw;height:100dvh;overflow:hidden}" in css
+        assert "#browserArea{flex:1 1 0%;min-width:0;min-height:0;padding:0;gap:0" in css
 
 if __name__ == "__main__":
     unittest.main()
