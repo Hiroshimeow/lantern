@@ -581,37 +581,50 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
 
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.cdp_port = s.getsockname()[1]
-        self.profile = Path(self.tmp.name) / "chrome_profile"
-        self.chrome = subprocess.Popen(
-            [
-                self.browser_bin,
-                "--headless=new",
-                "--no-sandbox",
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                "--no-proxy-server",
-                f"--remote-debugging-port={self.cdp_port}",
-                f"--user-data-dir={self.profile}",
-                "about:blank",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
         ws_url = None
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.cdp_port}/json/list", timeout=1) as r:
-                    pages = json.loads(r.read().decode("utf-8"))
-                page = next((p for p in pages if p.get("type") == "page" and p.get("webSocketDebuggerUrl")), None)
-                if page:
-                    ws_url = page["webSocketDebuggerUrl"]
+        # CI flake: headless Chromium occasionally never opens CDP on the
+        # first launch. Retry once with a fresh port/profile before failing.
+        for attempt in range(2):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                self.cdp_port = s.getsockname()[1]
+            self.profile = Path(self.tmp.name) / f"chrome_profile_{attempt}"
+            self.chrome = subprocess.Popen(
+                [
+                    self.browser_bin,
+                    "--headless=new",
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--disable-dev-shm-usage",
+                    "--no-proxy-server",
+                    f"--remote-debugging-port={self.cdp_port}",
+                    f"--user-data-dir={self.profile}",
+                    "about:blank",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if self.chrome.poll() is not None:
                     break
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{self.cdp_port}/json/list", timeout=1) as r:
+                        pages = json.loads(r.read().decode("utf-8"))
+                    page = next((p for p in pages if p.get("type") == "page" and p.get("webSocketDebuggerUrl")), None)
+                    if page:
+                        ws_url = page["webSocketDebuggerUrl"]
+                        break
+                except Exception:
+                    time.sleep(0.15)
+            if ws_url:
+                break
+            try:
+                self.chrome.terminate()
+                self.chrome.wait(timeout=4)
             except Exception:
-                time.sleep(0.15)
+                try: self.chrome.kill()
+                except Exception: pass
         if not ws_url:
             raise RuntimeError("Headless Chromium CDP did not start")
         self.cdp = _SimpleCDP(ws_url)
