@@ -32,6 +32,7 @@ class UpdaterFixture(unittest.TestCase):
         self.seed = base / "seed"
         git(base, "clone", str(self.remote), str(self.seed))
         (self.seed / "pyproject.toml").write_text('[project]\nversion = "1.0.0"\n')
+        (self.seed / "uv.lock").write_text('version = 1\n')
         (self.seed / "app.txt").write_text("v1\n")
         git(self.seed, "add", "-A"); git(self.seed, "commit", "-m", "v1")
         git(self.seed, "push", "origin", "main")
@@ -44,6 +45,56 @@ class UpdaterFixture(unittest.TestCase):
         (self.seed / "app.txt").write_text(text)
         git(self.seed, "add", "-A"); git(self.seed, "commit", "-m", "v2 subject")
         git(self.seed, "push", "origin", "main")
+
+    def test_uv_cmd_defaults_locked_offline_with_or_without_lockfile(self):
+        uv = updater.shutil.which("uv") or "uv"
+        with patch.dict(os.environ, {"LANTERN_UPDATE_UV_CMD": ""}):
+            (self.repo / "uv.lock").write_text("version = 1\n")
+            self.assertEqual(updater._uv_cmd(self.repo),
+                             [uv, "sync", "--locked", "--offline"])
+            (self.repo / "uv.lock").unlink()
+            self.assertEqual(updater._uv_cmd(self.repo),
+                             [uv, "sync", "--locked", "--offline"])
+
+    def test_uv_cmd_invalid_override_falls_back_to_locked_offline(self):
+        uv = updater.shutil.which("uv") or "uv"
+        default = [uv, "sync", "--locked", "--offline"]
+        invalid = ("{", '{"command":"uv sync"}', "[]", '[1]', '["uv", 1]',
+                   '["uv", ""]')
+        for value in invalid:
+            with self.subTest(value=value), patch.dict(
+                    os.environ, {"LANTERN_UPDATE_UV_CMD": value}):
+                self.assertEqual(updater._uv_cmd(self.repo), default)
+
+    def test_uv_cmd_preserves_valid_override(self):
+        command = ["custom-uv", "sync", "--locked"]
+        with patch.dict(os.environ, {"LANTERN_UPDATE_UV_CMD": json.dumps(command)}):
+            self.assertEqual(updater._uv_cmd(self.repo), command)
+
+    def test_missing_uv_lock_refuses_before_fetch_or_merge(self):
+        self.advance_remote()
+        previous = updater.status(self.repo)["head"]
+        (self.repo / "uv.lock").unlink()
+        restart_calls = []
+        git_calls = []
+        original_git = updater.git
+
+        def observe_git(repo, *args, **kwargs):
+            git_calls.append(args)
+            return original_git(repo, *args, **kwargs)
+
+        with patch("lantern.updater.git", side_effect=observe_git):
+            result = updater.apply_update(
+                self.repo, uv_cmd=self.ok_uv,
+                restart=lambda new, old: restart_calls.append((new, old)) or (True, "ok"))
+        self.assertFalse(result["ok"], result)
+        self.assertFalse(any(args and args[0] in ("fetch", "merge") for args in git_calls))
+        self.assertIn("dependency-lock verification failed", result["error"].lower())
+        self.assertIn("nothing was merged", result["error"].lower())
+        self.assertIn("head remains unchanged", result["error"].lower())
+        self.assertEqual(updater.status(self.repo)["head"], previous)
+        self.assertEqual(restart_calls, [])
+        self.assertEqual((self.repo / "app.txt").read_text(), "v1\n")
 
     def test_behind_detection_and_ff_update(self):
         self.advance_remote()

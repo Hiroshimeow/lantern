@@ -187,11 +187,19 @@ def _set_state(**kw: Any) -> None:
 
 
 def _uv_cmd(repo: Path) -> list[str]:
-    override = os.environ.get("LANTERN_UPDATE_UV_CMD")
-    if override:
-        return json.loads(override)
     uv = shutil.which("uv") or "uv"
-    return [uv, "sync", "--locked"] if (repo / "uv.lock").exists() else [uv, "sync"]
+    default = [uv, "sync", "--locked", "--offline"]
+    override = os.environ.get("LANTERN_UPDATE_UV_CMD")
+    if not override:
+        return default
+    try:
+        command = json.loads(override)
+    except (TypeError, ValueError):
+        return default
+    if (not isinstance(command, list) or not command
+            or any(not isinstance(part, str) or not part.strip() for part in command)):
+        return default
+    return command
 
 
 def lock_path(repo: Path) -> Path:
@@ -510,6 +518,18 @@ def _rollback(repo: Path, prev: str, uv_cmd: list[str],
 def _apply_locked(repo: Path, *, restart, uv_cmd) -> dict[str, Any]:
     uv_cmd = uv_cmd or _uv_cmd(repo)
     _set_state(phase="checking", step="checking", error="", stderr_tail="", rollback="")
+    if not (repo / "uv.lock").is_file():
+        head = _out(repo, "rev-parse", "HEAD")
+        if head:
+            return _fail(
+                "checking",
+                "Dependency-lock verification failed: uv.lock is missing; "
+                "nothing was merged and HEAD remains unchanged.",
+                prev_head=head, new_head=head)
+        return _fail(
+            "checking",
+            "Dependency-lock verification failed: uv.lock is missing; "
+            "nothing was merged, but HEAD could not be verified.")
     st = status(repo)
     if st["detached"]:
         return _fail("checking", "Detached HEAD: update refused.")
