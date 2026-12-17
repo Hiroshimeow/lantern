@@ -1053,7 +1053,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self.cdp.eval_js("window.navigateToFolder('Photos/2026/Vacation')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"]')")
         self.cdp.eval_js("document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"] .card-main').click()")
-        self._wait_for("!!document.querySelector('#paneAContainer img.panel-content-media:not([hidden])')")
+        self._wait_for("Array.from(document.querySelectorAll('#panelSharedToolbar button')).some(b => b.textContent.includes('Crop') && b.offsetParent !== null)")
         self.cdp.eval_js("Array.from(document.querySelectorAll('#panelSharedToolbar button')).find(b => b.textContent.includes('Crop'))?.click()")
         self._wait_for("document.getElementById('modal').classList.contains('show')")
         meta_text = self._wait_for(
