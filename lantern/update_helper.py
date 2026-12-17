@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -48,6 +51,108 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
+def validate_plan(plan) -> str:
+    """Return an error for an unsafe restart plan, or an empty string if valid."""
+    if not isinstance(plan, dict):
+        return "plan must be an object"
+
+    required = (
+        "old_pid", "prev_head", "new_head", "repo", "cwd",
+        "argv", "health_url", "status_file",
+    )
+    missing = [key for key in required if key not in plan]
+    if missing:
+        return f"missing required plan fields: {', '.join(missing)}"
+
+    old_pid = plan["old_pid"]
+    if isinstance(old_pid, bool) or not isinstance(old_pid, int) or old_pid <= 0:
+        return "old_pid must be a positive integer"
+
+    for key in ("prev_head", "new_head"):
+        value = plan[key]
+        if not isinstance(value, str) or re.fullmatch(r"[0-9a-fA-F]{40}", value) is None:
+            return f"{key} must be a 40-character hexadecimal git SHA"
+
+    repo_value = plan["repo"]
+    cwd_value = plan["cwd"]
+    if (not isinstance(repo_value, str) or not repo_value.strip()
+            or not isinstance(cwd_value, str) or not cwd_value.strip()):
+        return "repo and cwd must be non-empty strings"
+    try:
+        repo = Path(repo_value).resolve(strict=True)
+        cwd = Path(cwd_value).resolve(strict=True)
+        if not repo.is_dir() or not cwd.is_dir():
+            return "repo and cwd must resolve to existing directories"
+        if os.path.normcase(str(repo)) != os.path.normcase(str(cwd)):
+            return "cwd must resolve to the repo directory"
+    except (OSError, RuntimeError, ValueError):
+        return "repo and cwd must resolve to the same existing directory"
+
+    argv = plan["argv"]
+    if not isinstance(argv, list) or not argv or any(not isinstance(item, str) for item in argv):
+        return "argv must be a non-empty list of strings"
+    if len(argv) < 2 or not argv[0] or not argv[1]:
+        return "argv must contain the Python executable and repo main.py"
+    try:
+        executable = Path(sys.executable).resolve(strict=True)
+        argv_executable = Path(argv[0]).resolve(strict=True)
+        entrypoint = (repo / "main.py").resolve(strict=True)
+        argv_entrypoint = Path(argv[1]).resolve(strict=True)
+        if os.path.normcase(str(argv_executable)) != os.path.normcase(str(executable)):
+            return "argv[0] must resolve to the current Python executable"
+        if os.path.normcase(str(argv_entrypoint)) != os.path.normcase(str(entrypoint)):
+            return "argv[1] must resolve to repo/main.py"
+        if not entrypoint.is_file():
+            return "repo/main.py must be an existing file"
+    except (OSError, RuntimeError, ValueError):
+        return "argv executable and entrypoint must resolve to existing paths"
+
+    health_url = plan["health_url"]
+    if not isinstance(health_url, str) or not health_url:
+        return "health_url must be a non-empty string"
+    try:
+        parsed = urllib.parse.urlsplit(health_url)
+        port = parsed.port
+        if (parsed.scheme != "http"
+                or parsed.hostname not in ("127.0.0.1", "localhost")
+                or port is None or not 1 <= port <= 65535
+                or parsed.path != "/api/update/status"
+                or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment or "?" in health_url or "#" in health_url):
+            return "health_url must be an explicit-port loopback HTTP status URL"
+    except ValueError:
+        return "health_url is malformed"
+
+    for key in ("status_file", "lock_path"):
+        if key in plan and (
+                not isinstance(plan[key], str) or not plan[key].strip()):
+            return f"{key} must be a non-empty string"
+
+    if "status_file" not in plan:
+        return "status_file is required"
+
+    if "old_exit_timeout_s" in plan:
+        timeout = plan["old_exit_timeout_s"]
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            return "old_exit_timeout_s must be a finite number between 0 and 3600"
+        try:
+            if not math.isfinite(timeout) or not 0 <= timeout <= 3600:
+                return "old_exit_timeout_s must be a finite number between 0 and 3600"
+        except (OverflowError, TypeError, ValueError):
+            return "old_exit_timeout_s must be a finite number between 0 and 3600"
+
+    if "uv_cmd" in plan:
+        try:
+            from lantern import updater
+            expected_uv_cmd = updater._uv_cmd(repo)
+        except Exception:
+            return "could not recompute the configured uv command"
+        if plan["uv_cmd"] != expected_uv_cmd:
+            return "uv_cmd does not match the helper's configured uv command"
+
+    return ""
+
+
 def health(url: str, expect_head: str, timeout_s: float = 60) -> bool:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -76,6 +181,9 @@ def spawn(argv: list[str], cwd: str) -> subprocess.Popen:
 
 
 def run(plan: dict) -> int:
+    if validate_plan(plan):
+        return 1
+
     lock = Path(plan["lock_path"]) if plan.get("lock_path") else None
     lock_token = ""
     lock_owner_identity = ""

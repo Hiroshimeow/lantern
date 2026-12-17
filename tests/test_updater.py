@@ -408,9 +408,10 @@ class UpdaterFixture(unittest.TestCase):
 
     def test_helper_refuses_spawn_while_old_alive(self):
         status = Path(self.tmp.name) / "status.json"
+        (self.repo / "main.py").write_text("# fixture entrypoint\\n", encoding="utf-8")
         plan = {"old_pid": os.getpid(), "old_exit_timeout_s": 0.2,
                 "prev_head": "a" * 40, "new_head": "b" * 40,
-                "argv": [sys.executable, "-c", "pass"], "cwd": str(self.repo),
+                "argv": [sys.executable, str(self.repo / "main.py")], "cwd": str(self.repo),
                 "health_url": "http://127.0.0.1:1/api/update/status",
                 "status_file": str(status), "repo": str(self.repo)}
         self.assertEqual(update_helper.run(plan), 1)
@@ -649,9 +650,10 @@ class UpdaterFixture(unittest.TestCase):
         lock, _, error = updater.acquire_file_lock(self.repo, handoff_pending=True)
         self.assertFalse(error)
         status_file = Path(self.tmp.name) / "handoff-status.json"
+        (self.repo / "main.py").write_text("# fixture entrypoint\\n", encoding="utf-8")
         plan = {"old_pid": os.getpid(), "old_exit_timeout_s": 0.1,
                 "prev_head": "a" * 40, "new_head": "b" * 40,
-                "argv": [sys.executable, "-c", "pass"], "cwd": str(self.repo),
+                "argv": [sys.executable, str(self.repo / "main.py")], "cwd": str(self.repo),
                 "health_url": "http://127.0.0.1:1/api/update/status",
                 "status_file": str(status_file), "repo": str(self.repo),
                 "lock_path": str(lock)}
@@ -810,6 +812,83 @@ class UpdaterFixture(unittest.TestCase):
             helper.wait(timeout=10)
             updater.release_file_lock(replacement, token)
         self.assertFalse(lock.exists())
+
+
+    def _producer_shaped_plan(self):
+        entrypoint = self.repo / "main.py"
+        entrypoint.write_text("# fixture entrypoint\\n", encoding="utf-8")
+        return {
+            "old_pid": os.getpid(),
+            "old_exit_timeout_s": 0.2,
+            "prev_head": "a" * 40,
+            "new_head": "b" * 40,
+            "argv": [sys.executable, str(entrypoint), "--forwarded", "value"],
+            "cwd": str(self.repo),
+            "health_url": "http://127.0.0.1:8765/api/update/status",
+            "status_file": str(Path(self.tmp.name) / "status.json"),
+            "repo": str(self.repo),
+            "uv_cmd": updater._uv_cmd(self.repo),
+        }
+
+    def test_helper_run_rejects_invalid_plan_before_any_side_effect(self):
+        invalid_cases = (
+            ("non-dict", lambda p: None, []),
+            ("missing required field", lambda p: p.pop("status_file"), None),
+            ("arbitrary argv0", lambda p: p["argv"].__setitem__(0, "cmd.exe"), None),
+            ("argv1 outside repo", lambda p: p["argv"].__setitem__(1, str(Path(self.tmp.name) / "main.py")), None),
+            ("non-string argv item", lambda p: p["argv"].append(7), None),
+            ("cwd differs from repo", lambda p: p.__setitem__("cwd", str(self.tmp.name)), None),
+            ("https health", lambda p: p.__setitem__("health_url", "https://127.0.0.1:8765/api/update/status"), None),
+            ("non-loopback health host", lambda p: p.__setitem__("health_url", "http://example.com:8765/api/update/status"), None),
+            ("health path", lambda p: p.__setitem__("health_url", "http://127.0.0.1:8765/other"), None),
+            ("health query", lambda p: p.__setitem__("health_url", "http://127.0.0.1:8765/api/update/status?x=1"), None),
+            ("health userinfo", lambda p: p.__setitem__("health_url", "http://user:pass@127.0.0.1:8765/api/update/status"), None),
+            ("health empty query delimiter", lambda p: p.__setitem__("health_url", "http://127.0.0.1:8765/api/update/status?"), None),
+            ("health missing port", lambda p: p.__setitem__("health_url", "http://127.0.0.1/api/update/status"), None),
+            ("health invalid port", lambda p: p.__setitem__("health_url", "http://127.0.0.1:65536/api/update/status"), None),
+            ("short prev head", lambda p: p.__setitem__("prev_head", "a" * 39), None),
+            ("nonhex new head", lambda p: p.__setitem__("new_head", "g" * 40), None),
+            ("string old pid", lambda p: p.__setitem__("old_pid", str(os.getpid())), None),
+            ("bool old pid", lambda p: p.__setitem__("old_pid", True), None),
+            ("zero old pid", lambda p: p.__setitem__("old_pid", 0), None),
+            ("argv not list", lambda p: p.__setitem__("argv", (sys.executable, str(ROOT / "main.py"))), None),
+            ("empty status path", lambda p: p.__setitem__("status_file", " "), None),
+            ("non-string lock path", lambda p: p.__setitem__("lock_path", 12), None),
+            ("string exit timeout", lambda p: p.__setitem__("old_exit_timeout_s", "30"), None),
+            ("boolean exit timeout", lambda p: p.__setitem__("old_exit_timeout_s", True), None),
+            ("oversized exit timeout", lambda p: p.__setitem__("old_exit_timeout_s", 3601), None),
+            ("huge integer exit timeout", lambda p: p.__setitem__("old_exit_timeout_s", 10 ** 10000), None),
+            ("uv command mismatch", lambda p: p.__setitem__("uv_cmd", [sys.executable, "sync"]), None),
+        )
+        for label, mutate, replacement in invalid_cases:
+            with self.subTest(case=label):
+                plan = self._producer_shaped_plan()
+                if replacement is not None:
+                    plan = replacement
+                else:
+                    mutate(plan)
+                with (
+                    patch("lantern.update_helper.spawn") as spawn,
+                    patch("lantern.update_helper.health") as health_check,
+                    patch("lantern.update_helper.write_status") as write_status,
+                    patch("lantern.updater.transfer_file_lock") as transfer,
+                    patch("lantern.updater.run_argv") as run_argv,
+                    patch("lantern.updater.git") as git_call,
+                ):
+                    self.assertEqual(update_helper.run(plan), 1)
+                spawn.assert_not_called()
+                health_check.assert_not_called()
+                write_status.assert_not_called()
+                transfer.assert_not_called()
+                run_argv.assert_not_called()
+                git_call.assert_not_called()
+
+    def test_helper_run_accepts_producer_shaped_plan(self):
+        plan = self._producer_shaped_plan()
+        self.assertIn(update_helper.validate_plan(plan), (None, ""))
+        with patch("lantern.update_helper._run", return_value=0) as run_inner:
+            self.assertEqual(update_helper.run(plan), 0)
+        run_inner.assert_called_once_with(plan)
 
 
 if __name__ == "__main__":
