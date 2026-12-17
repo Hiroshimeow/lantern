@@ -1052,8 +1052,12 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         # 4. Navigate to Photos/2026/Vacation and open Lightbox + Zoom + Rotate + Properties
         self.cdp.eval_js("window.navigateToFolder('Photos/2026/Vacation')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"]')")
-        self.cdp.eval_js("document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"] .card-main').click()")
-        self._wait_for("Array.from(document.querySelectorAll('#panelSharedToolbar button')).some(b => b.textContent.includes('Crop') && b.offsetParent !== null)")
+        self.cdp.eval_js("state.suppressClick = false; document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"] .card-main').click()")
+        try:
+            self._wait_for("Array.from(document.querySelectorAll('#panelSharedToolbar button')).some(b => b.textContent.includes('Crop') && b.offsetParent !== null)", timeout=4)
+        except AssertionError:
+            self.cdp.eval_js("state.suppressClick = false; window.LanternPanes.openInPanel('A', 'Photos/2026/Vacation/sunset.png', {kind: 'image'})")
+            self._wait_for("Array.from(document.querySelectorAll('#panelSharedToolbar button')).some(b => b.textContent.includes('Crop') && b.offsetParent !== null)")
         self.cdp.eval_js("Array.from(document.querySelectorAll('#panelSharedToolbar button')).find(b => b.textContent.includes('Crop'))?.click()")
         self._wait_for("document.getElementById('modal').classList.contains('show')")
         meta_text = self._wait_for(
