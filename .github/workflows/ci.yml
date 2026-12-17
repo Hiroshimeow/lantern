@@ -65,7 +65,13 @@ jobs:
             --browser-case tests.test_live_markdown_e2e.LiveMarkdownE2E.test_external_delete_and_rename_fail_visible_without_recreating_old_path \
             --browser-case tests.test_live_markdown_e2e.LiveMarkdownE2E.test_external_overlap_during_local_write_retains_local_recovery_and_real_external_bytes \
             --browser-case tests.test_terminal_auth_e2e.TerminalRemoteAuthBrowserE2E \
-            --browser-case tests.test_bot_status_bar_e2e.BotStatusBarE2E
+            --browser-case tests.test_bot_status_bar_e2e.BotStatusBarE2E \
+            --browser-case tests.test_mobile_friendly_e2e.MobileFriendlyE2E \
+            --browser-case tests.test_lanbot_push_layout_e2e.LanbotPushLayoutE2E \
+            --browser-case tests.test_click_controls_reg_e2e.ClickControlsRegE2E \
+            --browser-case tests.test_relay_wiring_e2e.RelayWiringBrowserE2E \
+            --browser-case tests.test_workspace_autoroute_e2e.WorkspaceAutoRouteE2E \
+            --browser-case tests.test_pwa_install_e2e.PwaInstallBrowserTest
 
       - name: Run full repository unittest discovery
         env:

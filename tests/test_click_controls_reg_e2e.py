@@ -339,6 +339,7 @@ class ClickControlsRegE2E(unittest.TestCase):
           return {vw: innerWidth, vh: innerHeight,
                   padRight: parseFloat(cs.paddingRight), padLeft: parseFloat(cs.paddingLeft),
                   drawer: r('#lanternChatDrawer'), top: r('#topHeader'),
+                  app: r('.app.explorer-app'), cpu: r('#statusBar'),
                   browser: r('#browserArea'), fab: r('.lantern-chat-fab'),
                   brand: r('.lc-brand'), actions: r('.lc-header-actions'),
                   dot: r('#lcStatusDot'), session: r('#lcSessionBtn'),
@@ -367,10 +368,18 @@ class ClickControlsRegE2E(unittest.TestCase):
         self.assertLessEqual(g["drawer"]["right"], vw + 1, f"REG-BOT-OPEN in viewport {g}")
         self.assertLessEqual(g["docScrollW"], vw + 1, f"REG-BOT no h-overflow {g}")
         if phone:
-            # Below the 860px push breakpoint the drawer overlays; the
-            # page must not be padded/shifted.
-            self.assertEqual(g["padRight"], 0, f"REG-BOT-PUSH phone overlay, no pad {g}")
-            self.assertGreaterEqual(g["drawer"]["x"], -1, g)
+            # Duong order: phone pinned is a SIDE push (visible app strip
+            # beside the drawer), never a bottom sheet / overlay.
+            self.assertEqual(g["padRight"], 0, f"REG-BOT-PUSH phone no body pad {g}")
+            self.assertLessEqual(g["top"]["right"], g["drawer"]["x"] + 2,
+                                 f"REG-BOT-PUSH phone topbar pushed, not covered {g}")
+            self.assertLessEqual(g["browser"]["right"], g["drawer"]["x"] + 2,
+                                 f"REG-BOT-PUSH phone browser pushed {g}")
+            self.assertGreaterEqual(g["app"]["w"], 32, f"REG-BOT-PUSH phone app strip visible {g}")
+            self.assertAlmostEqual(g["drawer"]["y"], 0, delta=2,
+                                   msg=f"REG-BOT-PUSH phone side drawer, not bottom sheet {g}")
+            self.assertLessEqual(g["drawer"]["bottom"], g["cpu"]["y"] + 1,
+                                 f"REG-BOT-PUSH phone drawer above CPU/RAM {g}")
         else:
             # Push: page chrome shrinks to end exactly at the drawer edge
             # (mechanism is app width, not body padding, in current CSS).
@@ -402,15 +411,17 @@ class ClickControlsRegE2E(unittest.TestCase):
         p.wait_for_timeout(350)
         g = self.bot_geometry(p)
         self.assertEqual(g["padRight"], 0, f"REG-BOT-AUTOHIDE no pad {g}")
-        if not phone:
-            self.assertAlmostEqual(g["top"]["right"], vw, delta=2,
-                                   msg=f"REG-BOT-AUTOHIDE overlay, chrome full width {g}")
+        # Only Auto hide overlays: chrome/app back to fullscreen width.
+        self.assertAlmostEqual(g["top"]["right"], vw, delta=2,
+                               msg=f"REG-BOT-AUTOHIDE overlay, chrome full width {g}")
+        self.assertLessEqual(g["drawer"]["bottom"], g["cpu"]["y"] + 1,
+                             f"REG-BOT-AUTOHIDE drawer above CPU/RAM {g}")
         self.assertTrue(p.locator("#lcAutoHideBtn").evaluate(
             "e => e.classList.contains('is-active')"), "REG-BOT-AUTOHIDE active state")
         self.assertLess(g["drawer"]["x"], vw - 100, f"REG-BOT-AUTOHIDE visible while hovered {g}")
         # Outside click collapses it off the right edge; FAB returns.
         # Status bar below the drawer is outside on both viewports
-        # (phone drawer is a full-width sheet, desktop drawer is right).
+        # (drawer stops above the CPU/RAM line in both modes).
         p.mouse.click(vw // 2, p.viewport_size["height"] - 8)
         p.wait_for_function("() => document.querySelector('#lanternChatDrawer')"
                             ".classList.contains('autohide-collapsed')")
@@ -431,9 +442,8 @@ class ClickControlsRegE2E(unittest.TestCase):
         p.wait_for_function("() => !document.body.classList.contains('lantern-chat-autohide')")
         p.wait_for_timeout(350)
         g = self.bot_geometry(p)
-        if not phone:
-            self.assertLessEqual(g["top"]["right"], g["drawer"]["x"] + 2,
-                                 f"REG-BOT-PIN push restored {g}")
+        self.assertLessEqual(g["top"]["right"], g["drawer"]["x"] + 2,
+                             f"REG-BOT-PIN push restored (phone side-push too) {g}")
         # Close: drawer gone, padding released.
         p.locator("#lcCloseBtn").click()
         p.wait_for_function("() => !document.body.classList.contains('lantern-chat-open')")

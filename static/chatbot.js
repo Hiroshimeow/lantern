@@ -1571,7 +1571,6 @@
     return Math.max(16, window.innerHeight - 46 - statusH - gap);
   }
   function applyLayout() {
-    const statusBarH = syncStatusBarInset();
     const effectiveWidth = prefs.expanded ? Math.min(window.innerWidth * 0.5, 860) : prefs.width;
     document.documentElement.style.setProperty('--lantern-chat-width', `${Math.round(effectiveWidth)}px`);
     const inputH = Math.max(106, Math.min(360, Number(prefs.inputHeight) || 110));
@@ -1592,6 +1591,7 @@
     els.contextToggle.textContent = prefs.autoContext ? '👁 Context: ON' : '👁 Context: OFF';
     els.contextToggle.style.color = prefs.autoContext ? '#68e37a' : '#9fb1c5';
 
+    const statusBarH = syncStatusBarInset();
     document.body.dataset.chatMode = prefs.autoHide ? 'autohide' : 'push';
     const topPx = Math.max(16, Math.min(fabMaxTop(), Math.round(prefs.fabTopRatio * window.innerHeight)));
     fab.style.top = `${topPx}px`;
@@ -6221,7 +6221,12 @@
     const pwd = els.passwordInput.value || '';
     els.passwordInput.value = '';
     try {
-      const resp = await fetch('/api/terminal/login', {
+      let endpoint = '/api/terminal/login';
+      try {
+        const session = await (await fetch('/api/access/session', {credentials: 'same-origin', cache: 'no-store'})).json();
+        if (String(session.role || '').startsWith('paired')) endpoint = '/api/access/unlock';
+      } catch (_) {}
+      const resp = await fetch(endpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },

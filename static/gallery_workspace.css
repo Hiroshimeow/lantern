@@ -1,6 +1,6 @@
 /* Workspace switcher + route badge (relay spec 13.1 / 13.3). */
 /* Above the CPU/RAM status line; below the terminal drawer (z 80) so it
-   never intercepts terminal footer buttons. */
+   never intercepts terminal footer buttons (CI terminal-auth root). */
 #workspaceDock{position:fixed;left:10px;bottom:calc(var(--lantern-status-bar-height,28px) + 10px);z-index:70;display:flex;flex-direction:column;gap:8px;align-items:flex-start;font:13px system-ui,sans-serif}
 .workspace-badge{min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid rgba(104,227,122,.38);background:rgba(18,24,20,.92);color:#e8f5e9;cursor:pointer}
 .workspace-badge[data-route="lan"]{border-color:rgba(104,227,122,.75)}
@@ -16,6 +16,8 @@
 .workspace-override{display:flex;gap:8px;align-items:center;margin-top:10px}
 .workspace-override select{min-height:36px;border-radius:8px}
 .workspace-detail{margin-top:10px;font-size:12px;line-height:1.45;opacity:.85;overflow-wrap:anywhere}
+#workspaceAccess{margin-top:12px;border-top:1px solid rgba(255,255,255,.14);padding-top:10px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+#workspaceAccess .workspace-row{align-items:center}
 @media (max-width:900px){
   #workspaceDock{left:8px;bottom:calc(var(--lantern-status-bar-height,28px) + 8px)}
   .workspace-badge,.workspace-switch,.workspace-mini,.workspace-add{min-height:44px}

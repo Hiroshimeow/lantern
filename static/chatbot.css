@@ -2352,7 +2352,7 @@ body.lantern-chat-autohide.lantern-chat-open .lantern-chat-edge-strip.visible {
   overscroll-behavior: contain;
 }
 @media (max-width:640px){
-  .lantern-chat-fab{right:max(12px,env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));width:52px;height:52px}
+  .lantern-chat-fab{right:max(12px,env(safe-area-inset-right));bottom:calc(var(--lantern-status-bar-height, 28px) + 12px + env(safe-area-inset-bottom));width:52px;height:52px}
   .lantern-chat-fab[data-dock="left"]{left:max(12px,env(safe-area-inset-left));right:auto}
 }
 
@@ -2385,13 +2385,13 @@ body.lantern-chat-autohide .app.explorer-app {
 }
 @media (max-width: 768px) {
   /* Phone default: side drawer pushes the app aside (visible strip
-     remains), never a fullscreen/bottom-sheet overlay. The bottom
-     sheet is reserved for Auto hide mode. */
+     remains), never a fullscreen/bottom-sheet overlay. Only Auto
+     hide mode overlays the fullscreen app. */
   body.lantern-chat-open:not(.lantern-chat-autohide) .lantern-chat-drawer {
     width: min(var(--lantern-chat-width, 430px), 84vw) !important;
-    height: 100dvh !important;
+    height: calc(100dvh - var(--lantern-status-bar-height, 28px)) !important;
     top: 0 !important;
-    bottom: 0 !important;
+    bottom: var(--lantern-status-bar-height, 28px) !important;
     border-radius: 0;
   }
   body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .lantern-chat-drawer {
@@ -2415,37 +2415,35 @@ body.lantern-chat-autohide .app.explorer-app {
   body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .app.explorer-app {
     margin-left: min(var(--lantern-chat-width, 430px), 84vw);
   }
+}
 
 /* === Bot push layout: pinned pushes UI, auto-hide overlays full-height,
    and the bot (drawer + FAB) always stops above the CPU/RAM status bar ===
    The fluid shell (.app = 100dvw x 100dvh) made the old body-padding push a
    no-op: the app stayed full-width underneath the drawer. Push now shrinks
-   the app itself. --lantern-status-height is measured in chatbot.js from
+   the app itself. --lantern-status-bar-height is measured in chatbot.js from
    #statusBar (0 on pages without one, e.g. the editor / standalone chat). */
-:root {
-  --lantern-status-height: 0px;
-}
 
 /* Drawer + FAB sit above the status bar, never over the CPU/RAM pill. */
 body:not(.lantern-chat-standalone) .lantern-chat-drawer {
-  bottom: var(--lantern-status-height, 0px);
+  bottom: var(--lantern-status-bar-height, 0px);
 }
 .lantern-chat-fab {
-  bottom: calc(var(--lantern-status-height, 0px) + 12px);
+  bottom: calc(var(--lantern-status-bar-height, 0px) + 12px);
 }
 
 /* While the bot is open (either mode) the status bar spans the full width
    under the drawer, so CPU/RAM stays visible; the app gives up its height. */
 body.lantern-chat-open:not(.lantern-chat-standalone) .app.explorer-app {
-  height: calc(100dvh - var(--lantern-status-height, 0px));
-  max-height: calc(100dvh - var(--lantern-status-height, 0px));
+  height: calc(100dvh - var(--lantern-status-bar-height, 0px));
+  max-height: calc(100dvh - var(--lantern-status-bar-height, 0px));
 }
 body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  height: var(--lantern-status-height, 28px);
+  height: var(--lantern-status-bar-height, 28px);
   z-index: 2147483638;
 }
 
@@ -2516,19 +2514,79 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
   }
   body.lantern-chat-autohide .lantern-chat-drawer {
     top: 0;
-    height: calc(100dvh - var(--lantern-status-height, 0px));
-    max-height: calc(100dvh - var(--lantern-status-height, 0px));
+    height: calc(100dvh - var(--lantern-status-bar-height, 0px));
+    max-height: calc(100dvh - var(--lantern-status-bar-height, 0px));
   }
 }
 
 @media (max-width: 859px) {
-  /* No room to push: pinned is a bottom sheet above the status bar,
-     auto-hide is a fullscreen overlay above the status bar. */
+  /* Duong order: clicking the lantern PUSHES the UI aside on phone too
+     (side drawer, visible app strip) — never a bottom sheet. Only
+     Auto hide overlays the fullscreen app. Both stop above the
+     CPU/RAM status bar. */
   body:not(.lantern-chat-standalone) .lantern-chat-drawer {
-    max-height: calc(100dvh - var(--lantern-status-height, 0px));
+    max-height: calc(100dvh - var(--lantern-status-bar-height, 0px));
   }
-  body.lantern-chat-autohide:not(.lantern-chat-standalone) .lantern-chat-drawer {
+  body.lantern-chat-open:not(.lantern-chat-autohide):not(.lantern-chat-standalone) {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide):not(.lantern-chat-standalone) .lantern-chat-drawer {
+    width: min(var(--lantern-chat-width, 430px), 84vw) !important;
+    height: calc(100dvh - var(--lantern-status-bar-height, 0px)) !important;
     top: 0 !important;
-    height: calc(100dvh - var(--lantern-status-height, 0px)) !important;
+    bottom: var(--lantern-status-bar-height, 0px) !important;
     border-radius: 0;
   }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .lantern-chat-drawer {
+    right: 0 !important;
+    left: auto !important;
+    border-left: 1px solid var(--lc-border) !important;
+    border-top: 0 !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .lantern-chat-drawer {
+    left: 0 !important;
+    right: auto !important;
+    border-right: 1px solid var(--lc-border) !important;
+    border-top: 0 !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide):not(.lantern-chat-standalone) .app.explorer-app {
+    width: calc(100dvw - min(var(--lantern-chat-width, 430px), 84vw)) !important;
+    max-width: calc(100dvw - min(var(--lantern-chat-width, 430px), 84vw)) !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .app.explorer-app {
+    margin-right: min(var(--lantern-chat-width, 430px), 84vw);
+    margin-left: 0;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .app.explorer-app {
+    margin-left: min(var(--lantern-chat-width, 430px), 84vw);
+    margin-right: 0;
+  }
+  body.lantern-chat-autohide.lantern-chat-open:not(.lantern-chat-standalone) .app.explorer-app {
+    width: 100dvw !important;
+    max-width: 100dvw !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+  body.lantern-chat-autohide:not(.lantern-chat-standalone) .lantern-chat-drawer {
+    /* Overlay on the fullscreen app, side-anchored so the visible app
+       strip stays tappable to collapse it (never a 100vw sheet). */
+    width: min(var(--lantern-chat-width, 430px), 84vw) !important;
+    top: 0 !important;
+    bottom: var(--lantern-status-bar-height, 0px) !important;
+    height: calc(100dvh - var(--lantern-status-bar-height, 0px)) !important;
+    border-radius: 0;
+  }
+  body.lantern-chat-autohide[data-chat-dock="right"] .lantern-chat-drawer {
+    right: 0 !important;
+    left: auto !important;
+    border-left: 1px solid var(--lc-border) !important;
+    border-top: 0 !important;
+  }
+  body.lantern-chat-autohide[data-chat-dock="left"] .lantern-chat-drawer {
+    left: 0 !important;
+    right: auto !important;
+    border-right: 1px solid var(--lc-border) !important;
+    border-top: 0 !important;
+  }
+}
