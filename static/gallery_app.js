@@ -959,7 +959,9 @@
     if (signature !== lastRenderSignature || !grid.querySelector('.card')) {
       lastRenderSignature = signature;
       const token = ++renderChunkToken;
-      const CHUNK = 80;
+      // Sync render up to 1000 cards (scroll-restore/selection read the
+      // DOM immediately); chunk only huge restores to avoid one long task.
+      const CHUNK = visibleList.length > 1000 ? 250 : visibleList.length;
       grid.innerHTML = listHeaderHTML() + visibleList.slice(0, CHUNK).map(cardHTML).join('');
       if (visibleList.length > CHUNK) {
         let at = CHUNK;
