@@ -82,12 +82,12 @@
   let pendingExplorerScrollRestore = null;
 
   function explorerUsesPaneScroll() {
-    return Boolean(document.body?.classList.contains('split-panes-open'));
+    return true; // fluid shell: pane grid always owns scroll
   }
 
   function captureExplorerScroll() {
     return {
-      scrollY: Math.max(0, Number(window.scrollY || 0)),
+      scrollY: Math.max(0, Number(grid?.scrollTop || 0)),
       gridScrollTop: Math.max(0, Number(grid?.scrollTop || 0)),
     };
   }
@@ -96,10 +96,8 @@
     // Preserve both adaptive viewport owners. The grid is not scrollable in
     // single-pane mode; document scrolling is disabled in split mode. Keeping
     // both offsets warm also survives split initialization after tab restore.
-    if (grid) grid.scrollTop = Math.max(0, Number(snapshot.gridScrollTop || 0));
-    if (typeof window.scrollTo === 'function') {
-      window.scrollTo(0, Math.max(0, Number(snapshot.scrollY || 0)));
-    }
+    // Fluid full-edge shell: the pane grid is the only scroll owner.
+    if (grid) grid.scrollTop = Math.max(0, Number(snapshot.gridScrollTop ?? snapshot.scrollY ?? 0));
   }
 
   function resetExplorerScroll() {

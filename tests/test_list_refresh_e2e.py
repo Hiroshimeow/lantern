@@ -370,10 +370,10 @@ class ListRefreshE2E(unittest.TestCase):
             return {
                 rel:card.dataset.rel,
                 top:card.getBoundingClientRect().top,
-                scroll:split ? grid.scrollTop : window.scrollY,
+                scroll:grid.scrollTop,
                 scrollY:window.scrollY,
                 gridScrollTop:grid.scrollTop,
-                owner:split ? 'grid' : 'document',
+                owner:'grid',
             };
         }""")
 
@@ -417,17 +417,10 @@ class ListRefreshE2E(unittest.TestCase):
         return point["x"], point["y"]
 
     def root_scroll_top(self) -> int:
-        return int(self.page.evaluate("""() => document.body.classList.contains('split-panes-open')
-            ? document.querySelector('#grid').scrollTop : window.scrollY"""))
+        return int(self.page.evaluate("() => document.querySelector('#grid').scrollTop"))
 
     def set_root_scroll_top(self, value: int) -> None:
-        self.page.evaluate("""value => {
-            if (document.body.classList.contains('split-panes-open')) {
-                document.querySelector('#grid').scrollTop = value;
-            } else {
-                window.scrollTo(0, value);
-            }
-        }""", value)
+        self.page.evaluate("value => { document.querySelector('#grid').scrollTop = value; }", value)
 
     def test_real_wheel_and_keyboard_scroll_pane_grid(self) -> None:
         self.open_listing()
@@ -438,8 +431,7 @@ class ListRefreshE2E(unittest.TestCase):
         self.page.mouse.wheel(0, 900)
         self.page.wait_for_function(
             """before => {
-                const split = document.body.classList.contains('split-panes-open');
-                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                const top = document.querySelector('#grid').scrollTop;
                 return top > before + 100;
             }""",
             arg=before_wheel,
@@ -449,21 +441,15 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertGreater(after_wheel - before_wheel, 100)
 
         self.page.evaluate("""() => {
-            if (document.body.classList.contains('split-panes-open')) {
-                const grid = document.querySelector('#grid');
-                grid.tabIndex = 0;
-                grid.focus({preventScroll:true});
-            } else {
-                document.body.tabIndex = 0;
-                document.body.focus({preventScroll:true});
-            }
+            const grid = document.querySelector('#grid');
+            grid.tabIndex = 0;
+            grid.focus({preventScroll:true});
         }""")
         before_key = self.root_scroll_top()
         self.page.keyboard.press("PageDown")
         self.page.wait_for_function(
             """before => {
-                const split = document.body.classList.contains('split-panes-open');
-                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                const top = document.querySelector('#grid').scrollTop;
                 return top > before + 100;
             }""",
             arg=before_key,
@@ -551,8 +537,7 @@ class ListRefreshE2E(unittest.TestCase):
             cdp.detach()
         self.page.wait_for_function(
             """before => {
-                const split = document.body.classList.contains('split-panes-open');
-                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                const top = document.querySelector('#grid').scrollTop;
                 return top > before + 100;
             }""",
             arg=before,
@@ -800,8 +785,7 @@ class ListRefreshE2E(unittest.TestCase):
         self.page.mouse.wheel(0, 700)
         self.page.wait_for_function(
             """before => {
-                const split = document.body.classList.contains('split-panes-open');
-                const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+                const top = document.querySelector('#grid').scrollTop;
                 return top > before + 100;
             }""",
             arg=after_close,
@@ -1132,8 +1116,8 @@ class ListRefreshE2E(unittest.TestCase):
               const split = document.body.classList.contains('split-panes-open');
               return {
                 path:window.APP.currentPath, navIndex:state.navIndex,
-                navHistory:state.navHistory.slice(), scrollY:window.scrollY,
-                gridScrollTop:grid.scrollTop, activeScrollTop:split ? grid.scrollTop : window.scrollY,
+                navHistory:state.navHistory.slice(), scrollY:grid.scrollTop,
+                gridScrollTop:grid.scrollTop, activeScrollTop:grid.scrollTop,
                 caches, anchorTop:grid.querySelector('.card[data-rel="' + path + '/file0450.txt"]')?.getBoundingClientRect().top,
               };
             }""", self.case)
@@ -1144,7 +1128,7 @@ class ListRefreshE2E(unittest.TestCase):
             arg=f"{self.case}-b",
         )
         after_sibling = snapshot()
-        self.assertEqual(after_sibling["scrollY"], 0, "fresh single-pane navigation must reset document scroll")
+        self.assertEqual(after_sibling["scrollY"], 0, "fresh navigation must reset pane scroll")
         self.page.locator("#navBackBtn").click()
         self.page.wait_for_function(
             "path => window.APP.currentPath === path && !state.loading",
@@ -1155,7 +1139,7 @@ class ListRefreshE2E(unittest.TestCase):
             """a => {
               const card = document.querySelector('#grid .card[data-rel="' + a.rel + '"]');
               const split = document.body.classList.contains('split-panes-open');
-              const top = split ? document.querySelector('#grid').scrollTop : window.scrollY;
+              const top = document.querySelector('#grid').scrollTop;
               return card && top > 100
                 && Math.abs(card.getBoundingClientRect().top - a.top) <= 2;
             }""",
