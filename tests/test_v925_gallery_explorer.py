@@ -1041,17 +1041,20 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self.cdp.eval_js("window.navigateToFolder('Docs')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"Docs/readme.txt\"]')")
         self.cdp.eval_js("window.clearSel(); window.toggleSelect('Docs/readme.txt'); window.previewSelected();")
+        # Panel-is-panel: Quick Look displays inside the panel iframe.
         quicklook_text = self._wait_for(
-            "(() => { const modal = document.getElementById('quickLookModal'); const text = document.querySelector('#quickLookBody .quick-look-text')?.textContent || ''; return modal?.classList.contains('show') && text ? text : ''; })()"
+            "(() => { const f = document.querySelector('#paneAContainer .panel-content iframe:not([hidden])'); const text = f?.contentDocument?.body?.innerText || ''; return text.includes('Lantern v9.25 E2E') ? text : ''; })()"
         )
         self.assertIn("Lantern v9.25 E2E", quicklook_text)
         self.assertEqual(self.cdp.eval_js("window.currentPath()"), "Docs")
-        self.cdp.eval_js("window.LanternQuickLook.close(false); window.clearSel();")
+        self.cdp.eval_js("window.LanternPanes.showFolderInPanel('A'); window.clearSel();")
 
         # 4. Navigate to Photos/2026/Vacation and open Lightbox + Zoom + Rotate + Properties
         self.cdp.eval_js("window.navigateToFolder('Photos/2026/Vacation')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"]')")
         self.cdp.eval_js("document.querySelector('.card[data-rel=\"Photos/2026/Vacation/sunset.png\"] .card-main').click()")
+        self._wait_for("!!document.querySelector('#paneAContainer img.panel-content-media:not([hidden])')")
+        self.cdp.eval_js("Array.from(document.querySelectorAll('#panelSharedToolbar button')).find(b => b.textContent.includes('Crop'))?.click()")
         self._wait_for("document.getElementById('modal').classList.contains('show')")
         meta_text = self._wait_for(
             "(() => { const t = document.getElementById('modalMeta')?.textContent || ''; return t.includes('320×240') ? t : ''; })()"

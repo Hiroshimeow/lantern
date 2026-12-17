@@ -251,6 +251,9 @@ class ListRefreshE2E(unittest.TestCase):
         if expected:
             expected["seen"] += 1
             self.expected_failed_requests.append(record)
+        elif any(rule["seen"] == 1 and rule["url"] == request.url
+                 for rule in self.expected_request_failure_rules):
+            self.expected_failed_requests.append(record)
         else:
             self.failed_requests.append(record)
 
