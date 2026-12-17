@@ -358,9 +358,9 @@ def acquire_file_lock(repo: Path, *, handoff_pending: bool = False
                 state = _process_state(owner, info["process_start"])
                 if state != "dead":
                     return None, "", f"An update is already running or its owner is ambiguous (pid {owner})."
-                if info["handoff_pending"]:
-                    return None, "", "Update helper handoff is pending; refusing to steal its lock."
                 age = int(time.time()) - info["created_at"]
+                if info["handoff_pending"] and age < 1800:
+                    return None, "", "Update helper handoff is pending; refusing to steal its lock."
                 if age < 1800:
                     return None, "", f"An update lock for dead owner {owner} is still in its recovery grace period."
                 path.unlink()

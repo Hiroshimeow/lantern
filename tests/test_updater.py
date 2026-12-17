@@ -474,17 +474,47 @@ class UpdaterFixture(unittest.TestCase):
         self.assertTrue(token)
         updater.release_file_lock(replacement, token)
 
-    def test_dead_pending_handoff_is_not_stolen(self):
+    def test_dead_pending_handoff_is_not_stolen_within_recovery_grace(self):
         lock = updater.lock_path(self.repo)
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(json.dumps({
             "pid": 2147483647, "process_start": "dead-owner",
-            "token": "handoff-token", "created_at": int(time.time()) - 3600,
+            "token": "handoff-token", "created_at": int(time.time()) - 1799,
             "owner": "server", "handoff_pending": True}), encoding="utf-8")
         replacement, _, message = updater.acquire_file_lock(self.repo)
         self.assertIsNone(replacement)
         self.assertIn("handoff is pending", message)
-        lock.unlink()
+        self.assertEqual(json.loads(lock.read_text(encoding="utf-8"))["token"],
+                         "handoff-token")
+
+    def test_dead_pending_handoff_is_reclaimed_at_recovery_grace(self):
+        lock = updater.lock_path(self.repo)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text(json.dumps({
+            "pid": 2147483647, "process_start": "dead-owner",
+            "token": "handoff-token", "created_at": int(time.time()) - 1800,
+            "owner": "server", "handoff_pending": True}), encoding="utf-8")
+        replacement, token, error = updater.acquire_file_lock(self.repo)
+        self.assertIsNotNone(replacement, error)
+        self.assertTrue(token)
+        self.assertNotEqual(token, "handoff-token")
+        info = json.loads(lock.read_text(encoding="utf-8"))
+        self.assertEqual(info["token"], token)
+        self.assertEqual(info["pid"], os.getpid())
+        self.assertFalse(info["handoff_pending"])
+
+        helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            helper_token, message = updater.transfer_file_lock(
+                lock, 2147483647, helper.pid)
+            self.assertEqual(helper_token, "")
+            self.assertIn("not owned by the expected server handoff", message)
+            self.assertEqual(json.loads(lock.read_text(encoding="utf-8"))["token"], token)
+        finally:
+            helper.kill()
+            helper.wait(timeout=10)
+            updater.release_file_lock(replacement, token)
+        self.assertFalse(lock.exists())
 
 
 if __name__ == "__main__":
