@@ -1533,7 +1533,39 @@
   };
 
   // --- Apply Layout & Split Push ---
+  // REG-BOT-STATUS-BAR: the bot (drawer, FAB, auto-hide edge strip) must
+  // sit above the CPU/RAM status line, never cover it. Measure the real
+  // status bar instead of assuming a fixed height; pages without one
+  // (markdown preview, standalone chat) get a 0 inset.
+  function syncStatusBarInset() {
+    const bar = document.getElementById('statusBar') || document.querySelector('.status-bar');
+    let height = 0;
+    if (bar) {
+      const rect = bar.getBoundingClientRect();
+      const style = window.getComputedStyle(bar);
+      if (rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden') {
+        height = Math.ceil(rect.height);
+      }
+    }
+    document.documentElement.style.setProperty('--lantern-status-bar-height', `${height}px`);
+    return height;
+  }
+  let statusBarResizeRaf = 0;
+  function scheduleStatusBarLayout() {
+    if (statusBarResizeRaf) return;
+    statusBarResizeRaf = requestAnimationFrame(() => {
+      statusBarResizeRaf = 0;
+      applyLayout();
+    });
+  }
+  window.addEventListener('resize', scheduleStatusBarLayout, { passive: true });
+  if (window.ResizeObserver) {
+    const statusBarEl = document.getElementById('statusBar') || document.querySelector('.status-bar');
+    if (statusBarEl) new ResizeObserver(scheduleStatusBarLayout).observe(statusBarEl);
+  }
+
   function applyLayout() {
+    const statusBarHeight = syncStatusBarInset();
     const effectiveWidth = prefs.expanded ? Math.min(window.innerWidth * 0.5, 860) : prefs.width;
     document.documentElement.style.setProperty('--lantern-chat-width', `${Math.round(effectiveWidth)}px`);
     const inputH = Math.max(106, Math.min(360, Number(prefs.inputHeight) || 110));
@@ -1554,11 +1586,11 @@
     els.contextToggle.textContent = prefs.autoContext ? '👁 Context: ON' : '👁 Context: OFF';
     els.contextToggle.style.color = prefs.autoContext ? '#68e37a' : '#9fb1c5';
 
-    const topPx = Math.max(16, Math.min(window.innerHeight - 62, Math.round(prefs.fabTopRatio * window.innerHeight)));
+    const topPx = Math.max(16, Math.min(window.innerHeight - statusBarHeight - 62, Math.round(prefs.fabTopRatio * window.innerHeight)));
     fab.style.top = `${topPx}px`;
     fab.style.bottom = 'auto';
     if (els.edgeStrip) {
-      els.edgeStrip.style.top = `${Math.max(8, Math.min(window.innerHeight - 218, topPx - 80))}px`;
+      els.edgeStrip.style.top = `${Math.max(8, Math.min(window.innerHeight - statusBarHeight - 218, topPx - 80))}px`;
       els.edgeStrip.style.bottom = 'auto';
       els.edgeStrip.style.height = '210px';
     }

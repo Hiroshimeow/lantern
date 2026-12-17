@@ -64,7 +64,8 @@ jobs:
             --browser-case tests.test_source_codemirror_e2e.SourceCodeMirrorE2E.test_source_preview_source_preserves_text_and_keyboard_history \
             --browser-case tests.test_live_markdown_e2e.LiveMarkdownE2E.test_external_delete_and_rename_fail_visible_without_recreating_old_path \
             --browser-case tests.test_live_markdown_e2e.LiveMarkdownE2E.test_external_overlap_during_local_write_retains_local_recovery_and_real_external_bytes \
-            --browser-case tests.test_terminal_auth_e2e.TerminalRemoteAuthBrowserE2E
+            --browser-case tests.test_terminal_auth_e2e.TerminalRemoteAuthBrowserE2E \
+            --browser-case tests.test_bot_status_bar_e2e.BotStatusBarE2E
 
       - name: Run full repository unittest discovery
         env:

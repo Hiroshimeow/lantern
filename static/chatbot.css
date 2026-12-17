@@ -17,6 +17,9 @@
   --lc-danger: #f87171;
   --lc-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --lantern-chat-width: 430px;
+  /* REG-BOT-STATUS-BAR: JS replaces this fallback with the measured
+     #statusBar height (0 on pages without a status bar). */
+  --lantern-status-bar-height: 28px;
 }
 
 /* --- Workspace Split-Push Layout (Issue 6: Never cover Lantern content) --- */
@@ -59,7 +62,7 @@
 .lantern-chat-fab {
   position: fixed;
   right: 16px;
-  bottom: 20px;
+  bottom: calc(var(--lantern-status-bar-height, 28px) + 20px);
   z-index: 2147483640;
   width: 46px;
   height: 46px;
@@ -116,12 +119,14 @@
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 0;
+  /* Sit above the CPU/RAM status line in push and auto-hide modes. */
+  bottom: var(--lantern-status-bar-height, 28px);
   z-index: 2147483641;
   width:min(var(--lantern-chat-width, 430px), 96vw);
   background: var(--lc-bg);
   color: var(--lc-text);
   border-left: 1px solid var(--lc-border);
+  border-bottom: 1px solid var(--lc-border);
   box-shadow: -18px 0 48px rgba(0, 0, 0, 0.45);
   display: none;
   flex-direction: column;
@@ -955,8 +960,9 @@
 @media(max-width: 768px) {
   .lantern-chat-drawer {
     width: 100vw !important;
-    height: 84dvh !important;
+    height: min(84dvh, calc(100dvh - var(--lantern-status-bar-height, 28px))) !important;
     top: auto !important;
+    bottom: var(--lantern-status-bar-height, 28px) !important;
     border-left: 0 !important;
     border-top: 1px solid var(--lc-border);
     border-radius: 16px 16px 0 0;
@@ -1341,7 +1347,7 @@
 .lantern-chat-edge-strip {
   position: fixed;
   top: 0;
-  bottom: 0;
+  bottom: var(--lantern-status-bar-height, 28px);
   width: 12px;
   z-index: 2147483642;
   display: none;

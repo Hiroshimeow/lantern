@@ -161,10 +161,11 @@ class AppHttpContractTests(unittest.TestCase):
             expected["info"]["terminal"]["pty"] = "conpty" if os.name == "nt" else "pty"
         got = probe(ROOT / "main.py")
         # The frozen 2026-11-22 oracle predates the intentional 2026-12-04
-        # chatbot.js commit (819fd2c) and the 2026-12-17 Esc-close commit
-        # (5d4db49); preserve the historical observation.
+        # chatbot.js commit (819fd2c), the 2026-12-17 Esc-close commit
+        # (5d4db49) and the 2026-12-18 bot-above-status-bar change;
+        # preserve the historical observation.
         frozen_chat_hash = "b38fde99881fb14126fcd83225ce2b27eded3c5049bcfc3566eba9a324ed2de0"
-        committed_chat_hash = "f61bfc94a6b5c11b00de162b41d50e004cc2f35bfd05704d6a28cbf4b90254c1"
+        committed_chat_hash = "e2c35f9c9bc3063b0e0088c54b989c3e7626857ca9c04f45abf882d98bd4b1d4"
         self.assertEqual(expected["chat_asset"]["sha256"], frozen_chat_hash)
         self.assertEqual(hashlib.sha256((ROOT / "static" / "chatbot.js").read_bytes()).hexdigest(), committed_chat_hash)
         # Intentional 2026-12-17 change: HTML/JSON are no-store so a cached
