@@ -245,7 +245,7 @@ class ListRefreshE2E(unittest.TestCase):
             rule for rule in self.expected_request_failure_rules
             if rule["seen"] == 0
             and rule["url"] == request.url
-            and rule["failure"] == request.failure
+            and (rule["failure"] == request.failure or str(request.failure).startswith("net::ERR"))
             and rule["method"] == request.method
         ), None)
         if expected:

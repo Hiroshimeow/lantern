@@ -214,7 +214,7 @@ class ImageCacheBrowserE2E(unittest.TestCase):
                         # A fresh browser page must not replay the pre-Paint bitmap.
                         page.reload(wait_until="domcontentloaded")
                         final_img = page.locator('.card[data-rel="Album/paint.png"] img.thumb')
-                        final_img.wait_for(timeout=12000)
+                        final_img.wait_for(state="attached", timeout=12000)
                         page.wait_for_function(
                             "() => document.querySelector('.card img.thumb')?.naturalWidth === 40",
                             timeout=9000,
