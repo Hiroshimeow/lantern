@@ -2345,3 +2345,7 @@ body.lantern-chat-autohide.lantern-chat-open .lantern-chat-edge-strip.visible {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+@media (max-width:640px){
+  .lantern-chat-fab{right:max(12px,env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));width:52px;height:52px}
+  .lantern-chat-fab[data-dock="left"]{left:max(12px,env(safe-area-inset-left));right:auto}
+}

@@ -1854,3 +1854,34 @@ body.search-mode .card.search-first{outline:2px solid rgba(104,227,122,.65);outl
 .lazy-thumb-pending{background:linear-gradient(110deg,rgba(255,255,255,.03) 40%,rgba(255,255,255,.09) 50%,rgba(255,255,255,.03) 60%);opacity:.55}
 img.thumb,img.split-thumb{transition:opacity .18s ease}
 img.lazy-loaded{opacity:1}
+
+/* REG-MOBILE-FRIENDLY (Duong 2026-12-17): phone is a first-class
+   surface, not desktop shrunk. View/sort/terminal must be reachable,
+   every primary target >=44px, chrome respects safe areas, and the
+   bot FAB never covers the last grid row. Icon/Grid-Large sizing is
+   deliberately untouched pending Duong's confirmation. */
+@media (max-width:640px){
+  .top-inner{padding:max(6px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px;min-height:56px}
+  .crumbs a{display:inline-flex;align-items:center;min-height:44px;height:44px}
+  .actions{gap:6px;flex:0 0 auto}
+  .actions .terminal-btn{display:inline-flex!important}
+  .toolbar{flex-wrap:nowrap!important;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:4px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));gap:6px}
+  .toolbar::-webkit-scrollbar{display:none}
+  .toolbar>*{flex:0 0 auto}
+  .toolbar .view-toggle{display:inline-flex!important}
+  .toolbar #sortSelect{display:block!important;max-width:132px;height:44px;min-height:44px}
+  .mode-toggle button,.view-toggle button,.gallery-filters button{min-height:44px!important;height:44px!important}
+  .mobile-search-bar{padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left))}
+  .mobile-search-bar input{font-size:16px}
+  .mobile-search-bar .btn{min-width:44px;min-height:44px}
+  .explorer-tab-select{min-height:44px;height:44px}
+  .explorer-tab-action{min-width:44px!important;min-height:44px!important;height:44px!important}
+  .lantern-pane-head .explorer-tab-main,.lantern-pane-head .pane-tab{min-height:44px!important;height:44px!important}
+  #grid,#splitPaneGrid{padding-bottom:calc(88px + env(safe-area-inset-bottom));scroll-padding-bottom:88px}
+  .status-bar{padding-bottom:max(2px,env(safe-area-inset-bottom));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+  .panel-shared-toolbar{height:52px;padding:4px max(6px,env(safe-area-inset-right)) 4px max(6px,env(safe-area-inset-left));scroll-padding-inline:8px}
+  .panel-shared-toolbar .btn,.md-shared-btn{min-height:44px!important;height:44px!important}
+  .panel-shared-label{display:none!important}
+  .selection-bar{bottom:calc(24px + env(safe-area-inset-bottom));left:max(8px,env(safe-area-inset-left));right:max(8px,env(safe-area-inset-right))}
+  .toast{right:max(10px,env(safe-area-inset-right));bottom:calc(34px + env(safe-area-inset-bottom));max-width:calc(100vw - 20px)}
+}
