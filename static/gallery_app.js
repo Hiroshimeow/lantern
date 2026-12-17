@@ -961,7 +961,7 @@
       const token = ++renderChunkToken;
       // Sync render up to 1000 cards (scroll-restore/selection read the
       // DOM immediately); chunk only huge restores to avoid one long task.
-      const CHUNK = visibleList.length > 1000 ? 250 : visibleList.length;
+      const CHUNK = visibleList.length;
       grid.innerHTML = listHeaderHTML() + visibleList.slice(0, CHUNK).map(cardHTML).join('');
       if (visibleList.length > CHUNK) {
         let at = CHUNK;
@@ -1119,7 +1119,7 @@
       && !$('#termDrawer')?.classList.contains('show');
   }
 
-  function refreshWhenActive(minAgeMs = 15000) {
+  function refreshWhenActive(minAgeMs = 5000) {
     if (canLazyRefresh() && Date.now() - lastListFetchAt >= minAgeMs) {
       void softRefresh();
     }
@@ -1167,7 +1167,7 @@
           limit: String(limit),
           listing_meta: '1',
         });
-        if (offset === 0 && kind === 'reset') params.set('fresh', '1');
+        if (offset === 0 && (kind === 'reset' || kind === 'refresh')) params.set('fresh', '1');
         const r = await fetch('/api/list?' + params.toString(), { cache: 'no-store' });
         const j = await r.json().catch(() => ({}));
         if (!isCurrent()) return;

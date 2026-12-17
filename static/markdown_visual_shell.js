@@ -7695,8 +7695,8 @@
     setTimeout(async () => {
       if (!document.hidden) {
         const changed = await refreshDiskBaseline({ quiet: true });
-        const base = view.active ? 4000 : 10000;
-        view.pollDelayMs = changed ? base : Math.min(30000, Math.max(base, view.pollDelayMs * 1.5));
+        const base = view.active ? 4000 : 5000;
+        view.pollDelayMs = changed ? base : Math.min(8000, Math.max(base, view.pollDelayMs * 1.5));
       }
       scheduleDiskPoll();
     }, view.pollDelayMs);

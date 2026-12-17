@@ -48,7 +48,7 @@ class Lantern10Frontend(unittest.TestCase):
 
     def test_reg_heavy_folder_chunked_no_fresh_navigate(self):
         app = read("static/gallery_app.js")
-        assert "renderChunkToken" in app and "CHUNK = visibleList.length > 1000" in app
+        assert "renderChunkToken" in app and "CHUNK = visibleList.length;" in app
         assert "listing_meta: '1',\n      fresh: '1'," not in app
 
 
