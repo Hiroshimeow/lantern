@@ -147,7 +147,11 @@ class P1P2UxRegressions(unittest.TestCase):
                 .filter(b=>b.offsetParent).map(b=>b.textContent.trim())})""")
         self.assertEqual(len(state["frames"]), 2, state)
         self.assertTrue(all(w > 300 for w in state["frames"]), f"REG-MD-TWO-PANE-COMPACT {state}")
-        self.assertTrue(any("Diff" in t for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
+        # REG-MD-DIFF-MODE under REG-MD-LOCK: Lock replaces the Diff
+        # button; pending-diff navigation is the Change pair.
+        self.assertTrue(any("Lock" in t for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
+        self.assertTrue(any("Change" in t for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
+        self.assertFalse(any(t.strip() == "Diff" for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
         fa = [f for f in p.frames if "alpha" in f.url][0]
         def cell_box(txt):
             return fa.evaluate("""(txt)=>{const c=[...document.querySelectorAll('td')]
@@ -188,9 +192,13 @@ class P1P2UxRegressions(unittest.TestCase):
             const target = document.querySelector('article.md-preview');
             target.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer: dt}));
         }""")
-        fa.wait_for_timeout(2200)
-        text = fa.evaluate("()=>document.body.innerText")
-        self.assertTrue("dropped" in text or "diff hunk" in text, f"REG-MD-IMAGE-DROP-VIEW {text[:300]}")
+        # Dropped image lands in the doc (img element / alt / filename);
+        # wait for it instead of a fixed sleep + innerText (alt text is
+        # not innerText, and Lock autosync may clear the diff bar).
+        fa.wait_for_function(
+            "() => document.body.textContent.includes('dropped')"
+            " || Boolean(document.querySelector('article.md-preview img'))",
+            timeout=15000)
         fa.evaluate("""()=>{const img=document.querySelector('article.md-preview img');
             img?.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true}))}""")
         fa.wait_for_timeout(500)

@@ -1175,3 +1175,17 @@ article.md-preview.md-docx-surface .md-docx-active-block {
 .md-sticky-diff-bar{top:0!important;width:fit-content;max-width:100%;justify-content:flex-start}
 body.md-embedded .md-docx-ribbon{top:0!important}
 body.md-embedded .md-docx-table-bar{top:42px!important}
+
+/* REG-DIFF-NO-FLICKER (Duong 2026-12-17): typing pause -> pending-diff
+   bar pops in. In-flow insertion pushed the editor down ~50px and the
+   backdrop blur repainted the whole pane = screen flicker. The bar is
+   now a sticky overlay: JS sets negative bottom margin = bar height,
+   cancelling its flow height, so appear/disappear moves NOTHING below it; solid
+   background (no backdrop-filter) and layout/paint containment keep
+   the repaint local. Anchored panel-top fit-content (REG-HUNK-ANCHORED)
+   is preserved. */
+.md-sticky-diff-bar{box-sizing:border-box;margin:0 0 -44px;padding:5px 10px;background:#0d1622;backdrop-filter:none;contain:layout paint}
+.content.md-split-active>.md-sticky-diff-bar{margin-bottom:-44px}
+
+/* REG-DIFF-NO-FLICKER (Source): hunk chips overlay CodeMirror. */
+.md-source-hunk-list{position:sticky;top:0;z-index:18;margin-bottom:-38px;background:#09111b;contain:layout paint}

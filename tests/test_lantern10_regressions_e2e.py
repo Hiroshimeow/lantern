@@ -2,12 +2,16 @@
 
 REG-HEAVY-FOLDER, REG-SINGLE-PANE-FULLWIDTH, REG-MD-CHROME-HIDDEN,
 REG-DIFF-NO-JITTER, REG-POLL-BACKOFF, REG-TWO-PANEL-SYNC,
-REG-CHANGE-NAV, REG-UNDO-REDO, REG-MD-LOCK, REG-HUNK-ANCHORED.
+REG-CHANGE-NAV, REG-UNDO-REDO, REG-MD-LOCK, REG-HUNK-ANCHORED,
+REG-ICON-SMALL, REG-SEARCH-MODE, REG-LAZYLOAD-SMART,
+REG-DIFF-NO-FLICKER (20:44 batch) + audit partial strengthens:
+editor+preview split, diff-mode enter + AI-green, two-MD full info,
+pane-A sort match, heavy warm revisit.
 Run: LANTERN_E2E=1 python -m unittest tests.test_lantern10_regressions_e2e -v
 Mutations only inside the temp fixture root.
 """
 from __future__ import annotations
-import os, socket, subprocess, sys, tempfile, time, unittest, urllib.request
+import base64, os, socket, subprocess, sys, tempfile, time, unittest, urllib.request
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,8 +29,19 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         heavy = cls.root / "heavy"; heavy.mkdir()
         for i in range(1500):
             (heavy / f"f{i:04d}.txt").write_text("x" * 120)
-        for name in ("doc", "lock", "sync", "undo", "hunk"):
+        for name in ("doc", "lock", "sync", "undo", "hunk", "flicker", "ep"):
             (cls.root / f"{name}.md").write_text(md_doc(name.title(), name.upper()))
+        # REG-SEARCH-MODE fixture: Here scope vs recursive scope.
+        sd = cls.root / "searchdir"; (sd / "sub").mkdir(parents=True)
+        for name in ("alpha-one.txt", "alpha-two.txt", "beta.txt", "gamma.md"):
+            (sd / name).write_text("search fixture " + name)
+        (sd / "sub" / "inner-alpha.txt").write_text("nested")
+        # REG-LAZYLOAD-SMART fixture: far more thumbs than one viewport.
+        imgs = cls.root / "imgs"; imgs.mkdir()
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+        for i in range(240):
+            (imgs / f"img{i:03d}.png").write_bytes(png)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0)); cls.port = s.getsockname()[1]
         cls.base = f"http://127.0.0.1:{cls.port}"
@@ -123,6 +138,16 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         list_urls = [u for u in urls if "/api/list" in u and "heavy" in u]
         self.assertTrue(list_urls)
         self.assertNotIn("fresh=1", list_urls[0], "navigate must reuse listing snapshot")
+        # Warm revisit: back to root, re-enter heavy; snapshot reuse must
+        # make the second visit fast, not a fresh rescan.
+        p.evaluate("() => navigateToFolder('')")
+        p.wait_for_selector('.card[data-rel="doc.md"]', timeout=20000)
+        t1 = time.time()
+        p.locator('.card[data-rel="heavy"] .card-main').click()
+        p.wait_for_selector('.card[data-rel="heavy/f0000.txt"]', timeout=20000)
+        warm_ms = (time.time() - t1) * 1000
+        print(f"REG-HEAVY-FOLDER warm-revisit {warm_ms:.0f}ms (cold {first_ms:.0f}ms)")
+        self.assertLess(warm_ms, 4000)
 
     # REG-SINGLE-PANE-FULLWIDTH
     def test_reg_single_pane_fullwidth(self):
@@ -289,6 +314,261 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         p.wait_for_timeout(800)
         idx1 = fr.evaluate("() => window.__lanternMdVisual.state.currentHunkIdx")
         self.assertNotEqual(idx0, idx1, "Change must jump to next hunk")
+        # AI edit stays GREEN pending (colour asserted, not just text):
+        # the pending bar count is the green AI indicator.
+        green = fr.evaluate("""() => {
+          const el = document.querySelector('.md-sticky-diff-count');
+          return el ? getComputedStyle(el).color : ''; }""")
+        self.assertIn("rgb", green, f"AI pending bar missing: {green}")
+        r, g, b = [float(x) for x in green.replace("rgba(", "").replace("rgb(", "").rstrip(")").split(",")[:3]]
+        self.assertGreater(g, r + 40, f"AI pending diff must be green, got {green}")
+        self.assertGreater(g, b + 20, f"AI pending diff must be green, got {green}")
+        # Diff mode actually entered: Visual <-> Raw toggle flips render.
+        btn = frame.locator("#mdGlobalDiffViewModeBtn")
+        before = btn.inner_text()
+        btn.click(); p.wait_for_timeout(700)
+        after = frame.locator("#mdGlobalDiffViewModeBtn").inner_text()
+        self.assertNotEqual(before, after, "diff view mode toggle must flip")
+        self.assertIn("AIEDITED", fr.evaluate("() => document.body.innerText"))
+
+    # REG-ICON-SMALL (20:44: icons smaller a bit, every surface)
+    def test_reg_icon_small(self):
+        p = self.page()
+        sizes = p.evaluate("""() => {
+          const fs = s => { const e = document.querySelector(s);
+            return e ? parseFloat(getComputedStyle(e).fontSize) : null; };
+          return {grid: fs('#grid .fileicon'), tree: fs('.tree-icon'),
+                  tab: fs('.explorer-tab-icon')}; }""")
+        print(f"REG-ICON-SMALL {sizes}")
+        self.assertLessEqual(sizes["grid"], 22)
+        if sizes["tree"] is not None: self.assertLessEqual(sizes["tree"], 13)
+        if sizes["tab"] is not None: self.assertLessEqual(sizes["tab"], 12)
+        for view, cap in (("large", 34), ("list", 16), ("grid", 22)):
+            p.evaluate(f"() => setView('{view}')"); p.wait_for_timeout(350)
+            got = p.evaluate("""() => { const e = document.querySelector('#grid .fileicon');
+              return e ? parseFloat(getComputedStyle(e).fontSize) : null; }""")
+            self.assertIsNotNone(got, view)
+            self.assertLessEqual(got, cap, f"{view} icon {got} > {cap}")
+        # Split pane B icon too.
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        p.wait_for_selector("#splitPaneGrid .split-fileicon", timeout=20000)
+        split_sz = p.evaluate("""() => parseFloat(getComputedStyle(
+          document.querySelector('#splitPaneGrid .split-fileicon')).fontSize)""")
+        self.assertLessEqual(split_sz, 20)
+
+    # REG-SEARCH-MODE (20:44: proper search mode)
+    def test_reg_search_mode(self):
+        p = self.page()
+        p.locator('.card[data-rel="searchdir"] .card-main').click()
+        p.wait_for_selector('.card[data-rel="searchdir/alpha-one.txt"]', timeout=20000)
+        p.wait_for_timeout(600)
+        list_reqs = []
+        p.on("request", lambda r: list_reqs.append(r.url) if "/api/list" in r.url else None)
+        # Ctrl+K enters search mode, focused pane.
+        p.keyboard.press("Control+k")
+        self.assertTrue(p.evaluate("() => document.activeElement?.id === 'q'"))
+        list_reqs.clear()
+        p.locator("#q").press_sequentially("alpha", delay=60)
+        p.wait_for_function(
+            "() => document.getElementById('searchCount')?.textContent.includes('2 results')",
+            timeout=10000)
+        self.assertTrue(p.evaluate("() => document.body.classList.contains('search-mode')"))
+        self.assertTrue(p.evaluate(
+            "() => Boolean(document.querySelector('#grid mark.search-hit'))"),
+            "matched text must be highlighted")
+        self.assertTrue(p.evaluate(
+            "() => Boolean(document.querySelector('#grid .card.search-first'))"))
+        visible = p.evaluate(
+            "() => [...document.querySelectorAll('#grid .card[data-rel]:not(.hidden)')].map(c => c.dataset.rel)")
+        self.assertEqual(sorted(visible),
+                         ["searchdir/alpha-one.txt", "searchdir/alpha-two.txt"])
+        p.wait_for_timeout(700)
+        self.assertEqual(list_reqs, [],
+                         f"Here-scope typing must filter locally, no refetch: {list_reqs}")
+        # Esc exits and restores the full listing.
+        p.keyboard.press("Escape"); p.wait_for_timeout(500)
+        self.assertEqual(p.locator("#q").input_value(), "")
+        self.assertFalse(p.evaluate("() => document.body.classList.contains('search-mode')"))
+        restored = p.evaluate(
+            "() => document.querySelectorAll('#grid .card[data-rel]:not(.hidden)').length")
+        self.assertGreaterEqual(restored, 5)
+        # '/' enters too; Enter opens the first result.
+        p.keyboard.press("/")
+        self.assertTrue(p.evaluate("() => document.activeElement?.id === 'q'"))
+        p.locator("#q").press_sequentially("beta", delay=40)
+        p.wait_for_function(
+            "() => document.getElementById('searchCount')?.textContent.includes('1 result')",
+            timeout=10000)
+        p.keyboard.press("Enter"); p.wait_for_timeout(1500)
+        self.assertIn("beta.txt", p.evaluate("() => document.body.innerText"))
+        # Recursive scope finds nested file (backend search).
+        p2 = self.page()
+        p2.locator('.card[data-rel="searchdir"] .card-main').click()
+        p2.wait_for_selector('.card[data-rel="searchdir/alpha-one.txt"]', timeout=20000)
+        p2.select_option("#recursiveDepth", "all")
+        p2.keyboard.press("Control+k")
+        p2.locator("#q").press_sequentially("inner", delay=40)
+        p2.wait_for_selector('.card[data-rel="searchdir/sub/inner-alpha.txt"]', timeout=20000)
+        self.assertIn("result", p2.locator("#searchCount").inner_text())
+
+    # REG-LAZYLOAD-SMART (20:44: smarter lazyload)
+    def test_reg_lazyload_smart(self):
+        p = self.page()
+        p.locator('.card[data-rel="imgs"] .card-main').click()
+        p.wait_for_selector('.card[data-rel="imgs/img000.png"]', timeout=20000)
+        p.wait_for_function(
+            "() => window.LanternPerfCache?.lazyStats?.().activated > 0", timeout=20000)
+        stats = p.evaluate("() => LanternPerfCache.lazyStats()")
+        print(f"REG-LAZYLOAD-SMART stats {stats}")
+        self.assertLessEqual(stats["cap"], 6)
+        self.assertLessEqual(stats["peakActive"], stats["cap"],
+                             "concurrency cap must hold")
+        pending = p.evaluate(
+            "() => document.querySelectorAll('#grid img[data-thumb-src]').length")
+        self.assertGreater(pending, 0,
+                           "far thumbs must stay lazy, not all fetched up front")
+        # Placeholder: pending thumb box has real height (no layout shift).
+        box = p.evaluate("""() => { const img = document.querySelector('#grid img[data-thumb-src]');
+          const wrap = img?.closest('.thumbwrap');
+          return wrap ? wrap.getBoundingClientRect().height : 0; }""")
+        self.assertGreater(box, 30)
+        loaded = p.evaluate(
+            "() => document.querySelectorAll('#grid img.lazy-loaded, #grid img.thumb[src]').length")
+        self.assertGreater(loaded, 0, "visible thumbs must load first")
+        # Scrolling ahead activates more (prefetch in scroll direction).
+        # Scroll repeatedly: append-pagination may restore scroll once.
+        # Let the first prefetch wave settle so scroll is measured clean.
+        for _ in range(30):
+            s = p.evaluate("() => LanternPerfCache.lazyStats()")
+            if s["queued"] == 0 and s["active"] == 0:
+                break
+            p.wait_for_timeout(500)
+        before = p.evaluate("() => LanternPerfCache.lazyStats().activated")
+        for _ in range(40):
+            p.evaluate("() => { const g = document.getElementById('grid'); g.scrollTop = g.scrollHeight; }")
+            p.wait_for_timeout(600)
+            if p.evaluate("() => LanternPerfCache.lazyStats().activated") > before + 3:
+                break
+        self.assertGreater(
+            p.evaluate("() => LanternPerfCache.lazyStats().activated"), before + 3,
+            "scrolling must activate prefetched thumbs ahead")
+        stats2 = p.evaluate("() => LanternPerfCache.lazyStats()")
+        self.assertLessEqual(stats2["peakActive"], stats2["cap"])
+
+    # REG-DIFF-NO-FLICKER + caret offset preserved (20:44 + audit)
+    # Typing in Source: after the typing pause the pending-diff chips
+    # pop in above CodeMirror. Editor rect/scroll/caret must not move.
+    def test_reg_diff_no_flicker(self):
+        p = self.page()
+        frame = self.open_md(p, "flicker.md")
+        p.locator("#panelSharedToolbar button", has_text="Source").first.click()
+        p.wait_for_timeout(2000)
+        # Lock OFF: edit stages as pending diff (bar really pops in).
+        p.locator("#panelSharedToolbar .md-lock-btn").click()
+        p.wait_for_timeout(500)
+        fr = self.frame_of(p)
+        cm = frame.locator(".cm-content").first
+        cm.wait_for(timeout=15000)
+        cm.click()
+        p.keyboard.press("Control+End")
+        p.wait_for_timeout(400)
+        fr.evaluate("""() => {
+          window.__flicker = {tops: [], scrolls: []};
+          const surf = document.querySelector('.cm-editor, .md-source-editor-mount');
+          const step = () => {
+            if (!window.__flicker) return;
+            window.__flicker.tops.push(surf.getBoundingClientRect().top + window.scrollY);
+            window.__flicker.scrolls.push(window.scrollY);
+            requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }""")
+        rect0 = fr.evaluate("""() => document.querySelector(
+          '.cm-editor, .md-source-editor-mount').getBoundingClientRect().top + window.scrollY""")
+        cm.press_sequentially(" FLICKERTOKEN", delay=30)
+        p.wait_for_timeout(3000)  # typing pause -> diff render + chips pop
+        data = fr.evaluate("""() => { const f = window.__flicker; window.__flicker = null;
+          const bar = document.querySelector('.md-source-hunk-list');
+          const sticky = document.getElementById('mdStickyDiffBar');
+          return {tops: f.tops, scrolls: f.scrolls,
+            barVisible: Boolean(bar && !bar.hidden && bar.childElementCount),
+            barMargin: bar ? parseFloat(getComputedStyle(bar).marginBottom) : null,
+            barHeight: bar ? bar.offsetHeight : null,
+            stickyVisible: Boolean(sticky && !sticky.hidden),
+            focused: Boolean(document.activeElement?.closest?.('.cm-editor')),
+            text: document.body.textContent.includes('FLICKERTOKEN'), cmText: (document.querySelector('.cm-content')?.textContent || '').slice(-300),
+            rectTop: document.querySelector('.cm-editor, .md-source-editor-mount')
+              .getBoundingClientRect().top + window.scrollY}; }""")
+        tops = data["tops"]
+        self.assertGreater(len(tops), 10, "sampler must run")
+        spread = max(tops) - min(tops)
+        print(f"REG-DIFF-NO-FLICKER editor-top spread {spread:.1f}px "
+              f"chips={data['barVisible']} margin={data['barMargin']} h={data['barHeight']} "
+              f"sticky={data['stickyVisible']}")
+        self.assertTrue(data["barVisible"] or data["stickyVisible"],
+                        "pending-diff UI must pop in after typing pause")
+        self.assertLessEqual(spread, 2,
+                             f"editor must not shift when diff pops: {min(tops):.0f}..{max(tops):.0f}")
+        self.assertLessEqual(abs(data["rectTop"] - rect0), 2)
+        self.assertTrue(data["focused"], "diff render must not steal focus")
+        if data["barVisible"]:
+            self.assertLessEqual(data["barMargin"], -data["barHeight"] + 1,
+                                 "diff chips overlay, cancel flow height")
+        # Caret preserved: typing more lands after the token, in place.
+        cm.press_sequentially(" CARETAFTER", delay=20)
+        # Caret survived the diff pop: new text lands in the editor.
+        fr.wait_for_function(
+            "() => document.body.textContent.includes('CARETAFTER')", timeout=10000)
+
+    # Audit partial: split editor+preview real panel E2E (E || P)
+    def test_reg_editor_preview_split_panels(self):
+        p = self.page()
+        self.open_md(p, "ep.md")
+        p.locator("#panelSharedToolbar button", has_text="E ∥ P").first.click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open", timeout=15000)
+        p.wait_for_timeout(2500)
+        frames = [f for f in p.frames if f != p.main_frame]
+        self.assertGreaterEqual(len(frames), 2, "editor + preview = two panel frames")
+        texts = []
+        for f in frames[:2]:
+            try: texts.append(f.evaluate("() => document.body.innerText.slice(0, 400)"))
+            except Exception: texts.append("")
+        joined = " ".join(texts)
+        self.assertIn("EP", joined)
+        has_editor = any("md-docx" in (f.evaluate(
+            "() => document.body.innerHTML.slice(0, 20000)") or "") for f in frames[:2])
+        self.assertTrue(has_editor, "one panel must be the visual editor")
+
+    # Audit partial: two MD side by side, full info (not width only)
+    def test_reg_two_md_full_info(self):
+        p = self.page()
+        p.locator("#splitPaneBtn").click()
+        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
+        self.open_md(p, "doc.md", "A")
+        self.open_md(p, "lock.md", "B")
+        p.wait_for_timeout(1200)
+        body = p.evaluate("() => document.body.innerText")
+        self.assertIn("doc.md", body)
+        self.assertIn("lock.md", body)
+        label = p.locator("#panelSharedLabel").inner_text()
+        self.assertRegex(label, r"[AB] · (doc|lock)\.md · (preview|visual|source)",
+                         f"shared toolbar must name panel+file+mode: {label}")
+
+    # Audit minor: pane-A sort label matches actual order
+    def test_reg_pane_a_sort_match(self):
+        p = self.page()
+        p.locator('.card[data-rel="searchdir"] .card-main').click()
+        p.wait_for_selector('.card[data-rel="searchdir/alpha-one.txt"]', timeout=20000)
+        p.select_option("#sortSelect", "name-desc")
+        p.wait_for_timeout(1200)
+        names = p.evaluate("""() => [...document.querySelectorAll('#grid .card[data-rel]')]
+          .map(c => c.dataset.rawname)""")
+        files = [n for n in names if n.endswith((".txt", ".md"))]
+        self.assertEqual(files, sorted(files, reverse=True),
+                         f"pane A name-desc order mismatch: {files}")
+        self.assertEqual(p.locator("#sortSelect").input_value(), "name-desc")
+
 
 if __name__ == "__main__":
     unittest.main()

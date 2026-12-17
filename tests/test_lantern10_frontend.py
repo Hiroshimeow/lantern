@@ -72,5 +72,40 @@ class Lantern10Frontend(unittest.TestCase):
         assert "html,body{width:100dvw;height:100dvh;overflow:hidden}" in css
         assert "#browserArea{flex:1 1 0%;min-width:0;min-height:0;padding:0;gap:0" in css
 
+    def test_reg_icon_small(self):
+        css = read("static/gallery.css")
+        assert ".fileicon { font-size: 22px" in css
+        assert ".grid.view-large .fileicon { font-size: 34px" in css
+        assert ".grid.view-details .fileicon { font-size: 16px" in css
+        assert ".tree-icon { font-size: 13px" in css
+        assert ".explorer-tab-icon { flex: 0 0 auto; font-size: 12px" in css
+        assert ".split-fileicon { font-size: 20px" in css
+
+    def test_reg_search_mode(self):
+        app = read("static/gallery_app.js")
+        assert "REG-SEARCH-MODE" in app
+        assert "enterSearchMode" in app and "exitSearchMode" in app
+        assert "e.key.toLowerCase() === 'k'" in app
+        assert "searchLocalEligible" in app  # no refetch per keystroke
+        assert "mark class=\"search-hit\"" in app or 'search-hit' in app
+        assert 'id="searchCount"' in read("lantern/http/routes/files.py")
+
+    def test_reg_lazyload_smart(self):
+        perf = read("static/gallery_perf_cache.js")
+        assert "REG-LAZYLOAD-SMART" in perf
+        assert "lazyCap" in perf and "thumbPriority" in perf
+        assert "lazyDropped" in perf  # offscreen queue drop
+        assert "rootMargin: '1200px 0px'" in perf
+        assert "fetchPriority" in perf
+
+    def test_reg_diff_no_flicker(self):
+        css = read("static/markdown_visual_shell.css")
+        assert "REG-DIFF-NO-FLICKER" in css
+        assert "backdrop-filter:none" in css
+        shell = read("static/markdown_visual_shell.js")
+        assert "bar.dataset.sig" in shell  # no DOM rebuild per render
+        assert "bar.style.marginBottom = `-${bar.offsetHeight}px`" in shell
+        assert "flickerAnchor" in shell  # caret/scroll snapshot+restore
+
 if __name__ == "__main__":
     unittest.main()

@@ -203,16 +203,81 @@
     return removed;
   }
 
-  /* ---- lazy thumbnails: src only near the viewport ---- */
+  /* ---- REG-LAZYLOAD-SMART: priority queue, not a free-for-all ----
+   * Visible thumbs first, then prefetch ahead in the scroll direction,
+   * concurrency-capped so a fast fling cannot saturate the server or
+   * decode 200 images at once. Queued thumbs that leave the prefetch
+   * margin are dropped (deprioritized) and re-queued on re-entry.
+   * Placeholder already fills the fixed thumb box: no layout shift. */
   let thumbObserver = null;
   let thumbMutation = null;
+  const lazyQueue = new Set();
+  let lazyActive = 0;
+  let lazyActivated = 0;
+  let lazyDropped = 0;
+  let lazyPeakActive = 0;
+  let scrollDir = 1;
+  let lastScrollY = 0;
+  const lazyCap = () => {
+    const conn = typeof navigator !== 'undefined' ? navigator.connection : null;
+    if (conn?.saveData || /2g/.test(String(conn?.effectiveType || ''))) return 2;
+    return 6;
+  };
+  function thumbPriority(img) {
+    const r = img.getBoundingClientRect?.();
+    if (!r) return 0;
+    const vh = (typeof window !== 'undefined' && window.innerHeight) || 900;
+    if (r.bottom >= 0 && r.top <= vh) return 0; // visible: first
+    const ahead = scrollDir >= 0 ? r.top - vh : -r.bottom;
+    // Ahead in scroll direction beats behind; nearer beats farther.
+    return ahead >= 0 ? 1000 + ahead : 100000 - ahead;
+  }
+  function pumpLazyQueue() {
+    while (lazyActive < lazyCap() && lazyQueue.size) {
+      let best = null;
+      let bestScore = Infinity;
+      for (const img of lazyQueue) {
+        if (!img.isConnected || !img.dataset?.thumbSrc) { lazyQueue.delete(img); continue; }
+        const score = thumbPriority(img);
+        if (score < bestScore) { bestScore = score; best = img; }
+      }
+      if (!best) break;
+      lazyQueue.delete(best);
+      lazyActive++;
+      lazyPeakActive = Math.max(lazyPeakActive, lazyActive);
+      let settled = false;
+      const done = () => { if (settled) return; settled = true; lazyActive = Math.max(0, lazyActive - 1); pumpLazyQueue(); };
+      best.addEventListener?.('load', done, { once: true });
+      best.addEventListener?.('error', done, { once: true });
+      if (!activateThumb(best)) done();
+      // A cached image may already be complete before listeners fire.
+      if (best.complete && best.naturalWidth > 0) done();
+    }
+  }
+  function queueThumb(img) {
+    if (!img?.dataset?.thumbSrc || lazyQueue.has(img)) return;
+    lazyQueue.add(img);
+    pumpLazyQueue();
+  }
   function activateThumb(img) {
     const src = img?.dataset?.thumbSrc;
     if (!src) return false;
     delete img.dataset.thumbSrc;
-    img.classList?.remove('lazy-thumb-pending');
+    thumbObserver?.unobserve?.(img);
+    img.decoding = 'async';
+    try { img.fetchPriority = thumbPriority(img) === 0 ? 'high' : 'low'; } catch (_) {}
+    img.addEventListener?.('load', () => {
+      img.classList?.remove('lazy-thumb-pending');
+      img.classList?.add('lazy-loaded');
+    }, { once: true });
     img.src = src;
+    lazyActivated++;
     return true;
+  }
+  function lazyStats() {
+    return { queued: lazyQueue.size, active: lazyActive, cap: lazyCap(),
+      activated: lazyActivated, dropped: lazyDropped, peakActive: lazyPeakActive,
+      scrollDir };
   }
   function observeLazyThumbs(root) {
     if (typeof document === 'undefined') return null;
@@ -226,13 +291,21 @@
       }
     };
     if (!thumbObserver && typeof IntersectionObserver !== 'undefined') {
+      // Prefetch margin ~1.3 viewports: ahead-of-scroll thumbs are
+      // queued before they arrive; the queue order does the rest.
       thumbObserver = new IntersectionObserver(entries => {
         for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          thumbObserver.unobserve(entry.target);
-          activateThumb(entry.target);
+          if (entry.isIntersecting) queueThumb(entry.target);
+          else if (lazyQueue.delete(entry.target)) lazyDropped++;
         }
-      }, { rootMargin: '600px 0px' });
+      }, { rootMargin: '1200px 0px' });
+      if (typeof window !== 'undefined') {
+        window.addEventListener('scroll', () => {
+          const y = window.scrollY || 0;
+          if (Math.abs(y - lastScrollY) > 4) scrollDir = y > lastScrollY ? 1 : -1;
+          lastScrollY = y;
+        }, { passive: true, capture: true });
+      }
     }
     scan(scope);
     if (!thumbMutation && typeof MutationObserver !== 'undefined' && document.body) {
@@ -255,7 +328,7 @@
 
   const api = {
     LruCache, KeepAliveDomCache, TimingRecorder, virtualWindow,
-    caches, timings, invalidateFs, activateThumb, observeLazyThumbs,
+    caches, timings, invalidateFs, activateThumb, observeLazyThumbs, lazyStats, queueThumb,
     stats() {
       return {
         timings: timings.all(),

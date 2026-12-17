@@ -43,6 +43,7 @@
     listPreview: null,
     suppressClick: false,
     searchTimer: 0,
+    listingQuery: '', // query the current DOM listing was fetched with
     navHistory: [String(window.APP?.currentPath || '').replace(/^\/+|\/+$/g, '')],
     navIndex: 0,
     appMode: pref('app_mode', 'explorer'),
@@ -76,6 +77,17 @@
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   function enc(s) { return encodeURIComponent(String(s || '')).replace(/%2F/g, '/'); }
+  // REG-SEARCH-MODE: highlight the matched substring in card names.
+  function searchHighlight(name) {
+    const raw = String(name ?? '');
+    const kw = (q?.value || '').trim();
+    if (!kw) return escHtml(raw);
+    const at = raw.toLowerCase().indexOf(kw.toLowerCase());
+    if (at < 0) return escHtml(raw);
+    return escHtml(raw.slice(0, at)) + '<mark class="search-hit">'
+      + escHtml(raw.slice(at, at + kw.length)) + '</mark>'
+      + escHtml(raw.slice(at + kw.length));
+  }
   function currentPath() { return String(window.APP?.currentPath || '').replace(/^\/+|\/+$/g, ''); }
   let explorerTabRestoreInProgress = false;
   let explorerTabScrollTimer = 0;
@@ -525,6 +537,7 @@
     state.hasMore = Boolean(data.hasMore);
     state.total = Number(data.total || 0);
     state.lastError = null;
+    state.listingQuery = searchVal.trim();
     listDataKey = listContextKey();
     lastListFetchAt = Date.now();
 
@@ -900,7 +913,7 @@
       thumbHtml = `<img class="thumb lazy-thumb-pending" loading="lazy" decoding="async" data-thumb-src="${escHtml(it.thumb)}" data-fallback="${fallbackUrl}" alt="${escHtml(it.name)}" onerror="if(this.dataset.fallback&&this.src.indexOf(this.dataset.fallback)<0){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'fileicon',textContent:'${it.kind === 'video' ? '🎬' : '🖼️'}'}));}">`;
     }
     const subText = it.is_dir ? (mtimeText || 'Folder') : [sizeText, mtimeText].filter(Boolean).join(' · ');
-    return `<article class="card" role="option" aria-selected="false" tabindex="-1" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${escHtml(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(it.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
+    return `<article class="card" role="option" aria-selected="false" tabindex="-1" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${searchHighlight(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(it.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
   }
 
   let loaderIO = null;
@@ -1156,7 +1169,12 @@
 
     if (reset && autoDepth === 0) {
       state.lastError = null;
-      grid.innerHTML = `<div class="loader" role="status">${escHtml(t('loading'))}</div>`;
+      // REG-SEARCH-MODE / REG-DIFF-NO-FLICKER: a search refresh keeps the
+      // current listing on screen until results land (no blank flicker,
+      // no full rescan flash per keystroke).
+      if (!grid.querySelector('.card')) {
+        grid.innerHTML = `<div class="loader" role="status">${escHtml(t('loading'))}</div>`;
+      }
     }
 
     try {
@@ -1217,6 +1235,7 @@
       const previewBefore = state.listPreview && state.items.find(it => it.rel === state.listPreview);
 
       state.items = next;
+      state.listingQuery = String(query.q || '').trim();
       state.offset = offset;
       state.hasMore = more;
       state.total = total ?? offset;
@@ -2018,12 +2037,16 @@
       if ($('#propsModal')?.classList.contains('show')) { closePropsModal(); return; }
       if (isMobileViewport() && document.body.classList.contains('tree-mobile-open')) { window.closeMobileTree?.(true); return; }
       if (isMobileViewport() && state.previewPane) { closeSidePreview(); return; }
+      if (document.body.classList.contains('search-mode')) { exitSearchMode(); return; }
       if (!isTypingTarget(document.activeElement) && state.selected.size) clearSel();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); openAddressEditor(); return; }
     if (e.altKey && e.key.toLowerCase() === 'd') { e.preventDefault(); openAddressEditor(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); if (isMobileViewport()) { toggleMobileSearch(true); } else { q?.focus(); q?.select(); } return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); enterSearchMode(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); enterSearchMode(); return; }
+    if (e.key === '/' && !isTypingTarget(document.activeElement)
+        && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); enterSearchMode(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); window.LanternTree?.togglePane?.(); return; }
     if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navHistoryBack(); return; }
     if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navHistoryForward(); return; }
@@ -2158,17 +2181,26 @@
     });
   }
 
-  q?.addEventListener('input', () => {
-    const kw = (q.value || '').trim().toLowerCase();
-    syncExplorerTab({ render: false });
-    if (state.recursiveDepth === '0' && !state.hasMore && grid) {
-      $$('.card[data-rel]').forEach(c => {
-        const nm = (c.dataset.rawname || c.dataset.rel || '').toLowerCase();
-        c.classList.toggle('hidden', Boolean(kw && !nm.includes(kw)));
-      });
+  q?.addEventListener('input', scheduleSearch);
+  q?.addEventListener('focus', () => updateSearchModeUI());
+  q?.addEventListener('blur', () => setTimeout(() => updateSearchModeUI(), 0));
+  q?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); exitSearchMode(); return; }
+    if (e.key === 'Enter') {
+      const first = firstSearchResult();
+      if (first) { e.preventDefault(); openItem(first); }
+      return;
     }
-    clearTimeout(state.searchTimer);
-    state.searchTimer = setTimeout(() => { clearFolderCache(); void loadMore(true); }, Number(defaults.search_debounce_ms || 180));
+    if (e.key === 'ArrowDown') {
+      const first = firstSearchResult();
+      if (first) {
+        e.preventDefault();
+        selectOnly(first.dataset.rel, 'search-arrow');
+        updateSelectionUI();
+        first.focus?.();
+        first.scrollIntoView({ block: 'nearest' });
+      }
+    }
   });
 
   // Expose globals for inline handlers & Lanbot / Terminal integrations
@@ -2195,7 +2227,7 @@
   window.sortByHeader = sortByHeader;
   window.changeLimit = sel => { state.limit = Number(sel.value || 220); savePrefs({ page_limit: state.limit }); clearFolderCache(); void loadMore(true); };
   window.changeFoldersFirst = el => { state.foldersFirst = Boolean(el.checked); savePrefs({ folders_first: state.foldersFirst }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
-  window.changeRecursiveDepth = sel => { state.recursiveDepth = String(sel.value || '0'); setPref('recursive_depth', state.recursiveDepth); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
+  window.changeRecursiveDepth = sel => { state.recursiveDepth = String(sel.value || '0'); setPref('recursive_depth', state.recursiveDepth); const other = sel.id === 'recursiveDepth' ? $('#mobileRecursiveDepth') : $('#recursiveDepth'); if (other) other.value = state.recursiveDepth; syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true).then(() => updateSearchModeUI()); };
   window.changeThumbFit = sel => { state.thumbFit = sel.value === 'cover' ? 'cover' : 'contain'; savePrefs({ thumb_fit: state.thumbFit, folder_preview_fit: state.thumbFit }); applyView(); };
   window.toggleFolderPreview = el => { state.folderPreview = Boolean(el.checked); savePrefs({ folder_preview_enabled: state.folderPreview }); refreshFolder(); };
   window.changePreviewAnimation = sel => { state.previewAnimation = sel.value || 'fade'; savePrefs({ folder_preview_animation: state.previewAnimation }); setupFolderPreviews(); };
@@ -2376,14 +2408,99 @@
     }
   }
 
+  /* ---- REG-SEARCH-MODE (Duong 2026-12-17) ----
+   * Ctrl+K or / enters search (focused pane), scope Here/All/levels is
+   * the existing recursive-depth select, typing is debounced and, when
+   * the whole folder is already listed, filtered locally with NO
+   * refetch per keystroke. Enter opens the first result, ArrowDown
+   * jumps to it, Esc exits and restores the full listing. */
+  function searchLocalEligible() {
+    return state.recursiveDepth === '0' && !state.hasMore
+      && !state.listingQuery && Boolean(grid?.querySelector('.card[data-rel]'));
+  }
+  function updateSearchModeUI(countOverride) {
+    const kw = (q?.value || '').trim();
+    const active = Boolean(kw) || document.activeElement === q;
+    document.body.classList.toggle('search-mode', Boolean(kw));
+    $('#searchCluster')?.classList.toggle('search-active', active);
+    $('#searchClearBtn')?.classList.toggle('hidden', !kw);
+    const el = $('#searchCount');
+    if (el) {
+      if (!kw) el.textContent = '';
+      else {
+        const n = typeof countOverride === 'number' ? countOverride
+          : (state.listingQuery ? state.total
+             : $$('#grid .card[data-rel]:not(.hidden)').length);
+        el.textContent = n === 0 ? 'No results' : `${n} result${n === 1 ? '' : 's'}`;
+      }
+    }
+  }
+  function applyLocalSearchFilter() {
+    const kw = (q?.value || '').trim().toLowerCase();
+    let first = null;
+    let count = 0;
+    $$('#grid .card[data-rel]').forEach(c => {
+      const nm = (c.dataset.rawname || c.dataset.rel || '').toLowerCase();
+      const hit = !kw || nm.includes(kw);
+      c.classList.toggle('hidden', !hit);
+      c.classList.remove('search-first');
+      const nameEl = c.querySelector('.name');
+      if (nameEl && c.dataset.rawname) nameEl.innerHTML = searchHighlight(c.dataset.rawname);
+      if (hit) { count++; if (!first) first = c; }
+    });
+    if (kw && first) first.classList.add('search-first');
+    updateSearchModeUI(count);
+    return first;
+  }
+  function scheduleSearch() {
+    syncExplorerTab({ render: false });
+    const mq = $('#mobileQ');
+    if (mq && document.activeElement !== mq) mq.value = q?.value || '';
+    clearTimeout(state.searchTimer);
+    if (searchLocalEligible()) { applyLocalSearchFilter(); return; }
+    updateSearchModeUI();
+    state.searchTimer = setTimeout(() => {
+      clearFolderCache();
+      void loadMore(true).then(() => updateSearchModeUI());
+    }, Number(defaults.search_debounce_ms || 180));
+  }
+  function enterSearchMode() {
+    // Pane-local: when split pane B is focused, search B, not A.
+    const paneB = document.body.classList.contains('split-panes-open')
+      && document.body.dataset.activePane === 'B';
+    if (paneB) {
+      const b = $('#splitPaneSearch');
+      if (b) { b.focus(); b.select(); return; }
+    }
+    if (isMobileViewport()) { toggleMobileSearch(true); return; }
+    q?.focus(); q?.select();
+    updateSearchModeUI();
+  }
+  function exitSearchMode() {
+    clearTimeout(state.searchTimer);
+    const wasLocal = searchLocalEligible();
+    if (q) q.value = '';
+    const mq = $('#mobileQ');
+    if (mq) mq.value = '';
+    if (wasLocal) applyLocalSearchFilter();
+    else { clearFolderCache(); void loadMore(true); }
+    updateSearchModeUI();
+    grid?.focus?.();
+  }
+  function firstSearchResult() {
+    return $$('#grid .card[data-rel]:not(.hidden)')[0] || null;
+  }
+
   function clearSearchInput() {
+    const wasLocal = searchLocalEligible();
     if (q) q.value = '';
     const mq = $('#mobileQ');
     if (mq) mq.value = '';
     $('#searchClearBtn')?.classList.add('hidden');
     syncExplorerTab({ render: false });
-    clearFolderCache();
-    void loadMore(true);
+    if (wasLocal) applyLocalSearchFilter();
+    else { clearFolderCache(); void loadMore(true); }
+    updateSearchModeUI();
   }
 
   function openMobileSelectionMenu(ev) {
@@ -2484,9 +2601,14 @@
   if (mobileQ) {
     mobileQ.addEventListener('input', () => {
       if (q) q.value = mobileQ.value;
-      syncExplorerTab({ render: false });
-      clearTimeout(state.searchTimer);
-      state.searchTimer = setTimeout(() => { clearFolderCache(); void loadMore(true); }, Number(defaults.search_debounce_ms || 180));
+      scheduleSearch();
+    });
+    mobileQ.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); exitSearchMode(); toggleMobileSearch(false); }
+      else if (e.key === 'Enter') {
+        const first = firstSearchResult();
+        if (first) { e.preventDefault(); openItem(first); }
+      }
     });
   }
 
@@ -2535,6 +2657,8 @@
   window.closeSidePreview = closeSidePreview;
   window.toggleMobileSearch = toggleMobileSearch;
   window.clearSearchInput = clearSearchInput;
+  window.enterSearchMode = enterSearchMode;
+  window.exitSearchMode = exitSearchMode;
   window.openMobileSelectionMenu = openMobileSelectionMenu;
 
   // Boot

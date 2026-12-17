@@ -1058,6 +1058,19 @@
         void fetchList(true);
       }, 180);
     });
+    // REG-SEARCH-MODE pane-local: Esc exits B search, Enter opens first.
+    elements.search?.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        elements.search.value = '';
+        model.setSecondaryOptions({ query: '' });
+        void fetchList(true);
+        elements.grid?.focus?.();
+      } else if (event.key === 'Enter') {
+        const first = elements.grid?.querySelector('.split-item[data-rel]');
+        if (first) { event.preventDefault(); first.querySelector('.split-item-main')?.click(); }
+      }
+    });
     elements.sort?.addEventListener('change', () => {
       model.setSecondaryOptions({ sort: elements.sort.value });
       void fetchList(true);
@@ -1131,8 +1144,14 @@
             && Math.abs(event.clientX - lastTapX) < 8) {
           lastTapAt = 0;
           setRatio(DEFAULT_RATIO);
+        } else if (isTap) {
+          // A tap must not commit a new ratio: converting the tap x
+          // back through the tree/divider geometry shifts the divider
+          // ~8px, so the second tap of a double-click misses it and
+          // the 50/50 reset never fires (REG-PANEL-RESIZE).
+          lastTapAt = now; lastTapX = event.clientX;
+          applyRatio();
         } else {
-          if (isTap) { lastTapAt = now; lastTapX = event.clientX; }
           setRatio(ratioFromClientX(event.clientX));
         }
       } else {

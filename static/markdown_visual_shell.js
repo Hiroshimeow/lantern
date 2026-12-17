@@ -2465,6 +2465,18 @@
   const renderDraftDiff = () => {
     const diff = diffApi();
     if (!diff || !view.instance) return [];
+    // REG-DIFF-NO-FLICKER: snapshot caret/scroll/focus before any diff
+    // DOM work and restore after, so a diff popping in mid-typing can
+    // never move the editor under the user's hands.
+    const flickerSel = window.getSelection?.();
+    const flickerFocus = document.activeElement;
+    const flickerHadFocus = Boolean(flickerFocus?.closest?.('[contenteditable="true"], .cm-editor, textarea'));
+    const flickerAnchor = flickerHadFocus && flickerSel?.anchorNode?.isConnected ? flickerSel.anchorNode : null;
+    const flickerAnchorOff = flickerSel?.anchorOffset || 0;
+    const flickerFocusNode = flickerHadFocus && flickerSel?.focusNode?.isConnected ? flickerSel.focusNode : null;
+    const flickerFocusOff = flickerSel?.focusOffset || 0;
+    const flickerScrollY = window.scrollY;
+    const flickerScrollX = window.scrollX;
     const editorText = getEditorText();
     // Visual serialization can reformat a complex Markdown table without a
     // human edit. Pending diff compares md_temp to the real project bytes.
@@ -2483,6 +2495,19 @@
     document.documentElement.dataset.mdPendingHunks = String(hunks.length);
     updateStickyDiffBar(hunks);
     syncParallelSecondaryPane(text, hunks);
+    if (flickerHadFocus) {
+      if (flickerAnchor?.isConnected && flickerFocusNode?.isConnected
+          && (flickerSel.anchorNode !== flickerAnchor || flickerSel.anchorOffset !== flickerAnchorOff)) {
+        try { flickerSel.setBaseAndExtent(flickerAnchor, flickerAnchorOff, flickerFocusNode, flickerFocusOff); } catch (_) {}
+      }
+      if (document.activeElement !== flickerFocus && flickerFocus?.isConnected) {
+        try { flickerFocus.focus({ preventScroll: true }); } catch (_) {}
+      }
+      if (Math.abs(window.scrollY - flickerScrollY) > 1
+          || Math.abs(window.scrollX - flickerScrollX) > 1) {
+        window.scrollTo(flickerScrollX, flickerScrollY);
+      }
+    }
     return hunks;
   };
   const DIFF_SOURCE_DEBOUNCE_MS = 500;
@@ -4992,10 +5017,23 @@
     const bar = ensureStickyDiffBar();
     const count = Array.isArray(hunks) ? hunks.length : 0;
     if (!count && !view.botUndoStack.length) {
-      bar.hidden = true;
-      bar.textContent = '';
+      if (!bar.hidden || bar.textContent) {
+        bar.hidden = true;
+        bar.textContent = '';
+        bar.dataset.sig = '';
+        bar.style.marginBottom = '';
+      }
       return;
     }
+    // REG-DIFF-NO-FLICKER: rebuilding the bar DOM on every diff render
+    // (textContent='' + recreate) repainted the pane while typing.
+    // Same signature -> leave the live bar untouched.
+    const sig = [count, view.currentHunkIdx || 0, view.botUndoStack.length,
+      getDiffViewMode(),
+      (hunks || []).map(h => `${h.kind}:${h.draftStart}:${h.baseStart}`).join(','),
+    ].join('|');
+    if (!bar.hidden && bar.dataset.sig === sig && bar.childElementCount) return;
+    bar.dataset.sig = sig;
     bar.hidden = false;
     bar.textContent = '';
     const label = document.createElement('span');
@@ -5105,6 +5143,10 @@
     }
 
     bar.append(label, actions);
+    // Overlay: cancel the bar's flow height so showing it shifts
+    // nothing below (REG-DIFF-NO-FLICKER); it floats anchored to the
+    // panel top instead of pushing the editor down.
+    bar.style.marginBottom = `-${bar.offsetHeight}px`;
   }
 
   document.addEventListener('click', () => {
@@ -5119,10 +5161,20 @@
     const bar = view.sourceHunkBar;
     if (!bar) return;
     if (!Array.isArray(hunks) || !hunks.length) {
-      bar.hidden = true;
-      bar.textContent = '';
+      if (!bar.hidden || bar.textContent) {
+        bar.hidden = true;
+        bar.textContent = '';
+        bar.dataset.sig = '';
+        bar.style.marginBottom = '';
+      }
       return;
     }
+    // REG-DIFF-NO-FLICKER: same-signature chips are left untouched;
+    // the list overlays the editor (negative margin) instead of
+    // pushing CodeMirror down when it pops in while typing.
+    const sig = hunks.map(h => `${h.kind}:${h.draftStart}:${h.baseStart}`).join(',');
+    if (!bar.hidden && bar.dataset.sig === sig && bar.childElementCount) return;
+    bar.dataset.sig = sig;
     bar.hidden = false;
     bar.textContent = '';
     hunks.forEach((h, idx) => {
@@ -5140,6 +5192,7 @@
       chip.append(tag, btns);
       bar.append(chip);
     });
+    bar.style.marginBottom = `-${bar.offsetHeight}px`;
   }
 
   function ensureSecondaryPane() {
