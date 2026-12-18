@@ -46,6 +46,27 @@ class LanternHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
                 close()
 
 
+def tunnel_host(handler) -> bool:
+    """A request for a configured public hostname, from the loopback tunnel process."""
+    ctrl = getattr(getattr(handler, "app", None), "access", None)
+    hosts = getattr(getattr(ctrl, "config", None), "tunnel_hosts", ())
+    if not hosts:
+        return False
+    host = (handler.headers.get("Host") or "").strip().lower()
+    host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    try:
+        import ipaddress
+        loopback = ipaddress.ip_address(handler.client_address[0]).is_loopback
+    except ValueError:
+        loopback = False
+    return loopback and host.rstrip(".") in hosts
+
+
+def host_ok(handler) -> bool:
+    """Host-authority gate; module level so it works on any handler-shaped object."""
+    return host_authority_allowed(handler.headers.get("Host"), handler.client_address[0]) or tunnel_host(handler)
+
+
 class Handler(
     AppRoutes,
     ChatbotRoutes,
@@ -246,22 +267,10 @@ class Handler(
             self._queue_cookie(f"lantern_access_session={session_id}{self._cookie_flags()}")
 
     def _tunnel_host(self) -> bool:
-        """A request for a configured public hostname, from the loopback tunnel process."""
-        ctrl = getattr(self.app, "access", None)
-        hosts = getattr(getattr(ctrl, "config", None), "tunnel_hosts", ())
-        if not hosts:
-            return False
-        host = (self.headers.get("Host") or "").strip().lower()
-        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-        try:
-            import ipaddress
-            loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
-        except ValueError:
-            loopback = False
-        return loopback and host.rstrip(".") in hosts
+        return tunnel_host(self)
 
     def _host_ok(self) -> bool:
-        return host_authority_allowed(self.headers.get("Host"), self.client_address[0]) or self._tunnel_host()
+        return host_ok(self)
 
     def _relayed(self) -> bool:
         """Request arrived through another Lantern's proxy (``X-Lantern-Via``).
@@ -362,7 +371,7 @@ class Handler(
 
     def do_GET(self) -> None:
         try:
-            if not self._host_ok():
+            if not host_ok(self):
                 self.send_error(403, "Host authority is not allowed for this peer")
                 return
             parsed = urllib.parse.urlsplit(self.path)
@@ -486,7 +495,7 @@ class Handler(
 
     def do_POST(self) -> None:
         try:
-            if not self._host_ok():
+            if not host_ok(self):
                 self.send_error(403, "Host authority is not allowed for this peer")
                 return
             if self.headers.get("Origin") and not same_origin(self):
