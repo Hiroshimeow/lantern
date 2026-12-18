@@ -1,0 +1,23 @@
+.dashboard-screen {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: clamp(12px, 3vw, 36px);
+  background: var(--bg);
+  color: var(--text);
+}
+.dashboard-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  max-width: 1400px;
+  margin: 0 auto 24px;
+}
+.dashboard-head h1 { margin: 0; }
+#dashboardOpenBtn, .dashboard-screen :is(button, input) { min-height: 40px; }

@@ -47,6 +47,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
         return f"/static/{rel}?v={version}"
 
     gallery_css = asset_url("gallery.css")
+    dashboard_css = asset_url("dashboard.css")
     xterm_css = asset_url("vendor/xterm.css")
     terminal_css = asset_url("terminal_scm.css")
     chat_css = asset_url("chatbot.css")
@@ -70,6 +71,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     gallery_workspace_js = asset_url("gallery_workspace.js")
     gallery_workspace_css = asset_url("gallery_workspace.css")
     gallery_app_js = asset_url("gallery_app.js")
+    dashboard_js = asset_url("dashboard.js")
     xterm_js = asset_url("vendor/xterm.js")
     fit_js = asset_url("vendor/addon-fit.js")
     terminal_js = asset_url("terminal_scm.js")
@@ -125,6 +127,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
 <title>{files.html_escape(title)}</title>
 <link rel="stylesheet" href="{gallery_css}">
+<link rel="stylesheet" href="{dashboard_css}">
 <link rel="stylesheet" href="{xterm_css}">
 <link rel="stylesheet" href="{terminal_css}">
 <link rel="stylesheet" href="{chat_css}">
@@ -151,6 +154,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <script src="{gallery_update_js}"></script>
 <script src="{gallery_workspace_js}"></script>
 <script src="{gallery_app_js}"></script>
+<script src="{dashboard_js}"></script>
 <script src="{xterm_js}"></script>
 <script src="{fit_js}"></script>
 <script src="{terminal_js}"></script>

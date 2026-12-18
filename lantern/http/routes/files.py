@@ -1269,6 +1269,7 @@ class FilesRoutes:
     <div class="top-inner">
       <div class="brand">
         <button id="treeToggleBtn" class="btn icon-only" onclick="toggleTreePane()" title="Toggle folder tree (Ctrl+B)" aria-label="Toggle folder tree" aria-expanded="false" aria-controls="treePane">☰</button>
+        <button id="dashboardOpenBtn" class="btn" type="button" onclick="window.LanternDashboard?.open()" title="Open Dashboard">Dashboard</button>
         <div class="logo" aria-hidden="true">LD</div>
         <div class="brand-meta"><div class="brand-title">{esc_title}</div><div class="brand-sub" title="{esc_root}">{esc_root}</div></div>
       </div>
