@@ -315,16 +315,27 @@ class ClickControlsRegE2E(unittest.TestCase):
             root_close.click()
         p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"
                             ".dataset.tabCount) === n", arg=start)
-        # Pane-B Root tab: split, + creates a Root tab in pane B, its x closes it.
+        # Pane-B Root tab: desktop exposes the tab strip; phone exposes its select.
+        # Closing one of two Root tabs must leave the other Root tab intact.
         p.locator("#splitPaneBtn").click()
         p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
-        p.locator("#paneBTabStrip .pane-tab-add").click()
-        p.wait_for_selector("#paneBTabStrip .pane-tab:not(.pane-tab-add)")
-        root_tab = p.locator("#paneBTabStrip .pane-tab:not(.pane-tab-add)").first
-        self.assertIn("Root", root_tab.inner_text(), "REG-PANE-B-ROOT tab label")
-        root_tab.locator(".pane-tab-close").click()
-        p.wait_for_function("() => document.querySelectorAll("
-                            "'#paneBTabStrip .pane-tab:not(.pane-tab-add)').length === 0")
+        p.locator("#paneBTabNewBtn").click()
+        if phone:
+            pane_b_select = p.locator("#paneBTabSelect")
+            pane_b_select.wait_for(state="visible")
+            p.wait_for_function("() => document.querySelector('#paneBTabSelect').options.length === 2")
+            self.assertIn("Root", pane_b_select.inner_text(), "REG-PANE-B-ROOT mobile select")
+            p.locator("#paneBTabCloseBtn").click()
+            p.wait_for_function("() => document.querySelector('#paneBTabSelect').options.length === 1")
+            self.assertIn("Root", pane_b_select.inner_text(), "REG-PANE-B-ROOT remains after close")
+        else:
+            p.wait_for_selector("#paneBTabStrip .pane-tab:not(.pane-tab-add)", state="visible")
+            root_tab = p.locator("#paneBTabStrip .pane-tab:not(.pane-tab-add)").first
+            self.assertIn("Root", root_tab.inner_text(), "REG-PANE-B-ROOT tab label")
+            root_tab.locator(".pane-tab-close").click()
+            p.wait_for_function("() => document.querySelectorAll("
+                                "'#paneBTabStrip .pane-tab:not(.pane-tab-add)').length === 1")
+            self.assertIn("Root", p.locator("#paneBTabStrip .pane-tab:not(.pane-tab-add)").inner_text())
         p.locator("#splitPaneBtn").click()  # toggle split closed again
         p.wait_for_function("() => !window.LanternSplitPanes.snapshot().open")
 

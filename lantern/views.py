@@ -65,6 +65,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     gallery_panes_js = asset_url("gallery_panes.js")
     gallery_favorites_js = asset_url("gallery_favorites.js")
     gallery_settings_js = asset_url("gallery_settings.js")
+    machine_base_js = asset_url("machine_base.js")
     gallery_update_js = asset_url("gallery_update.js")
     gallery_workspace_js = asset_url("gallery_workspace.js")
     gallery_workspace_css = asset_url("gallery_workspace.css")
@@ -133,6 +134,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <body>
 {body}
 <script>window.APP={files.json_dumps(app)};</script>
+<script src="{machine_base_js}"></script>
 <script src="{gallery_perf_cache_js}"></script>
 <script src="{gallery_dragdrop_js}"></script>
 <script src="{gallery_tree_js}"></script>

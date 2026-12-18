@@ -1529,7 +1529,9 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertLessEqual(abs(before['tabPaneA'] - before['paneA']), 2, before)
         self.assertLessEqual(abs(before['modelPaneB'] - before['paneB']), 2, before)
 
-        self.page.reload(wait_until='networkidle')
+        # Lantern keeps background polling active; DOM readiness plus the
+        # exact restored-pane assertion below is the meaningful gate here.
+        self.page.reload(wait_until='domcontentloaded')
         self.page.wait_for_function(
             "document.body.classList.contains('split-panes-open') && "
             "!state.loading && document.querySelectorAll('#splitPaneGrid .split-item').length >= 100"

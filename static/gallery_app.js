@@ -215,7 +215,7 @@
       let targetPath = snapshot.path || '';
       if (meta.initial) {
         let urlPath = '';
-        try { urlPath = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, ''); } catch (_) {}
+        try { urlPath = decodeURIComponent((window.LanternBase ? window.LanternBase.pathname() : location.pathname)).replace(/^\/+|\/+$/g, ''); } catch (_) {}
         if (urlPath !== String(targetPath).replace(/^\/+|\/+$/g, '')) {
           targetPath = urlPath;
           state.navHistory = state.navHistory.slice(0, state.navIndex + 1);
@@ -480,7 +480,7 @@
   function syncUrlToCurrentPath() {
     const cur = currentPath();
     const curHref = cur ? '/' + enc(cur) + '/' : '/';
-    if (location.pathname !== curHref) {
+    if ((window.LanternBase ? window.LanternBase.pathname() : location.pathname) !== curHref) {
       try { history.replaceState({ lanternPath: cur, lanternNavIndex: state.navIndex }, document.title, curHref); } catch (_) {}
     }
   }
@@ -544,7 +544,7 @@
 
     if (typeof opts.commitNavIndex === 'number') {
       state.navIndex = opts.commitNavIndex;
-      if (location.pathname !== href) {
+      if ((window.LanternBase ? window.LanternBase.pathname() : location.pathname) !== href) {
         try { history.replaceState({ lanternPath: clean, lanternNavIndex: state.navIndex }, document.title, href); } catch (_) {}
       }
     } else if (!opts.skipHistory) {
@@ -554,10 +554,10 @@
         state.navHistory.push(clean);
         state.navIndex = state.navHistory.length - 1;
       }
-      if (location.pathname !== href) {
+      if ((window.LanternBase ? window.LanternBase.pathname() : location.pathname) !== href) {
         try { history.pushState({ lanternPath: clean, lanternNavIndex: state.navIndex }, document.title, href); } catch (_) {}
       }
-    } else if (location.pathname !== href) {
+    } else if ((window.LanternBase ? window.LanternBase.pathname() : location.pathname) !== href) {
       try { history.replaceState({ lanternPath: clean, lanternNavIndex: state.navIndex }, document.title, href); } catch (_) {}
     }
 
@@ -719,7 +719,7 @@
     if (window.LanternPanes?.handleHistory?.(ev.state)) return;
     const p = ev.state && typeof ev.state.lanternPath === 'string'
       ? ev.state.lanternPath
-      : decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
+      : decodeURIComponent((window.LanternBase ? window.LanternBase.pathname() : location.pathname)).replace(/^\/+|\/+$/g, '');
     const statedIdx = Number(ev.state?.lanternNavIndex);
     const targetIdx = Number.isInteger(statedIdx) && state.navHistory[statedIdx] === p
       ? statedIdx

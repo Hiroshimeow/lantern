@@ -898,7 +898,7 @@
       : (!left && !next && fileShowing(activePaneId()) ? activePaneId() : null);
     if (gone && gone !== next?.panel) { showPanelContent(gone, false); handled = true; }
     const path = typeof state?.lanternPath === 'string' ? state.lanternPath
-      : decodeURIComponent(window.location.pathname);
+      : decodeURIComponent((window.LanternBase ? window.LanternBase.pathname() : location.pathname));
     return handled && cleanPath(path) === panePath('A');
   }
   function openInPanel(panel, path, options = {}) {

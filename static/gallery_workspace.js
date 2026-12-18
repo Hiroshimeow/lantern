@@ -325,7 +325,7 @@
   function uiSnapshot() {
     const search = document.querySelector('#searchInput, input[type="search"]');
     return {
-      path: window.location.pathname, search: window.location.search,
+      path: (window.LanternBase ? window.LanternBase.pathname() : location.pathname), search: window.location.search,
       hash: window.location.hash, query: search?.value || '', scrollY: window.scrollY || 0,
     };
   }
@@ -339,7 +339,7 @@
       window.location.assign(base + suffix);
       return true;
     }
-    if (suffix !== window.location.pathname + window.location.search + window.location.hash) {
+    if (suffix !== (window.LanternBase ? window.LanternBase.pathname() : location.pathname) + window.location.search + window.location.hash) {
       window.history.pushState({}, '', suffix);
       window.dispatchEvent(new PopStateEvent('popstate'));
     }

@@ -58,7 +58,10 @@
       });
     }
 
-    return { base: base, origin: origin, url: url, path: path, html: html, inside: inside };
+    // The page's own path as the app sees it (proxy prefix removed).
+    function pathname() { return path(loc && loc.pathname); }
+
+    return { base: base, origin: origin, url: url, path: path, pathname: pathname, html: html, inside: inside };
   }
 
   function install(win, baseValue) {
