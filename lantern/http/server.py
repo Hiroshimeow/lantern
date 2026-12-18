@@ -245,12 +245,22 @@ class Handler(
         if session_id and session_id != self._access_session_cookie():
             self._queue_cookie(f"lantern_access_session={session_id}{self._cookie_flags()}")
 
+    def _relayed(self) -> bool:
+        """Request arrived through another Lantern's proxy (``X-Lantern-Via``).
+
+        A proxied request is never local/Tailscale-admin on this machine: the
+        TCP peer is the proxy, not the user.  The header can only *demote*
+        (a forged one costs the sender access, never grants it), so it needs
+        no signature.  Admin actions on this machine require going direct.
+        """
+        return bool(self.headers.get("X-Lantern-Via"))
+
     def _access_session_info(self) -> dict:
         ctrl = getattr(self.app, "access", None)
         if ctrl is None:
             return {"role": "admin", "origin": "admin-local", "scopes": []}
         info = ctrl.session_info(self.client_address[0], self._device_credential(),
-                                 self._access_session_cookie())
+                                 self._access_session_cookie(), relay_frame=self._relayed())
         self._queue_session_cookie(str(info.get("session_id") or ""))
         return info
 
@@ -260,7 +270,8 @@ class Handler(
             return True
         decision = ctrl.authorize(method, path, self.client_address[0],
                                   token=self._device_credential(),
-                                  session_id=self._access_session_cookie())
+                                  session_id=self._access_session_cookie(),
+                                  relay_frame=self._relayed())
         self._access_decision = decision
         self._queue_session_cookie(decision.session_id)
         if decision.allowed:
@@ -316,7 +327,8 @@ class Handler(
         status, payload = ctrl.handle_api(
             method, path, self.client_address[0], body=body,
             token=self._device_credential(),
-            session_id=self._access_session_cookie())
+            session_id=self._access_session_cookie(),
+            relay_frame=self._relayed())
         cred = payload.get("device_token") if isinstance(payload, dict) else None
         if cred:
             # 90-day device credential: HttpOnly cookie for the browser;
@@ -359,7 +371,8 @@ class Handler(
                     self.app.terminal_access, self.app.bot, self.app.pi_native,
                     access_controller=getattr(self.app, "access", None),
                     device_credential=self._device_credential(),
-                    access_session_id=str(info.get("session_id") or self._access_session_cookie()))
+                    access_session_id=str(info.get("session_id") or self._access_session_cookie()),
+                    relayed=self._relayed())
             if not self._access_gate("GET", parsed.path):
                 return
             if parsed.path == "/api/identity":

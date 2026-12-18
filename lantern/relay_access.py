@@ -90,9 +90,11 @@ def classify_origin(peer_ip: Any, *, relay_frame: bool = False,
                     tailscale_ips: Any = ()) -> str:
     """Classify a connection by its direct TCP peer.
 
-    ``relay_frame`` is set only by the host relay agent when it proxies a
-    decrypted relay frame into the internal handler; it is never derived
-    from request headers.  ``X-Forwarded-For``/``Forwarded`` are ignored
+    ``relay_frame`` marks a request that was relayed by another process
+    (the host relay agent, or another Lantern proxying for a user via the
+    ``X-Lantern-Via`` header).  Such a request is never admin: the TCP peer
+    is the relay, not the person.  The flag can only *demote*, so deriving it
+    from that header is safe.  ``X-Forwarded-For``/``Forwarded`` are ignored
     by construction (this function never sees them).
     """
     if relay_frame:

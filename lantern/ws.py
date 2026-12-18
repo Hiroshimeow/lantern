@@ -794,7 +794,7 @@ def _legacy_snapshot_payload(terminal):
 
 
 def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None,
-            access_controller=None, device_credential='', access_session_id=''):
+            access_controller=None, device_credential='', access_session_id='', relayed=False):
     if not same_origin(handler):
         handler.send_error(403, "WebSocket Origin must match Host")
         return
@@ -836,7 +836,7 @@ def upgrade(handler, hub, terminal, scm, access=None, chat=None, pi=None,
         if access_controller is None:
             return {"role": "admin", "scopes": ["read", "write", "terminal", "bot"]}
         return access_controller.session_info(
-            handler.client_address[0], device_credential, access_session_id)
+            handler.client_address[0], device_credential, access_session_id, relay_frame=relayed)
     peer.access_info = _access_info
     def _can_scope(scope):
         info = _access_info()
