@@ -144,3 +144,36 @@ class MachineRouteTests(unittest.TestCase):
         with self.assertRaises(RegistryError):
             self.reg.update(m["id"], route="teleport")
         self.assertEqual(self.reg.update(m["id"], name="B2")["route"], "auto")
+
+
+class MachineSaveFailureTests(unittest.TestCase):
+    """A failed save must not leave the registry changed in memory."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from lantern.machines.registry import MachineRegistry
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.reg = MachineRegistry(Path(self.tmp.name) / "m.json", allow_loopback=True)
+        self.m = self.reg.add("B", "http://192.168.10.20:9999")
+
+    def _fail_save(self):
+        def boom():
+            raise OSError("disk full")
+        self.reg._save = boom
+
+    def test_update_is_rolled_back(self):
+        self._fail_save()
+        with self.assertRaises(OSError):
+            self.reg.update(self.m["id"], route="via_a", name="X")
+        cur = self.reg.list()[0]
+        self.assertEqual((cur["route"], cur["name"]), ("auto", "B"))
+
+    def test_add_and_remove_are_rolled_back(self):
+        self._fail_save()
+        with self.assertRaises(OSError):
+            self.reg.add("C", "http://192.168.10.21:9999")
+        with self.assertRaises(OSError):
+            self.reg.remove(self.m["id"])
+        self.assertEqual([x["name"] for x in self.reg.list()], ["B"])

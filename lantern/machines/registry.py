@@ -11,6 +11,8 @@ calls :meth:`MachineRegistry.token_for`.
 from __future__ import annotations
 
 import ipaddress
+import contextlib
+import copy
 import json
 import os
 import re
@@ -224,10 +226,20 @@ class MachineRegistry:
             return any(m.url == url for m in self._machines.values())
 
     # ----------------------------------------------------------- mutations
+    @contextlib.contextmanager
+    def _rollback(self):
+        """Undo in-memory changes when a mutation (including its save) fails."""
+        snapshot = copy.deepcopy(self._machines)
+        try:
+            yield
+        except BaseException:
+            self._machines = snapshot
+            raise
+
     def add(self, name: Any, url: Any) -> Dict[str, Any]:
         clean_name = _clean_name(name)
         clean_url = normalize_url(url, allow_loopback=self.allow_loopback)
-        with self._lock:
+        with self._lock, self._rollback():
             if len(self._machines) >= MAX_MACHINES:
                 raise RegistryError("too many machines")
             if any(m.url == clean_url for m in self._machines.values()):
@@ -246,7 +258,7 @@ class MachineRegistry:
         return candidate
 
     def update(self, machine_id: str, *, name: Any = None, url: Any = None, route: Any = None) -> Dict[str, Any]:
-        with self._lock:
+        with self._lock, self._rollback():
             m = self._machines.get(str(machine_id))
             if m is None:
                 raise RegistryError("unknown machine")
@@ -266,14 +278,14 @@ class MachineRegistry:
             return m.public()
 
     def remove(self, machine_id: str) -> bool:
-        with self._lock:
+        with self._lock, self._rollback():
             if self._machines.pop(str(machine_id), None) is None:
                 return False
             self._save()
             return True
 
     def mark_paired(self, machine_id: str, *, token: str, fingerprint: str, device_id: str) -> Dict[str, Any]:
-        with self._lock:
+        with self._lock, self._rollback():
             m = self._machines.get(str(machine_id))
             if m is None:
                 raise RegistryError("unknown machine")
@@ -284,7 +296,7 @@ class MachineRegistry:
             return m.public()
 
     def clear_pairing(self, machine_id: str) -> None:
-        with self._lock:
+        with self._lock, self._rollback():
             m = self._machines.get(str(machine_id))
             if m is None:
                 raise RegistryError("unknown machine")
