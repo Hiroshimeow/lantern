@@ -424,6 +424,9 @@ body.mode-gallery .tree-resizer { display: none; }
   flex-direction: column;
   gap: 4px;
   padding-top: 0;
+  /* REG-DETAILS-ALIGN: .grid sets align-items:start; in this flex column that made every
+     row (and the header) shrink to its own content width, so columns drifted with the name. */
+  align-items: stretch;
 }
 
 /* Cards (NO content-visibility overlap bugs!) */
@@ -1987,4 +1990,13 @@ body:has(#mobileSearchBar:not(.hidden)) #mobileSearchBtn{display:none!important}
 @media (max-width: 640px) {
   .toolbar #previewPaneBtn, .toolbar #refreshBtn, .toolbar #sortSelect { display: none !important; }
   #optionsMenu .opt-row select, #optionsMenu .opt-actions .btn { min-height: 44px; }
+}
+
+/* Pane B head: when the pane is narrow, sort and view drop to a second row instead of being clipped
+   (T3 found the view buttons unreachable at 390). */
+@media (max-width: 900px) {
+  body.split-panes-open #splitPaneB .split-pane-head { flex-wrap: wrap; }
+  body.split-panes-open #splitPaneB .split-pane-head .split-pane-address { flex: 1 1 60px; }
+  body.split-panes-open #splitPaneB .split-pane-head .split-pane-sort { flex: 1 1 90px; max-width: none; min-width: 0; }
+  body.split-panes-open #splitPaneB .split-pane-head .split-pane-view { flex: 0 0 auto; }
 }
