@@ -80,11 +80,15 @@ class MobileFriendlyE2E(unittest.TestCase):
         for k in ("sort", "terminal", "modeBtn", "viewBtn", "tabSelect"):
             self.assertGreaterEqual(m[k], 44, f"{k} touch target >=44px, got {m[k]}")
         self.assertGreaterEqual(m["gridPadBottom"], 80, "FAB clearance at grid bottom")
-        # Real taps: switch to List and back to Grid.
-        p.locator('#subToolbar .view-toggle button[data-view="list"]').tap()
-        p.wait_for_function("() => document.querySelector('#grid').classList.contains('list')")
+        # Current product spec exposes Grid and Details (List is not a user-facing view).
+        views = p.locator('#subToolbar .view-toggle button').evaluate_all(
+            "(els) => els.map(e => e.dataset.view)")
+        self.assertEqual(views, ["grid", "details"], f"REG-VIEW-TWO-ONLY {views}")
+        # Real taps: switch to Details and back to Grid.
+        p.locator('#subToolbar .view-toggle button[data-view="details"]').tap()
+        p.wait_for_function("() => document.querySelector('#grid').classList.contains('view-details')")
         p.locator('#subToolbar .view-toggle button[data-view="grid"]').tap()
-        p.wait_for_function("() => !document.querySelector('#grid').classList.contains('list')")
+        p.wait_for_function("() => !document.querySelector('#grid').classList.contains('view-details')")
         # Search mode on phone.
         p.locator("#mobileSearchBtn").tap()
         p.locator("#mobileQ").fill("file-1")

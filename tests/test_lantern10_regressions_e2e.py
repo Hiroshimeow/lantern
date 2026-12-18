@@ -263,12 +263,24 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
         fa = self.open_md(p, "sync.md", "A")
         fb = self.open_md(p, "sync.md", "B")
+        pane_ids_before = p.evaluate("""() => Object.fromEntries(['A','B'].map(panel => {
+            const selector = panel === 'A' ? '#paneAContainer' : '#splitPaneB';
+            const frame = document.querySelector(selector + ' .panel-content iframe');
+            return [panel, frame ? new URL(frame.src, location.href).searchParams.get('paneInstanceId') : null];
+        }))""")
         p.evaluate("() => LanternPanes.openInPanel('A', 'sync.md', {kind:'markdown', mode:'visual'})")
         p.wait_for_timeout(1500)
         self.type_in_frame(fa, " FROMPANELA")
         fb.locator("article.md-preview").get_by_text("FROMPANELA").wait_for(timeout=15000)
         p.evaluate("() => LanternPanes.openInPanel('B', 'sync.md', {kind:'markdown', mode:'visual'})")
         p.wait_for_timeout(1500)
+        pane_ids_after = p.evaluate("""() => Object.fromEntries(['A','B'].map(panel => {
+            const selector = panel === 'A' ? '#paneAContainer' : '#splitPaneB';
+            const frame = document.querySelector(selector + ' .panel-content iframe');
+            return [panel, frame ? new URL(frame.src, location.href).searchParams.get('paneInstanceId') : null];
+        }))""")
+        self.assertEqual(pane_ids_after, pane_ids_before,
+                         f"REG-PANE-MODE-CHANGE preserves pane identities: {pane_ids_before} -> {pane_ids_after}")
         self.type_in_frame(fb, " FROMPANELB")
         self.assertTrue(self.wait_file_contains("sync.md", "FROMPANELA"))
         self.assertTrue(self.wait_file_contains("sync.md", "FROMPANELB"),

@@ -68,8 +68,13 @@ class BotStatusBarE2E(unittest.TestCase):
         env = dict(os.environ)
         env.pop("PYTHONHOME", None)
         env.pop("PYTHONPATH", None)
+        # Run the app with its own project interpreter, not the caller's
+        # automation interpreter (which may be CDPA's Python and lack PyYAML).
+        server_python = ROOT / ".venv" / "Scripts" / "python.exe"
+        if not server_python.is_file():
+            server_python = Path(sys.executable)
         cls.proc = subprocess.Popen(
-            [sys.executable, str(ROOT / "main.py"), "--root", str(cls.root),
+            [str(server_python), str(ROOT / "main.py"), "--root", str(cls.root),
              "--host", "127.0.0.1", "--port", str(cls.port),
              "--cache-dir", str(Path(cls.tmp.name) / "cache"),
              "--config", str(Path(cls.tmp.name) / "machine.yaml")],
