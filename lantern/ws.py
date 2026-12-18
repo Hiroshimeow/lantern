@@ -764,7 +764,8 @@ class WebSocketHub:
 
 def same_origin(handler):
     raw_host = handler.headers.get("Host")
-    if not host_authority_allowed(raw_host, handler.client_address[0]):
+    host_ok = getattr(handler, "_host_ok", None)
+    if not (host_ok() if callable(host_ok) else host_authority_allowed(raw_host, handler.client_address[0])):
         return False
     host = (raw_host or "").strip().lower()
     origin = (handler.headers.get("Origin") or "").strip()

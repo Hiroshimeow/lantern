@@ -245,6 +245,24 @@ class Handler(
         if session_id and session_id != self._access_session_cookie():
             self._queue_cookie(f"lantern_access_session={session_id}{self._cookie_flags()}")
 
+    def _tunnel_host(self) -> bool:
+        """A request for a configured public hostname, from the loopback tunnel process."""
+        ctrl = getattr(self.app, "access", None)
+        hosts = getattr(getattr(ctrl, "config", None), "tunnel_hosts", ())
+        if not hosts:
+            return False
+        host = (self.headers.get("Host") or "").strip().lower()
+        host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        try:
+            import ipaddress
+            loopback = ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            loopback = False
+        return loopback and host.rstrip(".") in hosts
+
+    def _host_ok(self) -> bool:
+        return host_authority_allowed(self.headers.get("Host"), self.client_address[0]) or self._tunnel_host()
+
     def _relayed(self) -> bool:
         """Request arrived through another Lantern's proxy (``X-Lantern-Via``).
 
@@ -253,7 +271,7 @@ class Handler(
         (a forged one costs the sender access, never grants it), so it needs
         no signature.  Admin actions on this machine require going direct.
         """
-        return bool(self.headers.get("X-Lantern-Via"))
+        return bool(self.headers.get("X-Lantern-Via")) or self._tunnel_host()
 
     def _access_session_info(self) -> dict:
         ctrl = getattr(self.app, "access", None)
@@ -344,7 +362,7 @@ class Handler(
 
     def do_GET(self) -> None:
         try:
-            if not host_authority_allowed(self.headers.get("Host"), self.client_address[0]):
+            if not self._host_ok():
                 self.send_error(403, "Host authority is not allowed for this peer")
                 return
             parsed = urllib.parse.urlsplit(self.path)
@@ -468,7 +486,7 @@ class Handler(
 
     def do_POST(self) -> None:
         try:
-            if not host_authority_allowed(self.headers.get("Host"), self.client_address[0]):
+            if not self._host_ok():
                 self.send_error(403, "Host authority is not allowed for this peer")
                 return
             if self.headers.get("Origin") and not same_origin(self):

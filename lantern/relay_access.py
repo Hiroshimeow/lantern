@@ -187,6 +187,9 @@ class RelayAccessConfig:
     lock_engaged: bool = False
     lock_scope: str = "full"  # "full" | "all"
     tailscale_ips: tuple = ()
+    #: Public hostnames a tunnel (cloudflared) serves this machine under.
+    #: Requests for them from the loopback tunnel process are relayed, never admin.
+    tunnel_hosts: tuple = ()
     #: Non-empty when the yaml was unreadable/invalid; full stays off.
     config_error: str = ""
 
@@ -223,6 +226,12 @@ class RelayAccessConfig:
         cfg.lock_engaged = access.get("lock_engaged") is True
         scope = str(access.get("lock_scope") or "full").strip().lower()
         cfg.lock_scope = scope if scope in ("full", "all") else "full"
+        tunnel = relay.get("tunnel") if isinstance(relay.get("tunnel"), dict) else {}
+        raw_hosts = tunnel.get("hosts")
+        if isinstance(raw_hosts, (list, tuple)):
+            cfg.tunnel_hosts = tuple(
+                h for h in (str(x).strip().lower().rstrip(".") for x in raw_hosts)
+                if re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", h))
         raw_ips = admin.get("tailscale_ips")
         if isinstance(raw_ips, (list, tuple)):
             cfg.tailscale_ips = tuple(str(x).strip() for x in raw_ips if str(x).strip())
