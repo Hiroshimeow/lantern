@@ -73,13 +73,18 @@ class Lantern10Frontend(unittest.TestCase):
         assert "#browserArea{flex:1 1 0%;min-width:0;min-height:0;padding:0;gap:0" in css
 
     def test_reg_icon_small(self):
+        # AGENTS.md (Duong 2026-12-18): grid file icon <=14px, split <=13px,
+        # no Large view; tab/tree icons stay readable (>=11px).
+        import re
         css = read("static/gallery.css")
-        assert ".fileicon { font-size: 22px" in css
-        assert ".grid.view-large .fileicon { font-size: 34px" in css
-        assert ".grid.view-details .fileicon { font-size: 16px" in css
-        assert ".tree-icon { font-size: 13px" in css
-        assert ".explorer-tab-icon { flex: 0 0 auto; font-size: 12px" in css
-        assert ".split-fileicon { font-size: 20px" in css
+        sizes = lambda sel: [int(m) for m in re.findall(re.escape(sel) + r"\s*\{[^}]*?font-size:\s*(\d+)px", css)]
+        assert sizes(".fileicon") and max(sizes(".fileicon")) <= 14
+        assert sizes(".grid.view-details .fileicon") and max(sizes(".grid.view-details .fileicon")) <= 14
+        assert sizes(".split-fileicon") and max(sizes(".split-fileicon")) <= 13
+        assert sizes(".tree-icon") == [11] and sizes(".explorer-tab-icon") == [11]
+        assert "body.density-comfortable .grid:not(.view-large) .fileicon { font-size: 14px" in css
+        assert ".grid.view-large .fileicon" not in css  # Large is retired
+        assert "REG-VIEW-TWO-ONLY" in read("static/gallery_app.js")
 
     def test_reg_search_mode(self):
         app = read("static/gallery_app.js")

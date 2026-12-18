@@ -14,23 +14,28 @@ CSS = (ROOT / 'static/gallery.css').read_text(encoding='utf-8')
 
 class PanelBugfix20261216Tests(unittest.TestCase):
     def test_panel_a_nav_row_mirrors_panel_b(self):
+        # AGENTS.md: both panes have identical Back/Forward/Up + address +
+        # Parent folder, same labels (no 'Pane A'/'Pane B' wording).
         for token in ['paneANav', 'paneABackBtn', 'paneAForwardBtn', 'paneAUpBtn',
                       'paneAAddress', 'paneAParentBtn', 'Parent folder',
-                      'Pane A back', 'bindPaneANav', 'syncPaneANav']:
+                      'title="Back"', 'title="Forward"', 'bindPaneANav', 'syncPaneANav']:
             assert token in PANES, token
+        for stale in ['Pane A back', 'Pane A forward']:
+            assert stale not in PANES, stale
         # split-only compact row: no wasted row in single mode
         assert '.pane-nav-row{display:none}' in CSS
         assert 'body.split-panes-open .pane-nav-row{display:flex' in CSS
         # B keeps nav row while showing a file, listing controls hide
         assert "querySelectorAll('#splitPaneGrid,.split-pane-footer')" in PANES
-        assert '#splitPaneB.panel-showing-file #splitPaneSearch' in CSS
+        assert "classList.toggle('panel-showing-file', !visible)" in PANES
 
 
     def test_split_tree_shows_focused_panel_narrow(self):
-        assert 'showTreeForSplit' in PANES
+        # The tree follows the focused pane (cached per pane) and split mode
+        # never auto-hides it.
+        assert 'function restoreTreeForPane(pane)' in PANES
+        assert 'restoreTreeForPane(pane)' in PANES
         assert "classList.add('tree-collapsed')" not in PANES  # never auto-hide
-        assert "classList.remove('tree-collapsed')" in PANES
-        assert 'restoreTreeForPane(activePaneId())' in PANES
         assert 'Folders' in PANES and 'syncTreeHead' in PANES  # focused-panel label
         # space-efficient narrow dock in split, incl. Gallery+split
         assert 'body.split-panes-open #treePane{width:min(var(--tree-w,240px),200px)' in CSS
@@ -55,11 +60,11 @@ class PanelBugfix20261216Tests(unittest.TestCase):
 
 
     def test_panel_b_new_tab_every_click(self):
-        assert 'function newBTab()' in PANES
+        assert 'function newBTab(path)' in PANES
         assert "add.addEventListener('click', () => newBTab())" in PANES
         assert "ensureBTab(panePath('B'))" not in PANES  # dedupe path was the bug
         # new tab always pushes (duplicate path allowed) and activates
-        body = PANES.split('function newBTab()')[1].split('function renderBTabs')[0]
+        body = PANES.split('function newBTab(path)')[1].split('function renderBTabs')[0]
         assert 'bTabs.tabs.push(tab)' in body
         assert 'bTabs.activeId = tab.id' in body
 

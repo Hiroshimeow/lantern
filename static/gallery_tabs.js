@@ -161,7 +161,8 @@
     const requestedTitle = boundedText(raw?.title, '', 160).trim();
     const id = boundedText(raw?.id, '', 160).trim() || createId();
     const sort = SORTS.has(raw?.sort) ? raw.sort : (SORTS.has(safeFallback.sort) ? safeFallback.sort : 'name-asc');
-    const view = VIEWS.has(raw?.view) ? raw.view : (VIEWS.has(safeFallback.view) ? safeFallback.view : 'grid');
+    const canonicalView = (value) => (value === 'large' ? 'grid' : value); // REG-VIEW-TWO-ONLY
+    const view = VIEWS.has(raw?.view) ? canonicalView(raw.view) : (VIEWS.has(safeFallback.view) ? canonicalView(safeFallback.view) : 'grid');
     const recursiveDepth = DEPTHS.has(String(raw?.recursiveDepth))
       ? String(raw.recursiveDepth)
       : (DEPTHS.has(String(safeFallback.recursiveDepth)) ? String(safeFallback.recursiveDepth) : '0');

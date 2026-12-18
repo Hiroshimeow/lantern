@@ -735,10 +735,9 @@
   // ---------------- View Modes, Selection & Status Bar ----------------
   function applyView() {
     if (!grid) return;
-    const v = state.view || 'grid';
+    const v = state.view === 'large' ? 'grid' : (state.view || 'grid'); // REG-VIEW-TWO-ONLY
     grid.classList.toggle('list', v === 'list');
     grid.classList.toggle('view-details', v === 'details');
-    grid.classList.toggle('view-large', v === 'large');
     grid.classList.toggle('pane-gallery', state.appMode === 'gallery');
     document.body.classList.toggle('view-list', v === 'list' || v === 'details');
     document.body.classList.toggle('preview-pane', Boolean(state.previewPane));

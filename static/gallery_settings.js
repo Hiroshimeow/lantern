@@ -26,6 +26,8 @@
   function parse(key, value) {
     const spec = SCHEMA[key];
     if (!spec) return null;
+    // REG-VIEW-TWO-ONLY: Large is retired; a stored 'large' loads as Grid.
+    if (key === 'view' && value === 'large') return 'grid';
     if (Array.isArray(spec)) return typeof value === 'string' && spec.includes(value) ? value : null;
     if (spec.boolean) return value === true || value === 'true' ? true :
       (value === false || value === 'false' ? false : null);
