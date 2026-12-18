@@ -956,7 +956,7 @@ class FilesRoutes:
 
     def api_rename(self) -> None:
         data = self.read_json()
-        target = self.app.files.safe_join(
+        target = self.app.files.safe_join_entry(
             "/" + self.app.files.quote_path(str(data.get("path", "")))
         )
         if not target.exists() and not target.is_symlink():
@@ -970,7 +970,7 @@ class FilesRoutes:
         except FileExistsError:
             self.send_json(409, {"error": "target exists"})
             return
-        new_rel = self.app.files.rel_url_for_path(destination).lstrip("/")
+        new_rel = self.app.files.rel_url_for_entry(destination).lstrip("/")
         if getattr(self.app, "work", None) is not None:
             try:
                 self.app.work.notify_moved(old_rel, new_rel)
@@ -988,12 +988,12 @@ class FilesRoutes:
         copied = []
         skipped = 0
         for rel in self.app.files.payload_paths(data):
-            src = self.app.files.resolve_existing(rel)
+            src = self.app.files.resolve_entry(rel)
             result = self.app.files.copy_item(src, dest_dir, conflict=conflict)
             if result is None:
                 skipped += 1
             else:
-                copied.append(self.app.files.rel_url_for_path(result).lstrip("/"))
+                copied.append(self.app.files.rel_url_for_entry(result).lstrip("/"))
         self.send_json(200, {"ok": True, "copied": copied, "skipped": skipped})
 
     def api_move(self) -> None:
@@ -1003,16 +1003,16 @@ class FilesRoutes:
         moved = []
         skipped = 0
         for rel in self.app.files.payload_paths(data):
-            src = self.app.files.resolve_existing(rel)
-            if src.resolve() == self.app.config.root.resolve():
+            src = self.app.files.resolve_entry(rel)
+            if self.app.files.is_root_entry(src):
                 raise BadRequest("cannot move root")
             self.app.files.protect_config_mutation(src)
-            old_rel = self.app.files.rel_url_for_path(src).lstrip("/")
+            old_rel = self.app.files.rel_url_for_entry(src).lstrip("/")
             result = self.app.files.move_item(src, dest_dir, conflict=conflict)
             if result is None:
                 skipped += 1
             else:
-                new_rel = self.app.files.rel_url_for_path(result).lstrip("/")
+                new_rel = self.app.files.rel_url_for_entry(result).lstrip("/")
                 if getattr(self.app, "work", None) is not None:
                     try:
                         self.app.work.notify_moved(old_rel, new_rel)
@@ -1027,14 +1027,14 @@ class FilesRoutes:
         duplicated = []
         skipped = 0
         for rel in self.app.files.payload_paths(data):
-            src = self.app.files.resolve_existing(rel)
-            if src.resolve() == self.app.config.root.resolve():
+            src = self.app.files.resolve_entry(rel)
+            if self.app.files.is_root_entry(src):
                 raise BadRequest("cannot duplicate root")
             result = self.app.files.copy_item(src, src.parent, name=self.app.files.duplicate_name(src), conflict=conflict)
             if result is None:
                 skipped += 1
             else:
-                duplicated.append(self.app.files.rel_url_for_path(result).lstrip("/"))
+                duplicated.append(self.app.files.rel_url_for_entry(result).lstrip("/"))
         self.send_json(200, {"ok": True, "duplicated": duplicated, "skipped": skipped})
 
     def api_batch_rename(self) -> None:
@@ -1047,7 +1047,7 @@ class FilesRoutes:
         for item in items:
             if not isinstance(item, dict):
                 raise BadRequest("each batch rename item must be an object")
-            source = self.app.files.resolve_existing(str(item.get("path", "")))
+            source = self.app.files.resolve_entry(str(item.get("path", "")))
             planned.append((source, str(item.get("name", ""))))
 
         try:
@@ -1192,12 +1192,12 @@ class FilesRoutes:
         paths = data.get("paths") or []
         deleted = 0
         for rel in paths:
-            target = self.app.files.safe_join("/" + self.app.files.quote_path(str(rel)))
-            if target.resolve() == self.app.config.root.resolve():
+            target = self.app.files.safe_join_entry("/" + self.app.files.quote_path(str(rel)))
+            if self.app.files.is_root_entry(target):
                 continue
             self.app.files.protect_config_mutation(target)
-            rel_del = self.app.files.rel_url_for_path(target).lstrip("/")
-            if target.is_dir():
+            rel_del = self.app.files.rel_url_for_entry(target).lstrip("/")
+            if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)
                 deleted += 1
                 self.app.files.notify_search_remove(rel_del)
@@ -1206,7 +1206,7 @@ class FilesRoutes:
                         self.app.work.notify_deleted(rel_del)
                     except Exception:
                         pass
-            elif target.exists():
+            elif target.exists() or target.is_symlink():
                 target.unlink()
                 deleted += 1
                 self.app.files.notify_search_remove(rel_del)

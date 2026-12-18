@@ -143,7 +143,7 @@ class FileService:
         """Publish a completed move to search and optional working-copy storage."""
         self.notify_search_move(old_logical_path, new_path)
         if self._moved_callback is not None:
-            self._moved_callback(old_logical_path, self.rel_path_for_path(new_path))
+            self._moved_callback(old_logical_path, self.rel_path_for_entry(new_path))
 
     def reconcile_search_index(self, *, cancel_event=None) -> ReconcileResult:
         return self._search_service.reconcile(cancel_event=cancel_event)
@@ -216,11 +216,11 @@ class FileService:
     ) -> OperationRecord:
         source_logicals: List[str] = []
         for logical in sources:
-            source = self.resolve_existing(str(logical))
-            if source.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+            source = self.resolve_entry(str(logical))
+            if self.is_root_entry(source):
                 raise BadRequest("cannot copy root")
             self.protect_config_mutation(source)
-            source_logicals.append(self.rel_path_for_path(source))
+            source_logicals.append(self.rel_path_for_entry(source))
 
         destination_path = self.safe_join_rel(str(destination or ""))
         if not destination_path.is_dir():
@@ -247,11 +247,11 @@ class FileService:
     ) -> OperationRecord:
         source_logicals: List[str] = []
         for logical in sources:
-            source = self.resolve_existing(str(logical))
-            if source.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+            source = self.resolve_entry(str(logical))
+            if self.is_root_entry(source):
                 raise BadRequest("cannot move root")
             self.protect_config_mutation(source)
-            source_logicals.append(self.rel_path_for_path(source))
+            source_logicals.append(self.rel_path_for_entry(source))
 
         destination_path = self.safe_join_rel(str(destination or ""))
         if not destination_path.is_dir():
@@ -339,7 +339,8 @@ class FileService:
         return candidate == cfg or candidate.name.lower() == "lan_drive_config.yaml"
 
     def protect_config_mutation(self, path: Path) -> None:
-        candidate = path.resolve()
+        # A symlink entry is mutated as itself; only its parent is resolved.
+        candidate = path.parent.resolve() / path.name if path.is_symlink() else path.resolve()
         cfg = Path(getattr(self.cfg, "config_path", config_file_default_path())).resolve()
         if self.is_protected_config(candidate) or (candidate != self.cfg.root.resolve() and candidate in cfg.parents):
             raise PermissionError("Lantern authentication configuration is local-only")
@@ -357,6 +358,29 @@ class FileService:
             return self.path_policy.from_url_path(rel_url_path)
         except InvalidPath as exc:
             raise BadRequest(str(exc)) from exc
+
+    def safe_join_entry(self, rel_url_path: str) -> Path:
+        """Like safe_join, but a symlink leaf stays the entry itself."""
+        try:
+            return self.path_policy.entry_from_url_path(rel_url_path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def rel_path_for_entry(self, path: Path) -> str:
+        try:
+            return self.path_policy.entry_relative_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def rel_url_for_entry(self, path: Path) -> str:
+        try:
+            return self.path_policy.entry_url_path(path)
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+
+    def is_root_entry(self, path: Path) -> bool:
+        """True only for the real root, never for a symlink that points at it."""
+        return not path.is_symlink() and path.resolve(strict=False) == self.cfg.root.resolve(strict=False)
 
     def rel_path_for_path(self, path: Path) -> str:
         try:
@@ -436,11 +460,11 @@ class FileService:
         return destination
 
     def rename_item(self, source: Path, name: str) -> Tuple[str, Path]:
-        source_path = self.ensure_under_root(source)
-        if source_path.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+        source_path = self.path_policy.ensure_entry_under_root(source)
+        if self.is_root_entry(source_path):
             raise BadRequest("cannot rename root")
         self.protect_config_mutation(source_path)
-        old_logical = self.rel_path_for_path(source_path)
+        old_logical = self.rel_path_for_entry(source_path)
         destination = self.destination_path(source_path.parent, name)
         renamed = self.mutations.rename(source_path, destination)
         self.notify_search_move(old_logical, renamed)
@@ -452,11 +476,11 @@ class FileService:
     ) -> List[Tuple[str, Path]]:
         planned: List[Tuple[Path, Path, str]] = []
         for source, name in items:
-            source_path = self.ensure_under_root(source)
-            if source_path.resolve(strict=False) == self.cfg.root.resolve(strict=False):
+            source_path = self.path_policy.ensure_entry_under_root(source)
+            if self.is_root_entry(source_path):
                 raise BadRequest("cannot rename root")
             self.protect_config_mutation(source_path)
-            old_logical = self.rel_path_for_path(source_path)
+            old_logical = self.rel_path_for_entry(source_path)
             destination = self.destination_path(source_path.parent, name)
             planned.append((source_path, destination, old_logical))
 
@@ -514,6 +538,16 @@ class FileService:
             raise BadRequest(f"not found: {rel}")
         return p
 
+    def resolve_entry(self, rel: str) -> Path:
+        """Existing entry named by ``rel``; a symlink (even broken) is itself."""
+        try:
+            p = self.path_policy.entry_from_logical_path(str(rel))
+        except InvalidPath as exc:
+            raise BadRequest(str(exc)) from exc
+        if not (p.exists() or p.is_symlink()):
+            raise BadRequest(f"not found: {rel}")
+        return p
+
     def resolve_destination_dir(self, data: Dict[str, Any], default: str = "") -> Path:
         rel = str(data.get("dest") if data.get("dest") is not None else data.get("dest_dir", default))
         dest = self.safe_join_rel(rel)
@@ -563,10 +597,12 @@ class FileService:
         return [name for name in names if self.is_special_file(Path(folder) / name)]
 
     def reject_self_nesting(self, src: Path, dest: Path) -> None:
-        src_r, dest_r = src.resolve(), dest.resolve()
+        # A symlink is its own entry: compare the link, not its target.
+        src_r = src.parent.resolve() / src.name if src.is_symlink() else src.resolve()
+        dest_r = dest.parent.resolve() / dest.name if dest.is_symlink() else dest.resolve()
         if src_r == dest_r:
             raise BadRequest("source and destination are the same")
-        if src.is_dir():
+        if src.is_dir() and not src.is_symlink():
             try:
                 dest_r.relative_to(src_r)
                 raise BadRequest("cannot place a folder inside itself")
@@ -603,7 +639,7 @@ class FileService:
         return dest
 
     def move_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
-        old_logical = self.rel_path_for_path(src)
+        old_logical = self.rel_path_for_entry(src)
         final_name = self.clean_component(name if name is not None else src.name)
         dest = self.conflict_target(dest_dir / final_name, conflict)
         if dest is None:

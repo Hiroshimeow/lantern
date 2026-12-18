@@ -1015,7 +1015,8 @@ class CopyOperationExecutor:
     def _lexical_path(self, logical: str) -> Path:
         parts = self.path_policy.logical_parts(logical)
         candidate = self.root.joinpath(*parts)
-        self.path_policy.ensure_under_root(candidate)
+        # Entry semantics: a symlink leaf is validated by its parent only.
+        self.path_policy.ensure_entry_under_root(candidate)
         return candidate
 
     def _logical(self, path: Path) -> str:
