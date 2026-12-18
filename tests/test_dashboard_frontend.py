@@ -24,6 +24,7 @@ class DashboardBrowserTest(unittest.TestCase):
                 button.click()
                 dialog = page.get_by_role('dialog', name='Dashboard')
                 self.assertTrue(dialog.is_visible())
+                dialog.get_by_text('Online', exact=True).wait_for()
                 self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
                 if directory := os.environ.get('LANTERN_DASHBOARD_EVIDENCE'):
                     Path(directory).mkdir(parents=True, exist_ok=True)
@@ -31,3 +32,42 @@ class DashboardBrowserTest(unittest.TestCase):
                 dialog.get_by_role('button', name='Close').click()
                 self.assertFalse(dialog.is_visible())
                 self.assertTrue(button.is_visible())
+
+    def test_reg_dashboard_health_independent_and_visibility_gated(self):
+        with self.browser.new_context() as context:
+            page = context.new_page()
+            polls = []
+            blocked = []
+            origin = 'https://fixture-peer.invalid'
+            page.route('**/api/machines', lambda route: route.fulfill(json={'machines': [
+                {'id': 'slow', 'name': 'Slow peer', 'url': origin},
+                {'id': 'fast', 'name': 'Fast peer', 'url': origin},
+            ]}))
+
+            def health(route):
+                polls.append(route.request.url)
+                if route.request.url.endswith('slow'):
+                    blocked.append(route)
+                else:
+                    route.fulfill(json={'machines': [{'state': 'online', 'data': {'cpu': {'percent': 0}}}]})
+
+            page.route('**/api/machines/health?ids=*', health)
+            page.goto(self.base)
+            page.evaluate("Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'})")
+            page.locator('#dashboardOpenBtn').click()
+            self.assertEqual(polls, [])
+            page.evaluate("delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange'))")
+            fast = page.get_by_role('button', name='Fast peer', exact=False)
+            fast.get_by_text('0%').wait_for()
+            self.assertTrue(page.get_by_role('button', name='Slow peer', exact=False).get_by_text('Checking').is_visible())
+            self.assertEqual(len(blocked), 1)
+            page.get_by_role('button', name='Close', exact=True).click()
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            self.assertEqual(len(polls), 2)
+            page.route(f'{origin}/', lambda route: route.fulfill(body='Peer fixture'))
+            page.locator('#dashboardOpenBtn').click()
+            for route in blocked:
+                route.abort()
+            page.unroute('**/api/machines/health?ids=*')
+            fast.click()
+            page.wait_for_url(f'{origin}/', timeout=5000)

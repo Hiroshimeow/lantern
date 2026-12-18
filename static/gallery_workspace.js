@@ -336,7 +336,8 @@
     const path = (ui?.path || '/').startsWith('/') ? ui.path : '/';
     const suffix = path + (ui?.search || '') + (ui?.hash || '');
     if (base && base !== currentOriginBase()) {
-      window.location.assign(base + suffix);
+      const url = base + suffix;
+      window.location.assign(window.LanternBase ? window.LanternBase.url(url) : url);
       return true;
     }
     if (suffix !== (window.LanternBase ? window.LanternBase.pathname() : location.pathname) + window.location.search + window.location.hash) {
@@ -695,6 +696,7 @@
     });
   }
   api.switchWorkspace = switchWorkspace;
+  api.navigateTo = navigateTo;
   api.refreshAccess = refreshAccess;
   api.openAccess = openAccess;
   api.accessApi = accessApi;
