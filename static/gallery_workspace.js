@@ -352,7 +352,8 @@
     const ws = store.active();
     const route = engine.current || ws?.override || 'auto';
     const label = ROUTE_LABELS[route] || 'Auto';
-    badgeEl.textContent = `${ws?.name || 'Workspace'} · ${label}`;
+    // "Auto" is a setting, not a route: show only the name until a concrete route is known.
+    badgeEl.textContent = ROUTE_LABELS[route] ? `${ws?.name || 'Workspace'} · ${label}` : (ws?.name || 'Workspace');
     badgeEl.dataset.route = route;
     badgeEl.title = `Workspace ${ws?.name || ''} — route ${label} (${engine.lastReason}). `
       + 'Route never changes privilege: LAN is not admin.';
