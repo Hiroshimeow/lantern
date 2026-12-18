@@ -2114,10 +2114,11 @@
       }
       const tempVal = d.tempC ?? d.temperatureC ?? gpu?.tempC ?? gpu?.temperatureC ?? cpu?.tempC ?? cpu?.temperatureC;
       parts.push(tempVal !== null && tempVal !== undefined && Number.isFinite(Number(tempVal))
-        ? `${Math.round(Number(tempVal))}°C` : '--°C');
+        ? `${Math.round(Number(tempVal))}°C` : 'Temp —');
       const label = parts.join(' · ') || 'System OK';
       pill.innerHTML = `<span>${hasGpu ? '🎮' : '💻'}</span><span class="sys-vram-bar"><span class="sys-vram-fill ${barCls}" style="width:${barPct}%"></span></span><span>${escHtml(label)}</span>`;
       pill.title = (hasGpu && gpu?.name ? `${gpu.name} · ` : '') + (cpu?.cores ? `${cpu.cores} cores · ` : '') + label;
+      if (!(tempVal !== null && tempVal !== undefined && Number.isFinite(Number(tempVal)))) pill.title += ' · temperature sensor not readable on this machine';
     } catch (_) {}
   }
 
