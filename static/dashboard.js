@@ -20,13 +20,29 @@
     return data;
   }
 
+  function machineRoute(machine) {
+    if (machine.local) return window.LanternBase?.base ? 'via' : 'direct';
+    // The current registry API does not persist a per-machine override.
+    return location.protocol === 'http:' && new URL(machine.url).protocol === 'http:' ? 'direct' : 'via';
+  }
+
   function buildTile(machine) {
     const tile = document.createElement('button');
     tile.className = 'machine-tile';
     tile.type = 'button';
     tile.onclick = () => {
-      if (machine.local) dialog.close();
-      else window.LanternWorkspace.navigateTo({ routes: { direct: machine.url } }, 'direct', { path: '/' });
+      if (machine.local) {
+        dialog.close();
+        return;
+      }
+      const route = machineRoute(machine);
+      if (route === 'via' && !machine.paired) {
+        message.textContent = `Pair ${machine.name} before opening it Via A.`;
+        return;
+      }
+      const path = route === 'via' ? `/m/${encodeURIComponent(machine.id)}/` : '/';
+      window.LanternWorkspace.navigateTo({ routes: { direct: machine.url, via: location.origin } }, route,
+        { path }, { reload: true, unproxied: route === 'direct' });
     };
     tiles.append(tile);
     paintTile(tile, machine, {});
@@ -40,7 +56,7 @@
       ['CPU', metric(data.cpu?.percent, '%')], ['RAM', metric(data.ram?.percent, '%')],
       ['GPU', metric(data.gpu?.name ?? data.gpu?.percent, data.gpu?.name == null ? '%' : '')],
       ['Temperature', metric(data.tempC ?? data.cpu?.tempC ?? data.gpu?.tempC, ' °C')],
-      ['Disk', metric(data.disk?.percent, '%')], ['Route', 'Direct'],
+      ['Disk', metric(data.disk?.percent, '%')], ['Route', machineRoute(machine) === 'direct' ? 'Direct' : 'Via A'],
     ];
     tile.innerHTML = `<strong>${esc(machine.name)}</strong><span class="machine-status">${status}</span>
       <span class="machine-metrics">${rows.map(([label, value]) => `<span>${label}<b>${value}</b></span>`).join('')}</span>
@@ -53,7 +69,7 @@
     const controller = new AbortController();
     activePoll = controller;
     const current = () => activePoll === controller && visible();
-    const options = { signal: controller.signal };
+    const options = { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) };
     // An individual HTTP response lets each tile render independently of slower peers.
     const checked = async (machine, tile) => {
       try {
@@ -249,6 +265,7 @@
       <details class="dashboard-panel">
         <summary>Registered machines</summary>
         <p>Revoking locally only removes this registry’s access. To invalidate the device token, revoke it in the target machine’s Access panel.</p>
+        <p>Route selection is automatic: Direct between HTTP pages, otherwise Via A. Via A requires a paired machine.</p>
         <ul id="dashboardDeviceList"></ul>
         <p id="dashboardDeviceStatus" role="status"></p>
       </details>`;

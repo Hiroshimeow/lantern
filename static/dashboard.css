@@ -20,7 +20,8 @@
   margin: 0 auto 24px;
 }
 .dashboard-head h1 { margin: 0; }
-#dashboardOpenBtn, .dashboard-screen :is(button, input) { min-height: 40px; }
+#dashboardOpenBtn, #machinePill, .dashboard-screen :is(button, input) { min-height: 40px; }
+#machinePill { max-width: min(22vw, 14rem); overflow: hidden; text-overflow: ellipsis; }
 .dashboard-notice, .dashboard-tiles { max-width: 1400px; margin: 0 auto; }
 .dashboard-tiles {
   display: grid;

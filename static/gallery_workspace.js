@@ -331,13 +331,13 @@
   }
   function routeBase(ws, route) { return ws?.routes?.[route] || ''; }
   function currentOriginBase() { return window.location.origin; }
-  function navigateTo(ws, route, ui) {
+  function navigateTo(ws, route, ui, { reload = false, unproxied = false } = {}) {
     const base = routeBase(ws, route);
-    const path = (ui?.path || '/').startsWith('/') ? ui.path : '/';
+    const path = (ui?.path || '/').startsWith('/') ? (ui?.path || '/') : '/';
     const suffix = path + (ui?.search || '') + (ui?.hash || '');
-    if (base && base !== currentOriginBase()) {
+    if (reload || (base && base !== currentOriginBase())) {
       const url = base + suffix;
-      window.location.assign(window.LanternBase ? window.LanternBase.url(url) : url);
+      window.location.assign(!unproxied && window.LanternBase ? window.LanternBase.url(url) : url);
       return true;
     }
     if (suffix !== (window.LanternBase ? window.LanternBase.pathname() : location.pathname) + window.location.search + window.location.hash) {

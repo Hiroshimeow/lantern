@@ -1259,7 +1259,9 @@ class FilesRoutes:
     def serve_directory(self, path: Path) -> None:
         rel = path.resolve().relative_to(self.app.config.root.resolve()).as_posix()
         if rel == ".": rel = ""
-        esc_title = self.app.files.html_escape(self.app.config.title)
+        ctrl = getattr(self.app, "access", None)
+        machine_name = (ctrl.config.device_name if ctrl else "") or self.app.config.title
+        esc_machine_name = self.app.files.html_escape(machine_name)
         esc_root = self.app.files.html_escape(str(self.app.config.root))
         esc_rel = self.app.files.html_escape(rel)
         build_stamp = _build_stamp()
@@ -1271,7 +1273,8 @@ class FilesRoutes:
         <button id="treeToggleBtn" class="btn icon-only" onclick="toggleTreePane()" title="Toggle folder tree (Ctrl+B)" aria-label="Toggle folder tree" aria-expanded="false" aria-controls="treePane">☰</button>
         <button id="dashboardOpenBtn" class="btn" type="button" onclick="window.LanternDashboard?.open()" title="Open Dashboard">Dashboard</button>
         <div class="logo" aria-hidden="true">LD</div>
-        <div class="brand-meta"><div class="brand-title">{esc_title}</div><div class="brand-sub" title="{esc_root}">{esc_root}</div></div>
+        <button id="machinePill" class="btn brand-title" type="button" onclick="window.LanternDashboard?.open()" title="Open Dashboard">{esc_machine_name}</button>
+        <div class="brand-meta"><div class="brand-sub" title="{esc_root}">{esc_root}</div></div>
       </div>
       <div class="nav-cluster" role="group" aria-label="Folder history">
         <button id="navBackBtn" class="btn icon-only" onclick="navHistoryBack()" title="Back (Alt+Left)" aria-label="Back" disabled>←</button>
