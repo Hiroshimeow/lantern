@@ -8,7 +8,9 @@ to ``security-admin``).
 from __future__ import annotations
 
 from lantern.filesystem import BadRequest
+from lantern.machines import health
 from lantern.machines.registry import RegistryError
+from lantern.relay_access import fingerprint as _fingerprint
 
 
 class MachinesRoutes:
@@ -18,13 +20,34 @@ class MachinesRoutes:
             raise BadRequest("machine registry is not available")
         return registry
 
+    def api_health(self) -> None:
+        """This machine's snapshot.  Built on request, never on a timer."""
+        ctrl = getattr(self.app, "access", None)
+        device_id = ctrl.host_device_id if ctrl else ""
+        name = (ctrl.config.device_name if ctrl else "") or self.app.config.title
+        snap = health.local_health(name=name, device_id=device_id,
+                                   fingerprint=_fingerprint(device_id), root=self.app.config.root)
+        self.send_bytes(200, self.app.files.json_dumps(snap).encode("utf-8"),
+                        "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
     def api_machines_get(self, path: str) -> None:
         registry = self._machines()
+        if path == "/api/machines/health":
+            ids = set(filter(None, (self._query_param("ids") or "").split(",")))
+            machines = [m for m in registry.list() if not ids or m["id"] in ids]
+            results = health.probe_all(machines, registry.token_for)
+            return self.send_json(200, {"checkedAt": results[0]["checkedAt"] if results else None,
+                                        "machines": results})
         if path == "/api/machines":
             return self.send_json(200, {"machines": registry.list()})
         if path == "/api/machines/export":
             return self.send_json(200, registry.export())
         self.send_json(404, {"error": "not found"})
+
+    def _query_param(self, name: str) -> str:
+        import urllib.parse
+        query = urllib.parse.urlsplit(self.path).query
+        return urllib.parse.parse_qs(query).get(name, [""])[0]
 
     def api_machines_post(self, route: str) -> None:
         registry = self._machines()

@@ -87,3 +87,28 @@ class MachinesHTTPTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HealthRoutesTests(MachinesHTTPTests):
+    """Reuses the server fixture (inherits the CRUD tests too, which is fine)."""
+
+    def test_scopes_for_health(self):
+        self.assertEqual(required_scope("GET", "/api/health"), READ)
+        self.assertEqual(required_scope("GET", "/api/machines/health"), READ)
+
+    def test_local_health_endpoint(self):
+        status, body = self.call("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertIn("cpu", body); self.assertIn("ram", body)
+
+    def test_dashboard_health_is_empty_without_machines_and_hides_tokens(self):
+        self.assertEqual(self.call("GET", "/api/machines/health")[1]["machines"], [])
+        # a registered but unreachable machine reports offline and leaks no token
+        mid = self.app.machines.add("B", "http://203.0.113.9:9")["id"]
+        self.app.machines.mark_paired(mid, token="TOP-SECRET", fingerprint="f", device_id="d")
+        status, body = self.call("GET", "/api/machines/health?ids=" + mid)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["machines"][0]["id"], mid)
+        self.assertNotEqual(body["machines"][0]["state"], "online")
+        self.assertNotIn("TOP-SECRET", json.dumps(body))
