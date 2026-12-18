@@ -261,6 +261,7 @@ button, input, textarea, select { font: inherit; }
   border-top: 1px solid rgba(104, 227, 122, 0.22);
 }
 .selection-bar::-webkit-scrollbar { display: none; }
+.selection-bar { flex: 0 0 auto; position: relative; z-index: 40; border-bottom: 1px solid var(--line); } /* REG-HEADER-STACK / REG-SELBAR-VIEWPORT */
 .sub { color: var(--muted); font-size: 12px; white-space: nowrap; }
 
 /* Options Popover Menu: bounded to the viewport on every size (not just

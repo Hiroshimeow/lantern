@@ -747,9 +747,9 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         self.assertEqual(tab_flow["countClosed"], 1)
         self.assertEqual(tab_flow["marker"], "alive-925")
 
-        # 3. Verify 4 View Modes (large, grid, list, details) + ZERO bounding-box overlap & visible view buttons!
+        # 3. Verify view modes (grid, details; list kept internally; Large retired) + ZERO bounding-box overlap & visible view buttons!
         self.cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
-        for mode, cls in [("large", "view-large"), ("details", "view-details"), ("list", "list"), ("grid", "grid")]:
+        for mode, cls in [("details", "view-details"), ("list", "list"), ("grid", "grid")]:
             self.cdp.eval_js(f"window.setView('{mode}')")
             geom = self.cdp.eval_js("""
               (() => {
@@ -1522,10 +1522,13 @@ for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'stat
   if (!sandbox.LanternAppState.items.some(x => x.name === 'sunset.png')) throw new Error('sunset.png not loaded');
 
   // 4. 4 View Modes
-  for (const [m, cls] of [['large','view-large'],['details','view-details'],['list','list'],['grid','grid']]) {
+  for (const [m, cls] of [['details','view-details'],['list','list'],['grid','grid']]) {
     sandbox.setView(m);
     if (!byId.grid.classList.contains(cls)) throw new Error('Missing view class ' + cls);
   }
+  // REG-VIEW-TWO-ONLY: a stored/legacy 'large' renders as Grid, never as a Large layout.
+  sandbox.setView('large');
+  if (byId.grid.classList.contains('view-large') || byId.grid.classList.contains('view-details') || byId.grid.classList.contains('list')) throw new Error('large must render as grid');
 
   // 5. Lightbox open + zoom + rotate + close
   sandbox.openPreview('image', '/Photos/2026/Vacation/sunset.png', 'sunset.png', 'Photos/2026/Vacation/sunset.png');

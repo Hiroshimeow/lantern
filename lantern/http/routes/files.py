@@ -1355,7 +1355,9 @@ class FilesRoutes:
       <div class="grow"></div>
       <button id="pasteBtn" class="btn small primary hidden" onclick="pasteClipboard()" title="Paste here (Ctrl+V)">📋 <span data-i18n="paste">Paste</span></button>
     </div>
-    <div id="selectionBar" class="selection-bar hidden" role="toolbar" aria-label="Selection actions">
+  </header>
+  <!-- REG-HEADER-STACK: outside .top (backdrop-filter makes a fixed child anchor to the header) -->
+  <div id="selectionBar" class="selection-bar hidden" role="toolbar" aria-label="Selection actions">
       <span id="mobileSelCount" class="mobile-sel-count mobile-only"></span>
       <button class="btn small desktop-only" onclick="selectVisible()" title="Select all (Ctrl+A)" data-i18n="selectAll">Select all</button>
       <button class="btn small ghost desktop-only" onclick="clearSel()" data-i18n="clearSel">Clear</button>
@@ -1372,7 +1374,6 @@ class FilesRoutes:
       <button id="mobileMoreActBtn" class="btn small mobile-only" onclick="openMobileSelectionMenu(event)" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="ctxMenu">⋯ <span data-i18n="more">More</span></button>
       <button id="deleteBtn" class="btn small danger hidden" onclick="deleteSel()" title="Delete (Del)" aria-label="Delete">🗑️ <span data-i18n="delete">Delete</span></button>
     </div>
-  </header>
 
   <div id="optionsMenu" class="options-menu hidden" role="dialog" aria-labelledby="optionsMenuTitle" onclick="event.stopPropagation()">
     <div class="opt-head">
