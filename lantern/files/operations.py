@@ -1121,7 +1121,15 @@ class CopyOperationExecutor:
                     except OSError:
                         continue
             return total
-        return source.stat().st_size
+        return source.lstat().st_size
+
+    @staticmethod
+    def _copy_link(source: Path, stage: Path) -> None:
+        """Recreate the link itself; its target is never read or followed."""
+        stage.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(
+            os.readlink(source), stage, target_is_directory=source.is_dir()
+        )
 
     def _unique_target(self, candidate: Path) -> Path:
         if not candidate.exists():
@@ -1225,6 +1233,9 @@ class CopyOperationExecutor:
         *,
         logical_source: str,
     ) -> None:
+        if source.is_symlink():
+            self._copy_link(source, stage)
+            return
         stage.parent.mkdir(parents=True, exist_ok=True)
         item_done = 0
         with open(source, "rb") as input_stream, open(stage, "xb") as output_stream:
@@ -1271,13 +1282,17 @@ class CopyOperationExecutor:
             for name in directories:
                 child = folder_path / name
                 if child.is_symlink():
+                    self._copy_link(child, stage_folder / name)
                     continue
                 safe_directories.append(name)
                 (stage_folder / name).mkdir(parents=True, exist_ok=True)
             directories[:] = safe_directories
             for name in files:
                 child = folder_path / name
-                if child.is_symlink():
+                mode = child.lstat().st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+                    # A socket/FIFO/device has no content to copy; opening it
+                    # fails (Errno 6) or blocks forever.
                     continue
                 self._copy_file(
                     child,
@@ -1427,14 +1442,16 @@ class MoveOperationExecutor(CopyOperationExecutor):
         self.moved_callback = moved_callback
 
     def _validate_move_source(self, source: Path) -> None:
-        """Reject links and special files rather than dropping them while moving."""
+        """Reject special files rather than dropping them while moving.
+
+        Links are moved as links: the link is recreated and its target is
+        neither read, followed nor touched.
+        """
         try:
             mode = source.lstat().st_mode
         except OSError:
             raise FileNotFoundError(source)
-        if stat.S_ISLNK(mode):
-            raise ValueError("queued move does not follow symbolic links")
-        if stat.S_ISREG(mode):
+        if stat.S_ISLNK(mode) or stat.S_ISREG(mode):
             return
         if not stat.S_ISDIR(mode):
             raise ValueError("queued move supports regular files and folders only")
@@ -1443,11 +1460,11 @@ class MoveOperationExecutor(CopyOperationExecutor):
             for name in [*directories, *files]:
                 child = folder_path / name
                 child_mode = child.lstat().st_mode
-                if stat.S_ISLNK(child_mode):
-                    raise ValueError(
-                        f"queued move does not follow symbolic links: {child.name}"
-                    )
-                if not (stat.S_ISDIR(child_mode) or stat.S_ISREG(child_mode)):
+                if not (
+                    stat.S_ISDIR(child_mode)
+                    or stat.S_ISREG(child_mode)
+                    or stat.S_ISLNK(child_mode)
+                ):
                     raise ValueError(
                         f"queued move supports regular files and folders only: "
                         f"{child.name}"
@@ -1457,7 +1474,16 @@ class MoveOperationExecutor(CopyOperationExecutor):
     def _validate_non_overlapping_sources(
         sources: Sequence[tuple[str, Path]],
     ) -> None:
-        resolved = [(logical, source.resolve(strict=False)) for logical, source in sources]
+        # A link is its own item: compare where the link lives, not its target.
+        resolved = [
+            (
+                logical,
+                source.parent.resolve(strict=False) / source.name
+                if source.is_symlink()
+                else source.resolve(strict=False),
+            )
+            for logical, source in sources
+        ]
         for index, (logical, candidate) in enumerate(resolved):
             for other_logical, other in resolved[index + 1 :]:
                 if candidate == other:
@@ -1732,7 +1758,7 @@ class MoveOperationExecutor(CopyOperationExecutor):
             context.checkpoint()
             source, target, stage, _backup = self._move_entry_paths(entry)
             logical_source = str(entry["sourceLogical"])
-            if source.is_dir():
+            if source.is_dir() and not source.is_symlink():
                 self._copy_directory(
                     source,
                     stage,

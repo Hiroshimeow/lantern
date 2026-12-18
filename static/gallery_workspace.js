@@ -320,6 +320,7 @@
   api.store = store; api.engine = engine;
   const lastProbe = {};
   let panel = null, badgeEl = null, listEl = null, detailEl = null, timer = null;
+  let noteEl = null, moreEl = null, moreBtn = null;
 
   function uiSnapshot() {
     const search = document.querySelector('#searchInput, input[type="search"]');
@@ -375,32 +376,51 @@
       main.type = 'button'; main.className = 'workspace-switch';
       main.textContent = ws.name + (ws.paired ? '' : ' (chưa pair)');
       main.addEventListener('click', () => switchWorkspace(ws.id));
-      const rename = document.createElement('button');
-      rename.type = 'button'; rename.textContent = 'Đổi tên'; rename.className = 'workspace-mini';
-      rename.addEventListener('click', () => {
-        const name = window.prompt('Tên workspace', ws.name);
-        if (name && store.rename(ws.id, name)) { renderList(); renderBadge(); }
-      });
-      const routesBtn = document.createElement('button');
-      routesBtn.type = 'button'; routesBtn.textContent = 'Route'; routesBtn.className = 'workspace-mini';
-      routesBtn.addEventListener('click', () => {
-        for (const route of ROUTES) {
-          const value = window.prompt(`${ws.name} — ${ROUTE_LABELS[route]} base URL (trống = xoá)`, ws.routes[route] || '');
-          if (value === null) break;
-          store.setRoute(ws.id, route, value);
-        }
-        renderList(); probeAll();
-      });
-      const del = document.createElement('button');
-      del.type = 'button'; del.textContent = 'Xoá'; del.className = 'workspace-mini';
-      del.addEventListener('click', () => {
-        if (window.confirm(`Xoá workspace ${ws.name}? Token/route của máy này sẽ bị quên trên client.`)) {
-          store.remove(ws.id); renderList(); renderBadge();
-        }
-      });
-      row.append(main, rename, routesBtn, del);
+      row.append(main);
       listEl.append(row);
     }
+  }
+  // Rename / routes / delete act on the machine in use, behind the menu.
+  function miniButton(label, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.textContent = label; btn.className = 'workspace-mini';
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+  function renameActive() {
+    const ws = store.active();
+    const name = ws && window.prompt('Tên workspace', ws.name);
+    if (name && store.rename(ws.id, name)) { renderList(); renderBadge(); }
+  }
+  function editActiveRoutes() {
+    const ws = store.active();
+    if (!ws) return;
+    for (const route of ROUTES) {
+      const value = window.prompt(`${ws.name} — ${ROUTE_LABELS[route]} base URL (trống = xoá)`, ws.routes[route] || '');
+      if (value === null) break;
+      store.setRoute(ws.id, route, value);
+    }
+    renderList(); probeAll();
+  }
+  function deleteActive() {
+    const ws = store.active();
+    if (ws && window.confirm(`Xoá workspace ${ws.name}? Token/route của máy này sẽ bị quên trên client.`)) {
+      store.remove(ws.id); renderList(); renderBadge();
+    }
+  }
+  function setMore(open) {
+    moreEl.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', String(open));
+    if (open) { renderBadge(); refreshAccess(); }
+  }
+  function openPanel(open) {
+    panel.hidden = !open;
+    badgeEl.setAttribute('aria-expanded', String(open));
+    if (open) { renderList(); renderBadge(); } else setMore(false);
+  }
+  function openAccess() {
+    openPanel(true); setMore(true);
+    accessEl.scrollIntoView({ block: 'nearest' });
   }
   function switchWorkspace(id) {
     const result = store.switchTo(id, uiSnapshot());
@@ -410,8 +430,9 @@
     engine.current = '';
     renderList(); renderBadge();
     document.dispatchEvent(new CustomEvent('lantern:workspace-switch', { detail: result }));
+    if (noteEl) noteEl.textContent = '';
     if (!ws.paired && !ROUTES.some(route => routeBase(ws, route))) {
-      if (detailEl) detailEl.textContent = `${ws.name} chưa pair — quét QR / nhập pairing code của máy này để vào. Không lộ file máy khác.`;
+      if (noteEl) noteEl.textContent = `${ws.name} chưa pair — quét QR / nhập pairing code của máy này để vào. Không lộ file máy khác.`;
       return result;
     }
     probeAll().then(decision => {
@@ -521,7 +542,7 @@
         }),
         accessButton('accessPublishBtn', 'Publish relay on/off', async () => {
           const r = await accessApi('/api/access/publish',
-            {publish: !window.confirm('OK = publish ON, Cancel = OFF (cắt session relay)')});
+            {publish: window.confirm('OK = publish ON, Cancel = OFF (cắt session relay)')});
           say(r.ok ? `Publish: ${r.data.publish}` : `Lỗi: ${r.data.error || r.status}`);
         }),
       );
@@ -604,8 +625,22 @@
     panel = document.createElement('div');
     panel.id = 'workspacePanel'; panel.className = 'workspace-panel'; panel.hidden = true;
     const title = document.createElement('div');
-    title.className = 'workspace-title'; title.textContent = 'Workspace theo máy';
+    title.className = 'workspace-title'; title.textContent = 'Workspace';
+    moreBtn = miniButton('⋯', () => setMore(moreEl.hidden));
+    moreBtn.id = 'workspaceMoreBtn'; moreBtn.title = 'Quản lý máy, route, thiết bị';
+    moreBtn.setAttribute('aria-label', 'Workspace menu');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    title.append(moreBtn);
     listEl = document.createElement('div'); listEl.id = 'workspaceList';
+    noteEl = document.createElement('div');
+    noteEl.id = 'workspaceNote'; noteEl.className = 'workspace-detail';
+    noteEl.setAttribute('role', 'status');
+    moreEl = document.createElement('div');
+    moreEl.id = 'workspaceMore'; moreEl.className = 'workspace-more'; moreEl.hidden = true;
+    const manage = document.createElement('div');
+    manage.className = 'workspace-row';
+    manage.append(miniButton('Đổi tên', renameActive), miniButton('Route', editActiveRoutes),
+      miniButton('Xoá', deleteActive));
     const add = document.createElement('button');
     add.type = 'button'; add.textContent = '+ Thêm workspace'; add.className = 'workspace-add';
     add.addEventListener('click', () => {
@@ -634,13 +669,21 @@
     detailEl.id = 'workspaceRouteDetail'; detailEl.className = 'workspace-detail';
     accessEl = document.createElement('div');
     accessEl.id = 'workspaceAccess';
-    panel.append(title, listEl, add, overrideLabel, detailEl, accessEl);
-    badgeEl.addEventListener('click', () => {
-      panel.hidden = !panel.hidden;
-      if (!panel.hidden) { renderList(); renderBadge(); refreshAccess(); }
-    });
+    moreEl.append(add, manage, overrideLabel, detailEl, accessEl);
+    panel.append(title, listEl, noteEl, moreEl);
+    badgeEl.addEventListener('click', () => openPanel(panel.hidden));
     wrap.append(panel, badgeEl);
-    document.body.append(wrap);
+    // Wide screens have room in the top bar; a floating pill would sit on
+    // the last rows of the folder tree.
+    const wide = window.matchMedia?.('(min-width: 901px)');
+    const place = () => {
+      const bar = wide?.matches ? document.querySelector('.top-inner') : null;
+      wrap.classList.toggle('in-topbar', Boolean(bar));
+      if (bar) bar.insertBefore(wrap, bar.querySelector('.actions'));
+      else document.body.append(wrap);
+    };
+    place();
+    wide?.addEventListener?.('change', place);
     engine.setOverride(store.active()?.override || 'auto');
     renderList(); renderBadge();
     probeAll();
@@ -653,6 +696,7 @@
   }
   api.switchWorkspace = switchWorkspace;
   api.refreshAccess = refreshAccess;
+  api.openAccess = openAccess;
   api.accessApi = accessApi;
   api.probeAll = probeAll;
   api.mount = mount;

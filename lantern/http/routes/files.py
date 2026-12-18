@@ -1350,7 +1350,7 @@ class FilesRoutes:
       <button id="splitPaneMoveBtn" class="btn small split-only hidden" type="button" title="Move selected to other panel" aria-label="Move to other panel">→</button>
       <button id="splitPaneSwapBtn" class="btn small split-only hidden" type="button" title="Swap panel locations" aria-label="Swap panels">⇄</button>
       <button id="splitPaneCloseBtn" class="btn small ghost split-only hidden" type="button" title="Close split panels" aria-label="Close split panels">✕ Split</button>
-      <button class="btn small icon-only desktop-only" onclick="refreshFolder()" title="Refresh folder (F5)" aria-label="↻ Refresh">↻</button>
+      <button id="refreshBtn" class="btn small icon-only desktop-only" onclick="refreshFolder()" title="Refresh folder (F5)" aria-label="↻ Refresh">↻</button>
       <span id="selCount" class="sub desktop-only"></span>
       <div class="grow"></div>
       <button id="pasteBtn" class="btn small primary hidden" onclick="pasteClipboard()" title="Paste here (Ctrl+V)">📋 <span data-i18n="paste">Paste</span></button>
@@ -1359,8 +1359,8 @@ class FilesRoutes:
       <span id="mobileSelCount" class="mobile-sel-count mobile-only"></span>
       <button class="btn small desktop-only" onclick="selectVisible()" title="Select all (Ctrl+A)" data-i18n="selectAll">Select all</button>
       <button class="btn small ghost desktop-only" onclick="clearSel()" data-i18n="clearSel">Clear</button>
-      <button id="previewBtn" class="btn small hidden" onclick="previewSelected()">👁 <span data-i18n="open">Open</span></button>
-      <button id="downloadBtn" class="btn small hidden" onclick="downloadSelected()">⬇️ <span data-i18n="download">Download</span></button>
+      <button id="previewBtn" class="btn small hidden" onclick="previewSelected()" aria-label="Open">👁 <span data-i18n="open">Open</span></button>
+      <button id="downloadBtn" class="btn small hidden" onclick="downloadSelected()" aria-label="Download">⬇️ <span data-i18n="download">Download</span></button>
       <button id="copyBtn" class="btn small desktop-only hidden" onclick="copySel()" title="Copy (Ctrl+C)">📋 <span data-i18n="copy">Copy</span></button>
       <button id="moveBtn" class="btn small desktop-only hidden" onclick="moveSel()" title="Move">➡️ <span data-i18n="move">Move</span></button>
       <button id="renameBtn" class="btn small warn desktop-only hidden" onclick="renameOne()" title="Rename (F2)">✏️ <span data-i18n="rename">Rename</span></button>
@@ -1369,8 +1369,8 @@ class FilesRoutes:
       <button id="archiveBtn" class="btn small desktop-only hidden" onclick="archiveSelected()">🗜 Zip</button>
       <button id="extractBtn" class="btn small desktop-only hidden" onclick="extractSelected()">📦 <span data-i18n="extract">Extract</span></button>
       <button id="shareBtn" class="btn small desktop-only hidden" onclick="shareOne()">🔗 Link</button>
-      <button id="mobileMoreActBtn" class="btn small mobile-only" onclick="openMobileSelectionMenu(event)" aria-haspopup="menu" aria-expanded="false" aria-controls="ctxMenu">⋯ <span data-i18n="more">More</span></button>
-      <button id="deleteBtn" class="btn small danger desktop-only hidden" onclick="deleteSel()" title="Delete (Del)">🗑️ <span data-i18n="delete">Delete</span></button>
+      <button id="mobileMoreActBtn" class="btn small mobile-only" onclick="openMobileSelectionMenu(event)" aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="ctxMenu">⋯ <span data-i18n="more">More</span></button>
+      <button id="deleteBtn" class="btn small danger hidden" onclick="deleteSel()" title="Delete (Del)" aria-label="Delete">🗑️ <span data-i18n="delete">Delete</span></button>
     </div>
   </header>
 
@@ -1411,6 +1411,7 @@ class FilesRoutes:
       <button class="btn small" onclick="toggleTerminal(); closeOptionsMenu()">⌨️ Terminal</button>
       <button id="optionsOperationsBtn" class="btn small" onclick="closeOptionsMenu(); document.getElementById('operationsBtn')?.click()">&#8644; Operations</button>
       <button class="btn small" onclick="addPreviewExtension(); closeOptionsMenu()">＋ Ext</button>
+      <button id="optionsAccessBtn" class="btn small" onclick="closeOptionsMenu(); window.LanternWorkspace?.openAccess?.()">🔑 Devices &amp; access</button>
     </div>
   </div>
 

@@ -12,8 +12,8 @@
  * Tree: state is per pane, but there is ONE drawer UI for the active
  * pane only (area is expensive). Switching panes swaps cached tree DOM
  * (keep-alive fragment) + state instantly, no refetch. The tree SHOWS in
- * split mode (narrow docked 200px on wide, overlay on narrow/mobile);
- * opening split never auto-hides it (Duong bug 2026-12-16).
+ * split mode (narrow docked 200px on wide, overlay on narrow/mobile).
+ * Opening split leaves it as the user left it, open or collapsed.
  *
  * Perf rules: keep-alive DOM (hide, never destroy), LRU-bounded caches,
  * no polling (MutationObserver on body attrs + events only), rAF-batched
@@ -105,86 +105,177 @@
     treeDomCache.delete(activePaneId());
   }
 
-  /* ---------- per-pane B tabs (pane contains tabs) ---------- */
-  const B_TABS_KEY = 'lantern:pane-b-tabs:v1';
+  /* ---------- pane B tabs: the same behaviour as pane A's tabs ----------
+   * Each tab owns its folder, history, sort, view, search, selection and
+   * scroll (the split model's "secondary" state). The active tab follows
+   * the pane as the user navigates, and an open split always has a tab. */
+  const B_TABS_KEY = 'lantern:pane-b-tabs:v2';
+  const B_TABS_MAX = 12;
   let bTabs = { tabs: [], activeId: null };
   try { bTabs = JSON.parse(sessionStorage.getItem(B_TABS_KEY) || 'null') || bTabs; } catch (_) {}
   if (!Array.isArray(bTabs.tabs)) bTabs = { tabs: [], activeId: null };
   const saveBTabs = () => { try { sessionStorage.setItem(B_TABS_KEY, JSON.stringify(bTabs)); } catch (_) {} };
+  const activeBTab = () => bTabs.tabs.find(t => t.id === bTabs.activeId) || null;
+  const secondaryState = () => split()?.snapshot?.()?.secondary || null;
+  let bTabsOpen = false;
+  let bTabsSignature = '';
 
-  function ensureBTab(path) {
-    const clean = cleanPath(path);
-    let tab = bTabs.tabs.find(t => t.path === clean);
-    if (!tab) {
-      tab = { id: 'b-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), path: clean };
-      bTabs.tabs.push(tab);
-      if (bTabs.tabs.length > 12) bTabs.tabs.splice(0, bTabs.tabs.length - 12);
+  function makeBTab(path, state = null) {
+    return { id: 'b-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+             path: cleanPath(path), state };
+  }
+  function captureBTab() {
+    const tab = activeBTab(), state = secondaryState();
+    if (!tab || !state) return;
+    tab.path = cleanPath(state.path); tab.state = state;
+  }
+  let bTabsSaveTimer = 0;
+  function syncBTabs() {
+    // The split model owns the focused pane; follow it when split opens,
+    // closes or swaps without a click inside a pane.
+    if (activePaneId() !== lastActivePane) activatePane(activePaneId());
+    if (!isSplitOpen()) { bTabsOpen = false; return; }
+    const path = panePath('B');
+    if (!bTabsOpen && activeBTab()?.path !== path) {
+      // Split just opened on this folder: reuse its tab or add one.
+      let tab = bTabs.tabs.find(t => t.path === path);
+      if (!tab) { tab = makeBTab(path); bTabs.tabs.push(tab); trimBTabs(); }
+      bTabs.activeId = tab.id;
     }
+    bTabsOpen = true;
+    captureBTab(); renderBTabs();
+    clearTimeout(bTabsSaveTimer);
+    bTabsSaveTimer = setTimeout(saveBTabs, 150);
+  }
+  window.addEventListener('pagehide', () => { if (isSplitOpen()) { captureBTab(); saveBTabs(); } });
+  function trimBTabs() {
+    while (bTabs.tabs.length > B_TABS_MAX) bTabs.tabs.shift();
+  }
+  function switchBTab(tab) {
+    const t0 = performance.now();
+    if (tab.id !== bTabs.activeId) captureBTab();
     bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
+    hideFile('B');
+    activatePane('B');
+    const done = split()?.restoreSecondaryTab?.(tab.state || { path: tab.path });
+    timings.lastPaneSwitchMs = performance.now() - t0;
+    perf?.timings?.record('pane-b-tab-switch', timings.lastPaneSwitchMs);
+    return done;
+  }
+  function addBTab(tab) {
+    captureBTab();
+    bTabs.tabs.push(tab);
+    trimBTabs();
+    void switchBTab(tab);
     return tab;
   }
+  function closeBTab(tab) {
+    if (bTabs.tabs.length === 1) {
+      // Closing the last tab resets to a fresh Root tab, like pane A.
+      const { view, sort } = secondaryState() || {};
+      bTabs.tabs = [];
+      addBTab(makeBTab('', { path: '', view, sort }));
+      return;
+    }
+    const at = bTabs.tabs.findIndex(t => t.id === tab.id);
+    bTabs.tabs.splice(at, 1);
+    if (bTabs.activeId === tab.id) void switchBTab(bTabs.tabs[Math.min(at, bTabs.tabs.length - 1)]);
+    else { saveBTabs(); renderBTabs(); }
+  }
+  function duplicateBTab() {
+    const state = secondaryState();
+    if (state) addBTab(makeBTab(state.path, state));
+  }
 
-  function newBTab() {
-    // Explicit + ALWAYS creates a new tab (duplicate path allowed, like
-    // Explorer new tab). ensureBTab dedupes by path, so reusing it here
-    // made the second + click a silent no-op (Duong bug 2026-12-16).
-    const tab = { id: 'b-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-                  path: cleanPath(panePath('B')) };
-    bTabs.tabs.push(tab);
-    if (bTabs.tabs.length > 12) bTabs.tabs.splice(0, bTabs.tabs.length - 12);
-    bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
-    showFolderInPanel('B');
+  function newBTab(path) {
+    // Every + click adds a tab on the current folder with its own history;
+    // an open file steps aside so the new tab is what the user sees.
+    const { path: here = '', view, sort } = secondaryState() || {};
+    const target = cleanPath(typeof path === 'string' ? path : here);
+    const tab = makeBTab(target, { path: target, view, sort });
+    captureBTab();
+    bTabs.tabs.push(tab); trimBTabs();
+    bTabs.activeId = tab.id;
+    void switchBTab(tab);
     return tab;
   }
 
   function renderBTabs() {
-    const strip = $('paneBTabStrip'); if (!strip) return;
-    strip.textContent = '';
+    const list = $('paneBTabList'); if (!list) return;
+    const signature = bTabs.activeId + '|' + bTabs.tabs.map(t => t.id + ':' + t.path).join('|');
+    // Rebuilding the strip between press and release would swallow the click.
+    if (signature === bTabsSignature && list.childNodes.length) return;
+    bTabsSignature = signature;
+    list.textContent = '';
+    const select = $('paneBTabSelect');
+    if (select) select.textContent = '';
     for (const tab of bTabs.tabs) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pane-tab' + (tab.id === bTabs.activeId ? ' active' : '');
-      btn.textContent = titleOf(tab.path);
-      btn.title = '/' + tab.path;
-      btn.dataset.paneTabPath = tab.path;
-      btn.addEventListener('click', () => switchBTab(tab));
-      const close = document.createElement('span');
-      close.className = 'pane-tab-close'; close.textContent = '×';
-      close.addEventListener('click', ev => {
-        ev.stopPropagation();
-        bTabs.tabs = bTabs.tabs.filter(t => t.id !== tab.id);
-        if (bTabs.activeId === tab.id) bTabs.activeId = bTabs.tabs.at(-1)?.id || null;
-        saveBTabs(); renderBTabs();
-        const next = bTabs.tabs.find(t => t.id === bTabs.activeId);
-        if (next) switchBTab(next);
+      const active = tab.id === bTabs.activeId;
+      const label = titleOf(tab.path);
+      const item = document.createElement('div');
+      item.className = 'explorer-tab pane-tab' + (active ? ' active' : '');
+      item.dataset.paneTabPath = tab.path;
+      const main = document.createElement('button');
+      main.type = 'button'; main.className = 'explorer-tab-main';
+      main.title = '/' + tab.path;
+      main.setAttribute('role', 'tab');
+      main.setAttribute('aria-selected', String(active));
+      const icon = document.createElement('span');
+      icon.className = 'explorer-tab-icon'; icon.textContent = '\u{1F4C1}';
+      icon.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.className = 'explorer-tab-label'; text.textContent = label;
+      main.append(icon, text);
+      main.addEventListener('click', () => {
+        // The active tab returns an open file to its folder.
+        if (tab.id === bTabs.activeId) showFolderInPanel('B');
+        else void switchBTab(tab);
       });
-      btn.appendChild(close);
-      strip.appendChild(btn);
+      const close = document.createElement('button');
+      close.type = 'button'; close.className = 'explorer-tab-inline-close pane-tab-close';
+      close.textContent = '\u2715'; close.title = 'Close tab';
+      close.setAttribute('aria-label', 'Close ' + label);
+      close.addEventListener('click', () => closeBTab(tab));
+      item.append(main, close);
+      list.appendChild(item);
+      if (select) select.add(new Option(label, tab.id, active, active));
+      if (active) item.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
-    const add = document.createElement('button');
-    add.type = 'button'; add.className = 'pane-tab pane-tab-add'; add.textContent = '+';
-    add.title = 'New tab';
-    add.setAttribute('aria-label', 'New tab');
-    add.addEventListener('click', () => newBTab());
-    strip.appendChild(add);
   }
 
-  function switchBTab(tab) {
-    const t0 = performance.now();
-    const grid = $('splitPaneGrid');
-    const fromPath = panePath('B');
-    tabStateCache.set('B:' + fromPath, { scrollTop: grid?.scrollTop || 0, at: Date.now() });
-    bTabs.activeId = tab.id; saveBTabs(); renderBTabs();
-    if (grid && perf?.caches?.listingDom) {
-      // Keep-alive swap: move real nodes, preserve listeners/decoded thumbs.
-      const { hit } = perf.caches.listingDom.swap(
-        grid, fromPath ? 'B:' + fromPath : null, 'B:' + tab.path);
-      if (hit) grid.dataset.cacheKey = 'B:' + tab.path;
-      timings.lastPaneSwitchMs = performance.now() - t0;
-      perf.timings.record('pane-b-tab-switch', timings.lastPaneSwitchMs);
-    }
-    showFolderInPanel('B');
-    void split()?.openInOtherPane?.(tab.path);
+  // Same strip as pane A's #explorerTabsBar: tabs, then duplicate / + / close.
+  function buildBTabStrip() {
+    const strip = document.createElement('div');
+    strip.id = 'paneBTabStrip'; strip.className = 'pane-tab-strip explorer-tabs-bar';
+    strip.setAttribute('aria-label', 'Explorer tabs');
+    const list = document.createElement('div');
+    list.id = 'paneBTabList'; list.className = 'explorer-tabs-list';
+    list.setAttribute('role', 'tablist');
+    const select = document.createElement('select');
+    select.id = 'paneBTabSelect'; select.className = 'explorer-tab-select';
+    select.setAttribute('aria-label', 'Active Explorer tab');
+    select.addEventListener('change', () => {
+      const tab = bTabs.tabs.find(t => t.id === select.value);
+      if (tab) void switchBTab(tab);
+    });
+    const actions = document.createElement('div');
+    actions.className = 'explorer-tab-actions';
+    const action = (id, text, title, cls) => {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.id = id; btn.textContent = text; btn.title = title;
+      btn.className = 'btn small icon-only explorer-tab-action' + cls;
+      btn.setAttribute('aria-label', title);
+      actions.appendChild(btn);
+      return btn;
+    };
+    action('paneBTabDuplicateBtn', '\u29C9', 'Duplicate tab', '').addEventListener('click', duplicateBTab);
+    const add = action('paneBTabNewBtn', '+', 'New tab', ' pane-tab-add');
+    add.addEventListener('click', () => newBTab());
+    action('paneBTabCloseBtn', '\u2715', 'Close tab', '').addEventListener('click', () => {
+      const tab = activeBTab(); if (tab) closeBTab(tab);
+    });
+    strip.append(list, select, actions);
+    return strip;
   }
 
   /* ---------- pane containers ---------- */
@@ -197,10 +288,27 @@
     paneA.id = 'paneAContainer';
     paneA.className = 'lantern-pane';
     paneA.dataset.pane = 'A';
-    paneA.setAttribute('aria-label', 'Pane A');
+    paneA.setAttribute('aria-label', 'Folder pane');
     const headA = document.createElement('div');
     headA.className = 'lantern-pane-head';
     headA.innerHTML = '';
+    // Small single-pane screens have no top nav cluster: Back / Forward /
+    // Up sit in front of the tabs instead of costing another row (CSS).
+    const headNav = document.createElement('div');
+    headNav.className = 'pane-head-nav';
+    headNav.setAttribute('role', 'group');
+    headNav.setAttribute('aria-label', 'Folder history');
+    for (const [id, text, title, run] of [
+      ['paneAHeadBackBtn', '\u2190', 'Back', () => window.navHistoryBack?.()],
+      ['paneAHeadForwardBtn', '\u2192', 'Forward', () => window.navHistoryForward?.()],
+      ['paneAHeadUpBtn', '\u2191', 'Parent folder', () => window.navParentFolder?.()]]) {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.id = id; btn.className = 'btn small icon-only';
+      btn.textContent = text; btn.title = title; btn.setAttribute('aria-label', title);
+      btn.addEventListener('click', run);
+      headNav.appendChild(btn);
+    }
+    headA.appendChild(headNav);
     const tabsBar = $('explorerTabsBar');
     if (tabsBar) headA.appendChild(tabsBar); // A's own tab strip lives in pane A
     // Panel A is an independent browser like Panel B: in split mode it gets
@@ -209,13 +317,13 @@
     // so no row is wasted there (Duong bug 2026-12-16).
     const navA = document.createElement('div');
     navA.id = 'paneANav'; navA.className = 'pane-nav-row';
-    navA.innerHTML = '<div class="split-pane-nav" role="group" aria-label="Pane A folder history">'
-      + '<button id="paneABackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Pane A back">&#8592;</button>'
-      + '<button id="paneAForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Pane A forward">&#8594;</button>'
-      + '<button id="paneAUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Pane A parent folder">&#8593;</button>'
+    navA.innerHTML = '<div class="split-pane-nav" role="group" aria-label="Folder history">'
+      + '<button id="paneABackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Back">&#8592;</button>'
+      + '<button id="paneAForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Forward">&#8594;</button>'
+      + '<button id="paneAUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Parent folder">&#8593;</button>'
       + '</div>'
-      + '<input id="paneAAddress" class="split-pane-address pane-a-address" type="text" spellcheck="false" autocomplete="off" aria-label="Pane A path" placeholder="Folder path">'
-      + '<button id="paneAParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder in Pane A">&#8593; Parent folder</button>';
+      + '<input id="paneAAddress" class="split-pane-address pane-a-address" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path" placeholder="Folder path">'
+      + '<button id="paneAParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder">&#8593; Parent folder</button>';
     grid.parentNode.insertBefore(paneA, grid);
     paneA.append(headA, navA, grid);
     bindPaneANav();
@@ -225,11 +333,9 @@
       const headB = document.createElement('div');
       headB.className = 'lantern-pane-head';
       headB.innerHTML = '';
-      const strip = document.createElement('div');
-      strip.id = 'paneBTabStrip'; strip.className = 'pane-tab-strip';
-      headB.appendChild(strip);
+      headB.appendChild(buildBTabStrip());
       paneB.insertBefore(headB, paneB.firstChild);
-      if (!bTabs.tabs.length) ensureBTab(panePath('B')); else renderBTabs();
+      renderBTabs();
     }
     for (const [el, pane] of [[paneA, 'A'], [paneB, 'B']]) {
       if (!el) continue;
@@ -245,14 +351,16 @@
       const btn = $(id), top = $(topId);
       if (btn && top) btn.disabled = Boolean(top.disabled);
     };
-    mirror('paneABackBtn', 'navBackBtn');
-    mirror('paneAForwardBtn', 'navFwdBtn');
+    mirror('paneABackBtn', 'navBackBtn'); mirror('paneAHeadBackBtn', 'navBackBtn');
+    mirror('paneAForwardBtn', 'navFwdBtn'); mirror('paneAHeadForwardBtn', 'navFwdBtn');
     const upOff = !panePath('A');
-    if ($('paneAUpBtn')) $('paneAUpBtn').disabled = upOff;
-    if ($('paneAParentBtn')) $('paneAParentBtn').disabled = upOff;
+    for (const id of ['paneAUpBtn', 'paneAParentBtn', 'paneAHeadUpBtn']) {
+      if ($(id)) $(id).disabled = upOff;
+    }
   }
   function bindPaneANav() {
-    const go = fn => () => { showFolderInPanel('A'); fn?.(); syncPaneANav(); };
+    // navHistory*/navParentFolder deal with an open file themselves.
+    const go = fn => () => { fn?.(); syncPaneANav(); };
     $('paneABackBtn')?.addEventListener('click', go(() => window.navHistoryBack?.()));
     $('paneAForwardBtn')?.addEventListener('click', go(() => window.navHistoryForward?.()));
     $('paneAUpBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
@@ -261,7 +369,6 @@
     addr?.addEventListener('keydown', ev => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
-        showFolderInPanel('A');
         void window.navigateToFolder?.(cleanPath(addr.value));
         addr.blur();
       } else if (ev.key === 'Escape') { syncPaneANav(); addr.blur(); }
@@ -275,6 +382,24 @@
   function syncTreeHead() {
     const title = $('treeHeadTitle');
     if (title) title.textContent = 'Folders';
+  }
+
+  // Focusing a pane can show or hide toolbar rows. Doing that on pointerdown
+  // moves the button away from under the pointer and the click is lost, so
+  // chrome updates wait until the press ends.
+  let pointerHeld = false;
+  let afterPress = [];
+  function whenReleased(fn) {
+    if (!pointerHeld) { fn(); return; }
+    if (!afterPress.includes(fn)) afterPress.push(fn);
+  }
+  window.addEventListener('pointerdown', () => { pointerHeld = true; }, { capture: true, passive: true });
+  for (const type of ['pointerup', 'pointercancel', 'dragend']) {
+    window.addEventListener(type, () => {
+      if (!pointerHeld) return;
+      pointerHeld = false;
+      setTimeout(() => { const run = afterPress; afterPress = []; run.forEach(fn => fn()); }, 0);
+    }, { capture: true, passive: true });
   }
 
   let lastActivePane = 'A';
@@ -292,15 +417,13 @@
     if (pane === lastActivePane && document.body.dataset.activePane === pane && activePaneId() === pane) return;
     const t0 = performance.now();
     const prev = lastActivePane;
-    saveTreeForPane(prev);
-    saveTerminalForPane(prev);
-    if (isSplitOpen()) split()?.setActivePane?.(pane, { focus: false });
+    if (pane !== prev) { saveTreeForPane(prev); saveTerminalForPane(prev); }
     lastActivePane = pane;
     document.body.dataset.activePane = pane;
+    if (isSplitOpen()) split()?.setActivePane?.(pane, { focus: false });
     document.body.dataset.activePanePath = panePath(pane);
-    restoreTreeForPane(pane);
-    restoreTerminalForPane(pane);
-    if (typeof syncSharedToolbar === 'function') syncSharedToolbar();
+    if (pane !== prev) { restoreTreeForPane(pane); restoreTerminalForPane(pane); }
+    whenReleased(syncSharedToolbar);
     timings.lastPaneSwitchMs = performance.now() - t0;
     perf?.timings?.record('pane-switch', timings.lastPaneSwitchMs);
     window.dispatchEvent(new CustomEvent('lantern:pane-activated', {
@@ -358,13 +481,6 @@
     // Cold pane: lazy sync only this pane's path (children load on expand).
     void window.LanternTree?.syncToPath?.(panePath(pane));
   }
-  function showTreeForSplit() {
-    document.body.classList.remove('tree-collapsed');
-    try { localStorage.setItem('lanDrive:treeCollapsed', '0'); } catch (_) {}
-    $('treeToggleBtn')?.setAttribute('aria-expanded', 'true');
-    restoreTreeForPane(activePaneId());
-    syncTreeHead();
-  }
   function toggleTreeDrawer() {
     const t0 = performance.now();
     window.toggleTreePane?.();
@@ -379,7 +495,6 @@
       ev.preventDefault(); ev.stopPropagation();
       // Folder navigation inside panel B: no tab is created. Tabs are
       // only created explicitly (+ button) or by opening a file.
-      showFolderInPanel('B');
       void split()?.openInOtherPane?.(row.dataset.treeRel || '');
     }, { capture: true });
     document.addEventListener('keydown', ev => {
@@ -387,16 +502,6 @@
         ev.preventDefault(); toggleTreeDrawer();
       }
     });
-    // Tree MUST show in split mode (Duong bug 2026-12-16): opening split
-    // un-collapses the focused panel's tree (narrow docked via CSS on
-    // wide screens; mobile keeps the overlay drawer). The user can still
-    // collapse it afterwards with the hamburger.
-    let wasOpen = isSplitOpen();
-    new MutationObserver(() => {
-      const open = isSplitOpen();
-      if (open && !wasOpen && window.innerWidth > 900) showTreeForSplit();
-      wasOpen = open;
-    }).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-split-active'] });
   }
 
   /* ---------- drag & drop pane <-> pane ---------- */
@@ -641,6 +746,20 @@
     targets.forEach(el => { el.hidden = !visible; });
     box.classList.toggle('panel-showing-file', !visible);
   }
+  // Replacing the frame's document keeps it out of the browser history, so
+  // Back leaves the file instead of stepping through earlier files in it.
+  function setFrameUrl(frame, src) {
+    if (frame.dataset.src === src) return;
+    frame.dataset.src = src;
+    try {
+      const win = frame.contentWindow;
+      if (win && frame.getAttribute('src') && win.location.href !== 'about:blank') {
+        win.location.replace(src);
+        return;
+      }
+    } catch (_) {}
+    frame.src = src;
+  }
   function renderPanelContent(panel) {
     const rec = panelHosts[panel];
     const cur = panelContent[panel];
@@ -686,11 +805,10 @@
       }
       const src = '/api/plugin/preview?p=' + encodeURIComponent(cur.path)
         + '&paneInstanceId=' + encodeURIComponent(cur.paneId) + '&embedded=1';
-      if (rec.frame.dataset.src !== src) { rec.frame.src = src; rec.frame.dataset.src = src; }
+      setFrameUrl(rec.frame, src);
     } else if (cur.kind === 'text') {
       showOnly(rec.frame);
-      const src = url + '?edit=1&embedded=1';
-      if (rec.frame.dataset.src !== src) { rec.frame.src = src; rec.frame.dataset.src = src; }
+      setFrameUrl(rec.frame, url + '?edit=1&embedded=1');
     } else {
       showOnly(rec.empty);
       rec.empty.innerHTML = '';
@@ -701,15 +819,87 @@
       rec.empty.append(msg, dl);
     }
   }
-  function showPanelContent(panel, showing) {
+  function showPanelContent(panel, showing, { activate = true } = {}) {
     const cur = panelContent[panel];
     if (!cur) return false;
     cur.showing = showing !== false;
+    // Forward reopens the file while the pane is still where Back left it.
+    cur.leftAt = cur.showing ? '' : folderPosition(panel);
     savePanelContent();
     renderPanelContent(panel);
-    activatePane(panel);
+    if (activate) activatePane(panel);
     syncSharedToolbar();
+    if (cur.showing) pushFileEntry(panel); else dropFileEntry(panel);
+    syncFileNav();
     return true;
+  }
+
+  /* Back / Forward treat an open file as one step on top of its folder: Back
+   * returns to that folder's listing in the same pane, Forward reopens the
+   * file. Browser history gets the same step, so the browser's (and the
+   * phone's) Back button behaves the same way. */
+  function folderPosition(panel) {
+    if (panel === 'B') {
+      const s = secondaryState() || {};
+      return [bTabs.activeId, s.path, s.historyIndex, s.history?.length].join('|');
+    }
+    const a = window.LanternAppState || {};
+    return [tabsApi()?.activeTab?.()?.id, panePath('A'), a.navIndex, a.navHistory?.length].join('|');
+  }
+  const fileShowing = panel => Boolean(panelContent[panel] && panelContent[panel].showing !== false);
+  const canReopenFile = panel => Boolean(panelContent[panel]?.leftAt
+    && panelContent[panel].leftAt === folderPosition(panel));
+  function fileBack(panel) {
+    return fileShowing(panel) && showPanelContent(panel, false);
+  }
+  function fileForward(panel) {
+    return canReopenFile(panel) && showPanelContent(panel, true);
+  }
+  // The pane moved to another folder: the file steps aside for good.
+  function hideFile(panel) {
+    if (!fileShowing(panel)) return;
+    showPanelContent(panel, false, { activate: false });
+    panelContent[panel].leftAt = '';
+    savePanelContent(); syncFileNav();
+  }
+  function syncFileNav() {
+    window.updateNavButtons?.();
+    split()?.syncHistoryButtons?.();
+  }
+  let fileEntry = window.history.state?.lanternFile || null;
+  const sameFile = (a, b) => Boolean(a && b && a.panel === b.panel && a.path === b.path);
+  function pushFileEntry(panel) {
+    const cur = panelContent[panel];
+    const entry = { panel, path: cur.path, kind: cur.kind };
+    if (sameFile(window.history.state?.lanternFile, entry)) { fileEntry = entry; return; }
+    const state = { ...(window.history.state || {}), lanternPath: panePath('A'), lanternFile: entry };
+    try { window.history.pushState(state, '', window.location.href); fileEntry = entry; } catch (_) {}
+  }
+  function dropFileEntry(panel) {
+    const state = window.history.state;
+    if (state?.lanternFile?.panel !== panel) return;
+    const { lanternFile, ...folder } = state;
+    try { window.history.replaceState(folder, '', window.location.href); fileEntry = null; } catch (_) {}
+  }
+  /* popstate: true when the step was only about a file, so the folder
+   * listing behind it must not navigate. */
+  function handleHistory(state) {
+    const left = fileEntry;
+    const next = state?.lanternFile || null;
+    fileEntry = next;
+    let handled = false;
+    if (next?.path) {
+      if (!fileShowing(next.panel) || panelContent[next.panel].path !== next.path) {
+        openInPanel(next.panel, next.path, { kind: next.kind });
+      }
+      handled = true;
+    }
+    const gone = left && !sameFile(left, next) && fileShowing(left.panel) ? left.panel
+      : (!left && !next && fileShowing(activePaneId()) ? activePaneId() : null);
+    if (gone && gone !== next?.panel) { showPanelContent(gone, false); handled = true; }
+    const path = typeof state?.lanternPath === 'string' ? state.lanternPath
+      : decodeURIComponent(window.location.pathname);
+    return handled && cleanPath(path) === panePath('A');
   }
   function openInPanel(panel, path, options = {}) {
     const clean = cleanPath(path);
@@ -725,11 +915,7 @@
     if (panelContent[target].kind !== 'markdown') panelContent[target].mode = 'preview';
     // Explicit open revalidates media (external overwrite must show).
     if (panelHosts[target]?.img) panelHosts[target].img.dataset.path = '';
-    savePanelContent();
-    renderPanelContent(target);
-    activatePane(target);
-    syncSharedToolbar();
-    return true;
+    return showPanelContent(target, true);
   }
   function closePanelContent(panel) {
     const target = panel === 'B' ? 'B' : 'A';
@@ -741,11 +927,12 @@
     savePanelContent();
     renderPanelContent(target);
     syncSharedToolbar();
+    syncFileNav();
     return true;
   }
   function showFolderInPanel(panel) {
     const target = panel === 'B' ? 'B' : 'A';
-    if (panelContent[target]) showPanelContent(target, false);
+    if (fileShowing(target)) showPanelContent(target, false);
     else syncSharedToolbar();
   }
   const mdLockKey = path => 'lantern-md-lock:' + cleanPath(path);
@@ -806,7 +993,7 @@
     const proxy = sel => () => { clickInFocusedPanel(sel); };
     const label = document.createElement('strong');
     label.id = 'panelSharedLabel'; label.className = 'panel-shared-label';
-    const back = mk('← Folder', 'Back to folder in focused panel', () => {
+    const back = mk('← Folder', 'Back to the folder (Alt+Left)', () => {
       const f = focusedPanelContent(); if (f) showPanelContent(f.panel, false);
     });
     const modes = group('Markdown mode (focused panel)', [
@@ -1021,12 +1208,13 @@
     renderPanelContent('A');
     if (isSplitOpen()) renderPanelContent('B');
     syncSharedToolbar();
-    // Folder tab click in panel A returns that panel to its folder.
+    // Clicking the tab that is already active returns that panel to its
+    // folder; every other tab action navigates and steps aside by itself.
     $('paneAContainer')?.addEventListener('click', ev => {
       if (ev.target.closest?.('[data-tab-switch]')) showFolderInPanel('A');
     });
+    window.addEventListener('lantern:split-state', syncBTabs);
     bindTreeDrawer();
-    if (isSplitOpen() && window.innerWidth > 900) showTreeForSplit();
     syncTreeHead(); syncPaneANav();
     bindDragDrop();
     // No ⋯ overflow row: top bar stays one compact row (labels hide
@@ -1066,6 +1254,7 @@
     activePane: activePaneId, activePath: () => panePath(activePaneId()),
     activatePane, toggleTreeDrawer, openMarkdown, invalidateFsCaches,
     openInPanel, closePanelContent, showFolderInPanel, newBTab, syncPaneANav,
+    fileShowing, canReopenFile, fileBack, fileForward, hideFile, handleHistory, whenReleased,
     panelContent: () => JSON.parse(JSON.stringify(panelContent)),
     caches: { treeDomCache, listingDomCache, tabStateCache, mdStateCache },
     timings, _test: { LruCache, dragMode, mdPairPlan },

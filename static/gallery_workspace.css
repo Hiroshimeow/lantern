@@ -7,7 +7,14 @@
 .workspace-badge[data-route="tailscale"]{border-color:rgba(120,180,255,.75)}
 .workspace-badge[data-route="relay"]{border-color:rgba(255,190,90,.8)}
 .workspace-panel{width:min(340px,calc(100vw - 20px));max-height:min(70vh,560px);overflow:auto;padding:12px;border-radius:14px;background:rgba(18,22,20,.97);color:#eef4ee;border:1px solid rgba(255,255,255,.14);box-shadow:0 12px 40px rgba(0,0,0,.45)}
-.workspace-title{font-weight:700;margin-bottom:8px}
+.workspace-title{font-weight:700;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between}
+#workspaceMoreBtn{min-width:40px}
+#workspaceNote:empty{display:none}
+.workspace-more{margin-top:10px;border-top:1px solid rgba(255,255,255,.14)}
+.workspace-more[hidden],.workspace-panel[hidden]{display:none}
+#workspaceDock.in-topbar{position:relative;left:auto;bottom:auto;z-index:5;flex:0 0 auto}
+#workspaceDock.in-topbar .workspace-badge{min-height:32px;padding:4px 10px;font-size:12px;white-space:nowrap}
+#workspaceDock.in-topbar .workspace-panel{position:absolute;top:calc(100% + 8px);right:0}
 .workspace-row{display:flex;gap:6px;align-items:center;padding:4px 0}
 .workspace-row.active .workspace-switch{border-color:rgba(104,227,122,.8);font-weight:700}
 .workspace-switch{flex:1;text-align:left;min-height:40px;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:inherit;cursor:pointer}

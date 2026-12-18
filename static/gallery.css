@@ -88,7 +88,7 @@ button, input, textarea, select { font: inherit; }
 .explorer-tab-select:focus-visible {
   outline: 2px solid var(--accent2); outline-offset: -2px;
 }
-.explorer-tab-icon { flex: 0 0 auto; font-size: 12px; } /* REG-ICON-SMALL */
+.explorer-tab-icon { flex: 0 0 auto; font-size: 8px; } /* REG-ICON-SMALL */
 .explorer-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .explorer-tab-inline-close {
   flex: 0 0 30px; width: 30px; height: 30px; border: 0; border-radius: 7px;
@@ -373,7 +373,7 @@ body.mode-gallery .tree-resizer { display: none; }
 }
 .tree-twist:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 .tree-twist.tree-twist-empty { visibility: hidden; pointer-events: none; }
-.tree-icon { font-size: 13px; flex-shrink: 0; } /* REG-ICON-SMALL */
+.tree-icon { font-size: 9px; flex-shrink: 0; } /* REG-ICON-SMALL */
 .tree-label { overflow: hidden; text-overflow: ellipsis; flex: 1 1 0%; min-width: 0; }
 .tree-loading { padding: 4px 12px; font-size: 11.5px; color: var(--muted); }
 
@@ -461,8 +461,8 @@ body.mode-gallery .tree-resizer { display: none; }
 }
 .grid.view-large .thumbwrap { height: 112px; } /* REG-ICON-SMALL */
 body.density-comfortable .grid:not(.list):not(.view-details):not(.view-large) { grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 12px; }
-body.density-comfortable .grid:not(.list):not(.view-details):not(.view-large) .thumbwrap { height: 108px; } /* REG-ICON-SMALL */
-body.density-comfortable .grid:not(.view-large) .fileicon { font-size: 32px; } /* REG-ICON-SMALL */
+body.density-comfortable .grid:not(.list):not(.view-details):not(.view-large) .thumbwrap { height: 72px; } /* REG-ICON-SMALL */
+body.density-comfortable .grid:not(.view-large) .fileicon { font-size: 21px; } /* REG-ICON-SMALL */
 .thumb { width: 100%; height: 100%; object-fit: contain; display: block; }
 body.thumb-cover .thumb, body.thumb-cover .folder-mosaic img { object-fit: cover; }
 body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: contain; }
@@ -505,10 +505,10 @@ body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: c
 .grid.list .list-head,
 .grid.view-details .list-head {
   display: grid;
-  grid-template-columns: 36px 1fr 145px 88px 92px;
+  grid-template-columns: calc(var(--d-check) + 36px) minmax(0, 1fr) var(--d-tail);
   gap: 8px;
   align-items: center;
-  padding: 8px 10px;
+  padding: 8px 11px 8px 1px;
   border-bottom: 1px solid var(--line-strong);
   position: sticky;
   top: 0;
@@ -518,15 +518,18 @@ body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: c
 }
 .list-head button {
   background: transparent; border: 0; color: var(--muted);
-  font-weight: 700; font-size: 12px; text-align: left; cursor: pointer; padding: 3px 4px; border-radius: 6px;
+  font-weight: 700; font-size: 12px; text-align: left; cursor: pointer; padding: 3px 0; border-radius: 6px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .list-head button:hover { color: #fff; background: rgba(255, 255, 255, 0.07); }
 .list-head .col-size { text-align: right; }
 
 .grid.list .card,
-.grid.view-details .card {
+.grid.view-details .card,
+.split-pane-grid.view-details .split-item,
+.split-pane-grid.view-details .split-parent {
   display: grid;
-  grid-template-columns: 36px 1fr;
+  grid-template-columns: var(--d-check) minmax(0, 1fr);
   align-items: center;
   border-radius: 8px;
   border-color: transparent;
@@ -534,33 +537,42 @@ body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: c
   min-height: 40px;
 }
 .grid.list .card:nth-child(even),
-.grid.view-details .card:nth-child(even) { background: rgba(255, 255, 255, 0.024); }
+.grid.view-details .card:nth-child(even),
+.split-pane-grid.view-details .split-item:nth-child(even) { background: rgba(255, 255, 255, 0.024); }
 .grid.list .card:hover,
-.grid.view-details .card:hover { background: rgba(255, 255, 255, 0.07); }
+.grid.view-details .card:hover,
+.split-pane-grid.view-details .split-item:hover { background: rgba(255, 255, 255, 0.07); }
 .grid.list .card.selected,
-.grid.view-details .card.selected { background: rgba(104, 227, 122, 0.14); }
+.grid.view-details .card.selected,
+.split-pane-grid.view-details .split-item.selected { background: rgba(104, 227, 122, 0.14); }
 .grid.list .check,
-.grid.view-details .check { position: static; margin-left: 8px; width: 20px; height: 20px; border-radius: 6px; }
+.grid.view-details .check,
+.split-pane-grid.view-details .split-check { position: static; margin-left: 8px; width: 20px; height: 20px; border-radius: 6px; }
 .grid.list .card-main,
-.grid.view-details .card-main {
+.grid.view-details .card-main,
+.split-pane-grid.view-details .split-item-main {
   display: grid;
-  grid-template-columns: 32px 1fr 145px 88px 92px;
+  grid-template-columns: 32px minmax(0, 1fr) var(--d-tail);
   gap: 8px;
   align-items: center;
   padding: 6px 10px 6px 4px;
 }
 .grid.list .thumbwrap,
-.grid.view-details .thumbwrap { width: 28px; height: 28px; border-radius: 6px; overflow: hidden; display: grid; place-items: center; background: #0d121d; }
+.grid.view-details .thumbwrap,
+.split-pane-grid.view-details .split-thumbwrap { width: 28px; height: 28px; border-radius: 6px; overflow: hidden; display: grid; place-items: center; background: #0d121d; }
 .grid.list .fileicon,
-.grid.view-details .fileicon { font-size: 16px; } /* REG-ICON-SMALL */
+.grid.view-details .fileicon { font-size: 11px; } /* REG-ICON-SMALL */
 .grid.list .badge,
 .grid.view-details .badge { display: none; }
 .grid.list .meta,
-.grid.view-details .meta { padding: 0; display: contents; }
+.grid.view-details .meta,
+.split-pane-grid.view-details .split-meta { padding: 0; display: contents; }
 .grid.list .name,
-.grid.view-details .name { -webkit-line-clamp: 1; white-space: nowrap; text-overflow: ellipsis; display: block; }
+.grid.view-details .name,
+.split-pane-grid.view-details .split-name { -webkit-line-clamp: 1; white-space: nowrap; text-overflow: ellipsis; display: block; }
 .grid.list .card .sub,
-.grid.view-details .card .sub { display: none; }
+.grid.view-details .card .sub,
+.split-pane-grid.view-details .split-sub { display: none; }
 .detail-col { display: none; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grid.list .detail-col,
 .grid.view-details .detail-col { display: block; }
@@ -806,18 +818,13 @@ body.operations-open { overflow: hidden; }
   }
   .grid { grid-template-columns: repeat(auto-fill, minmax(102px, 1fr)); gap: 6px; }
   .grid.view-large { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-  .grid.list .list-head, .grid.view-details .list-head { grid-template-columns: 52px 1fr 78px; }
-  .grid.list .card, .grid.view-details .card {
-    grid-template-columns: 52px minmax(0, 1fr);
-    min-height: 52px;
-  }
-  .grid.list .check, .grid.view-details .check {
+  .grid.list .card, .grid.view-details .card,
+  .split-pane-grid.view-details .split-item, .split-pane-grid.view-details .split-parent { min-height: 52px; }
+  .grid.list .check, .grid.view-details .check, .split-pane-grid.view-details .split-check {
     width: 44px;
     height: 44px;
     margin-left: 4px;
   }
-  .grid.list .card-main, .grid.view-details .card-main { grid-template-columns: 32px 1fr 78px; }
-  .detail-col.col-mtime, .detail-col.col-type, .list-head .col-mtime, .list-head .col-type { display: none; }
 }
 
 .opt-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
@@ -1322,7 +1329,7 @@ body.split-panes-open #splitPaneB.split-pane-active {
   min-width: 0;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 11px;
+  border-radius: 12px;
   background: rgba(19, 25, 38, 0.92);
 }
 .split-item:hover { border-color: rgba(255, 255, 255, 0.22); }
@@ -1335,7 +1342,7 @@ body.split-panes-open #splitPaneB.split-pane-active {
 .split-item-main { min-width: 0; cursor: pointer; }
 .split-thumbwrap {
   position: relative;
-  height: 40px; /* REG-ICON-SMALL */
+  height: 42px; /* REG-ICON-SMALL */
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -1343,27 +1350,26 @@ body.split-panes-open #splitPaneB.split-pane-active {
 }
 .split-thumb { width: 100%; height: 100%; object-fit: contain; }
 .split-fileicon { font-size: 13px; } /* REG-ICON-SMALL */
-.split-meta { min-width: 0; padding: 4px 6px; }
+.split-meta { min-width: 0; padding: 5px 7px; }
 .split-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; line-height: 1.3; word-break: break-word;
+  font-size: 13px;
   font-weight: 700;
 }
 .split-sub {
-  margin-top: 2px;
+  margin-top: 3px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 .split-check {
   position: absolute;
-  z-index: 3;
-  top: 6px;
-  left: 6px;
+  z-index: 4;
+  top: 7px;
+  left: 7px;
   width: 24px;
   height: 24px;
   border: 1px solid rgba(255, 255, 255, 0.28);
@@ -1381,13 +1387,18 @@ body.split-panes-open #splitPaneB.split-pane-active {
   font-weight: 900;
 }
 .split-parent {
-  grid-column: 1 / -1;
-  min-height: 40px;
-  border: 1px dashed var(--line);
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.035);
-  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(19, 25, 38, 0.92);
   cursor: pointer;
+}
+/* The ".." row has no checkbox: it spans the row and keeps the columns. */
+.grid.view-details .special-back .card-main,
+.split-pane-grid.view-details .split-parent .split-item-main {
+  grid-column: 1 / -1;
+  padding-left: calc(var(--d-check) + 4px);
 }
 .split-empty {
   grid-column: 1 / -1;
@@ -1399,32 +1410,6 @@ body.split-panes-open #splitPaneB.split-pane-active {
   color: var(--muted);
   text-align: center;
 }
-.split-pane-grid.view-large { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-.split-pane-grid.view-large .split-thumbwrap { height: 96px; } /* REG-ICON-SMALL */
-.split-pane-grid.list,
-.split-pane-grid.view-details {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.split-pane-grid.list .split-item-main,
-.split-pane-grid.view-details .split-item-main {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  align-items: center;
-}
-.split-pane-grid.list .split-thumbwrap,
-.split-pane-grid.view-details .split-thumbwrap { height: 48px; }
-.split-pane-grid.list .split-check,
-.split-pane-grid.view-details .split-check { top: 12px; }
-
-@media (max-width: 1180px) and (min-width: 901px) {
-  .split-pane-head {
-    grid-template-columns: auto minmax(100px, 1fr) minmax(100px, 1fr) auto auto;
-  }
-  #splitPaneOpenOtherBtn { grid-column: 1 / -1; justify-self: end; }
-}
-
 @media (max-width: 900px) {
   .split-pane-controls {
     min-height: 44px;
@@ -1456,15 +1441,8 @@ body.split-panes-open #splitPaneB.split-pane-active {
     grid-template-columns: auto minmax(120px, 1fr) auto;
     gap: 5px;
   }
-  .split-pane-search { grid-column: 1 / -1; height: 44px; }
   .split-pane-address { height: 44px; }
-  #splitPaneSort,
-  #splitPaneView,
-  #splitPaneOpenOtherBtn { min-height: 44px; }
-  #splitPaneOpenOtherBtn { grid-column: auto; }
   .split-pane-grid { min-height: calc(100dvh - 330px); }
-  .split-check { width: 44px; height: 44px; }
-  .split-thumbwrap { height: 72px; }
 }
 /* Browser-owned favorites drawer. */
 .favorites-backdrop { display:none; position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:1090; }
@@ -1700,7 +1678,6 @@ body.panel-file-focused #subToolbar #galleryFilterBar{display:none!important}
   .brand-meta,.logo{display:none!important}
   .top .btn .label,#subToolbar .btn .label{display:none!important}
   .search-depth{display:none!important}
-  .split-pane-search,.split-pane-sort,#splitPaneSort,#splitPaneView{display:none!important}
   .lantern-pane-label{display:none!important}
   .panel-shared-label{max-width:42vw}
   .md-shared-btn{padding:0 5px!important;font-size:11px}
@@ -1764,13 +1741,7 @@ body.split-panes-open .pane-nav-row{display:flex;align-items:center;gap:6px;padd
 .pane-nav-row .btn{height:30px;min-height:30px}
 .pane-a-parent{white-space:nowrap}
 @media (max-width:900px){.pane-a-parent{font-size:11px;padding:0 5px}.pane-nav-row{gap:4px;padding:2px 4px}}
-/* Panel B keeps its nav row when showing a file (like A); listing-only
-   controls (search/sort/view/open-in-A) hide until back in the folder. */
-body.split-panes-open #splitPaneB.panel-showing-file .split-pane-head{grid-template-columns:auto minmax(100px,1fr)}
-body.split-panes-open #splitPaneB.panel-showing-file #splitPaneSearch,
-body.split-panes-open #splitPaneB.panel-showing-file #splitPaneSort,
-body.split-panes-open #splitPaneB.panel-showing-file #splitPaneView,
-body.split-panes-open #splitPaneB.panel-showing-file #splitPaneOpenOtherBtn{display:none!important}
+/* Both panes keep the same nav row while showing a file. */
 /* Bug 3: media/frame are pinned to the panel box (absolute inset), so
    object-fit centers the image within the PANEL, never the screen, and
    intrinsic size can no longer overflow the panel. */
@@ -1917,8 +1888,6 @@ body.split-panes-open .pane-nav-row,body.split-panes-open .split-pane-head{displ
 body.split-panes-open .pane-nav-row .split-pane-address,body.split-panes-open .split-pane-head .split-pane-address{flex:1 1 auto;min-width:0;height:30px}
 body.split-panes-open .pane-nav-row .btn,body.split-panes-open .split-pane-head .btn{height:30px;min-height:30px;box-sizing:border-box}
 .lantern-pane-label{display:none!important}
-/* Workspace simple surface: diagnostics/actions behind menu, badge only */
-.workspace-route-detail,.workspace-access-detail{display:none!important}
 
 /* REG-PANE-SYMMETRY balance: ratio splits pane space only, divider excluded */
 body.split-panes-open #splitPaneB{flex:calc((1 - var(--lantern-split-ratio,.5))*100) 1 0!important;min-width:0!important}
@@ -1935,3 +1904,81 @@ body.split-panes-open #paneAContainer{padding:0!important}
 
 /* REG-PHONE-GRID-HEIGHT: reclaim chrome padding so grid keeps height */
 @media (max-width:700px){.toolbar{padding-top:2px!important;padding-bottom:2px!important}#statusBar{padding-top:1px!important;padding-bottom:1px!important}.lantern-pane-head{height:44px!important;min-height:44px!important;max-height:44px!important;overflow:hidden}}
+
+/* ==== Regression sweep (Duong 2026-12-18) ==== */
+
+/* REG-DETAILS-ALIGN: one column template for the header and the rows of
+   both panes. Columns drop by PANE width, so a split pane never squeezes
+   the name away. */
+.grid{--d-check:36px;--d-tail:145px 88px 92px}
+#grid,#splitPaneGrid{container:lantern-list/inline-size}
+@container lantern-list (max-width:640px){
+  .list-head,.card-main,.split-item-main{--d-tail:128px 76px}
+  .list-head .col-type,.detail-col.col-type{display:none!important}
+}
+@container lantern-list (max-width:460px){
+  .list-head,.card-main,.split-item-main{--d-tail:72px}
+  .list-head .col-mtime,.detail-col.col-mtime{display:none!important}
+}
+@media (max-width:900px){.grid{--d-check:52px}}
+
+/* REG-ICON-SMALL: both panes draw the same icon size side by side; a folder
+   without pictures keeps its icon centred instead of in mosaic cell 1. */
+body.split-panes-open #grid:not(.view-details) .fileicon{font-size:13px}
+.folder-mosaic>.fileicon{grid-area:1/1/-1/-1;place-self:center}
+/* Gallery is for pictures: media tiles get room, icons stay small. */
+.grid.pane-gallery:not(.view-details){grid-template-columns:repeat(auto-fill,minmax(132px,1fr))}
+.grid.pane-gallery:not(.list):not(.view-details) .thumbwrap,
+.grid.pane-gallery:not(.view-details) .split-thumbwrap{height:104px}
+
+/* REG-PANE-SYMMETRY: the tab strips are the same component in both panes,
+   the only folder navigation in split mode is each pane's own row, and the
+   item count lives in the shared status line (footer only for Load more). */
+.lantern-pane-head .explorer-tabs-bar{flex:1 1 auto;min-width:0;gap:6px;border-top:0;background:none;overflow:hidden}
+.lantern-pane-head .pane-tab{padding:0;font-size:12px}
+.lantern-pane-head .pane-tab.active{background:linear-gradient(180deg,rgba(104,227,122,.14),rgba(125,180,255,.08));color:var(--text)}
+.lantern-pane-head .panel-file-tab{padding:0 10px;flex:0 1 auto;min-width:64px;max-width:220px;overflow:hidden;text-overflow:ellipsis;border-radius:8px}
+body.split-panes-open .top .nav-cluster,body.split-panes-open #addressWrap{display:none!important}
+body.split-panes-open .top-inner .actions{margin-left:auto}
+.split-pane-footer:not(:has(#splitPaneLoadMoreBtn:not(.hidden))){position:absolute;width:1px;height:1px;min-height:0;overflow:hidden;clip-path:inset(50%)}
+body.split-panes-open.preview-pane #sidePreview{display:flex!important}
+.pane-head-nav{display:none}
+
+/* REG-SEARCH-SINGLE: one search affordance. The magnifier only exists where
+   the input does not, and leaves once the phone search bar is open. */
+@media (min-width:901px){#mobileSearchBtn{display:none!important}}
+body:has(#mobileSearchBar:not(.hidden)) #mobileSearchBtn{display:none!important}
+
+/* REG-TOOLBAR-SCROLL: one row that scrolls at every width; Paste stays in
+   reach at the right edge, Delete at the right edge of the selection bar. */
+.toolbar{flex-wrap:nowrap;justify-content:flex-start}
+.toolbar>*{flex-shrink:0}
+#pasteBtn,.selection-bar #deleteBtn{position:sticky;right:0;z-index:3}
+.selection-bar .btn{flex-shrink:0}
+
+@media (max-width:900px){
+  .toolbar{justify-content:flex-start}
+  .toolbar .view-toggle,.toolbar #previewPaneBtn,.toolbar #refreshBtn{display:inline-flex!important}
+  .toolbar #sortSelect{display:block!important;max-width:132px}
+  .actions .terminal-btn{display:inline-flex!important}
+  .selection-bar{overflow-x:auto;justify-content:flex-start;bottom:calc(var(--lantern-status-bar-height,28px) + 6px + env(safe-area-inset-bottom))}
+  .selection-bar .mobile-sel-count{flex:1 0 auto}
+  /* Back / Forward / Up without another row: in front of the tabs. */
+  body:not(.split-panes-open) .pane-head-nav{display:inline-flex;gap:4px;flex:0 0 auto}
+  .lantern-pane-head .pane-head-nav .btn,.lantern-pane-head .explorer-tab-action{min-width:44px!important;width:44px;min-height:44px!important;height:44px!important;padding:0!important}
+  .pane-nav-row .pane-a-parent,.split-pane-head .pane-a-parent{display:none!important} /* the arrow stays */
+  body.split-panes-open .pane-nav-row .btn,body.split-panes-open .split-pane-head .btn{width:44px;min-width:40px;height:44px;min-height:44px}
+  body.split-panes-open .pane-nav-row .split-pane-address,body.split-panes-open .split-pane-head .split-pane-address{height:44px}
+  body.split-panes-open #paneAContainer .lantern-pane-head,body.split-panes-open #splitPaneB .lantern-pane-head{height:50px!important;min-height:50px!important;max-height:50px!important}
+  /* 44px touch area, 20px box: the checkbox no longer covers the icon. */
+  .grid:not(.list):not(.view-details) .check,.split-pane-grid:not(.view-details) .split-check{top:0;left:0;width:44px;height:44px;border:0;background:none}
+  .grid:not(.list):not(.view-details) .check::before,.split-pane-grid:not(.view-details) .split-check::before{content:"";position:absolute;top:6px;left:6px;width:20px;height:20px;border-radius:6px;border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.55)}
+  .grid:not(.list):not(.view-details) .selected .check::before,.split-pane-grid:not(.view-details) .selected .split-check::before{background:var(--accent);border-color:var(--accent)}
+  .grid:not(.list):not(.view-details) .selected .check::after,.split-pane-grid:not(.view-details) .selected .split-check::after{position:absolute;top:6px;left:6px;width:20px;height:20px;line-height:20px;text-align:center}
+}
+@media (max-width:560px){
+  .selection-bar .btn span{display:none}
+  body.split-panes-open .lantern-pane-head .explorer-tab-action[id$="DuplicateBtn"],
+  .lantern-pane-head:has(.panel-file-tab:not([hidden])) .explorer-tab-action[id$="DuplicateBtn"]{display:none}
+  body.split-panes-open .pane-nav-row .btn,body.split-panes-open .split-pane-head .btn{width:34px;min-width:34px;padding:0}
+}

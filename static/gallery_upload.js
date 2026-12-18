@@ -35,6 +35,8 @@
   }
 
   function currentDir() {
+    // Uploads land in the pane the user is in.
+    if (typeof window.focusedPath === 'function') return window.focusedPath();
     return typeof window.currentPath === 'function' ? window.currentPath() : (window.APP?.currentPath || '');
   }
 

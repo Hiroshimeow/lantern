@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import tempfile
 import tarfile
 import threading
@@ -549,6 +550,18 @@ class FileService:
             return candidate
         raise BadRequest(f"target exists: {candidate.name}")
 
+    @staticmethod
+    def is_special_file(path: Path) -> bool:
+        """Sockets, FIFOs and devices: no content to copy, open() fails or hangs."""
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return False
+        return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode))
+
+    def skip_special_files(self, folder: str, names: List[str]) -> List[str]:
+        return [name for name in names if self.is_special_file(Path(folder) / name)]
+
     def reject_self_nesting(self, src: Path, dest: Path) -> None:
         src_r, dest_r = src.resolve(), dest.resolve()
         if src_r == dest_r:
@@ -569,6 +582,8 @@ class FileService:
 
     def copy_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
         self.protect_config_mutation(src)
+        if self.is_special_file(src):
+            return None
         final_name = self.clean_component(name if name is not None else src.name)
         dest = self.conflict_target(dest_dir / final_name, conflict)
         if dest is None:
@@ -577,7 +592,10 @@ class FileService:
         if dest.exists() and normalize_conflict(conflict) == "overwrite":
             self.remove_existing_target(dest)
         if src.is_dir() and not src.is_symlink():
-            shutil.copytree(src, dest, symlinks=True, copy_function=shutil.copy2)
+            shutil.copytree(
+                src, dest, symlinks=True, copy_function=shutil.copy2,
+                ignore=self.skip_special_files,
+            )
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest, follow_symlinks=False)

@@ -4,7 +4,10 @@
 
   const STORAGE_VERSION = 1;
   const STORAGE_KEY = 'lantern.explorer.split.v1';
-  const VIEWS = new Set(['grid', 'large', 'list', 'details']);
+  // Grid and Details are the only layouts; older saved values map onto them.
+  const listingView = value => (value === 'details' || value === 'list' ? 'details' : 'grid');
+  const DEPTHS = new Set(['0', '1', '2', '3', 'all']);
+  const MEDIA_FILTERS = new Set(['all', 'image', 'video']);
   const SORTS = new Set([
     'name-asc', 'name-desc', 'mtime-desc', 'mtime-asc',
     'size-desc', 'size-asc', 'type-asc', 'ext-asc',
@@ -73,6 +76,9 @@
       sort: 'name-asc',
       view: 'grid',
       query: '',
+      recursiveDepth: '0',
+      appMode: 'explorer',
+      mediaFilter: 'all',
       selection: [],
       scrollTop: 0,
       locations: { [clean]: { selection: [], scrollTop: 0 } },
@@ -119,8 +125,11 @@
       history,
       historyIndex,
       sort: SORTS.has(source.sort) ? source.sort : fallback.sort,
-      view: VIEWS.has(source.view) ? source.view : fallback.view,
+      view: listingView(source.view),
       query: String(source.query || ''),
+      recursiveDepth: DEPTHS.has(String(source.recursiveDepth)) ? String(source.recursiveDepth) : '0',
+      appMode: source.appMode === 'gallery' ? 'gallery' : 'explorer',
+      mediaFilter: MEDIA_FILTERS.has(source.mediaFilter) ? source.mediaFilter : 'all',
       selection: currentSelection,
       scrollTop: currentScrollTop,
       locations,
@@ -170,10 +179,12 @@
       return this.snapshot();
     }
 
-    open(path, primaryPath = '') {
+    open(path, primaryPath = '', display = {}) {
       const target = cleanPath(path === undefined ? primaryPath : path);
       this.state.open = true;
-      this.state.secondary = defaultSecondary(target);
+      this.state.secondary = normalizeSecondary({
+        ...defaultSecondary(target), ...display,
+      }, target);
       this.persist();
       return this.snapshot();
     }
@@ -250,7 +261,12 @@
     setSecondaryOptions(options = {}) {
       const secondary = this.state.secondary;
       if (SORTS.has(options.sort)) secondary.sort = options.sort;
-      if (VIEWS.has(options.view)) secondary.view = options.view;
+      if (options.view !== undefined) secondary.view = listingView(options.view);
+      if (DEPTHS.has(String(options.recursiveDepth))) secondary.recursiveDepth = String(options.recursiveDepth);
+      if (options.appMode !== undefined) {
+        secondary.appMode = options.appMode === 'gallery' ? 'gallery' : 'explorer';
+      }
+      if (MEDIA_FILTERS.has(options.mediaFilter)) secondary.mediaFilter = options.mediaFilter;
       if (Object.prototype.hasOwnProperty.call(options, 'query')) {
         secondary.query = String(options.query || '');
       }
@@ -353,6 +369,8 @@
       quickLook: options.quickLook || (() => window.LanternQuickLook),
       upload: options.upload || (() => window.LanternUpload),
       dragDrop: options.dragDrop || (() => window.LanternDragDrop),
+      // Display settings shared by both panes; everything else is per pane.
+      display: options.display || (() => window.LanternAppState || {}),
     };
   }
 
@@ -394,10 +412,6 @@
       forwardButton: byId('splitPaneForwardBtn'),
       upButton: byId('splitPaneUpBtn'),
       parentButton: byId('splitPaneParentBtn'),
-      search: byId('splitPaneSearch'),
-      sort: byId('splitPaneSort'),
-      view: byId('splitPaneView'),
-      openOtherButton: byId('splitPaneOpenOtherBtn'),
       grid: byId('splitPaneGrid'),
       status: byId('splitPaneStatus'),
       loadMoreButton: byId('splitPaneLoadMoreBtn'),
@@ -437,6 +451,13 @@
   function selectionChanged(snapshot) {
     model?.setSecondarySelection(snapshot?.selected || selection?.values?.() || []);
     updateSelectionUI();
+    announce();
+  }
+
+  // Tabs, the shared toolbar and the selection bar follow the focused pane.
+  function announce() {
+    if (typeof window.dispatchEvent !== 'function' || typeof window.CustomEvent !== 'function') return;
+    window.dispatchEvent(new window.CustomEvent('lantern:split-state'));
   }
 
   function createSelection() {
@@ -475,12 +496,17 @@
   function applyView() {
     const grid = elements?.grid;
     if (!grid) return;
-    const view = secondary().view;
-    grid.classList.remove('view-large', 'list', 'view-details');
-    if (view === 'large') grid.classList.add('view-large');
-    if (view === 'list') grid.classList.add('list');
-    if (view === 'details') grid.classList.add('view-details');
-    if (elements.view) elements.view.value = view;
+    const state = secondary();
+    grid.classList.toggle('view-details', state.view === 'details');
+    grid.classList.toggle('pane-gallery', state.appMode === 'gallery');
+  }
+
+  function visibleItems() {
+    const items = runtime?.items || [];
+    const state = secondary();
+    if (state.appMode !== 'gallery') return items;
+    const kinds = state.mediaFilter === 'all' ? ['image', 'video', 'audio'] : [state.mediaFilter];
+    return items.filter(item => !item.special && (item.is_dir || kinds.includes(item.kind)));
   }
 
   function panelTotalWidth() {
@@ -556,12 +582,13 @@
     elements.bButton?.classList?.toggle('active', snapshot.activePane === 'B');
     elements.primaryGrid?.classList?.toggle('split-pane-active', snapshot.activePane === 'A');
     elements.pane?.classList?.toggle('split-pane-active', snapshot.activePane === 'B');
-    if (elements.address) elements.address.value = snapshot.secondary.path;
-    if (elements.search) elements.search.value = snapshot.secondary.query;
-    if (elements.sort) elements.sort.value = snapshot.secondary.sort;
+    if (elements.address && document.activeElement !== elements.address) {
+      elements.address.value = snapshot.secondary.path;
+    }
     applyView();
     updateHistoryButtons();
     updateSelectionUI();
+    announce();
   }
 
   function setActivePane(pane, options = {}) {
@@ -586,9 +613,16 @@
   function updateHistoryButtons() {
     if (!model || !elements) return;
     const state = secondary();
-    if (elements.backButton) elements.backButton.disabled = state.historyIndex <= 0;
-    if (elements.forwardButton) elements.forwardButton.disabled = state.historyIndex >= state.history.length - 1;
+    const files = window.LanternPanes;
+    if (elements.backButton) {
+      elements.backButton.disabled = state.historyIndex <= 0 && !files?.fileShowing?.('B');
+    }
+    if (elements.forwardButton) {
+      elements.forwardButton.disabled = state.historyIndex >= state.history.length - 1
+        && !files?.canReopenFile?.('B');
+    }
     if (elements.upButton) elements.upButton.disabled = !state.path;
+    if (elements.parentButton) elements.parentButton.disabled = !state.path;
   }
 
   function updateSelectionUI() {
@@ -604,54 +638,70 @@
     const activeItems = activeSelection();
     if (elements.copyButton) elements.copyButton.disabled = activeItems.length === 0;
     if (elements.moveButton) elements.moveButton.disabled = activeItems.length === 0;
-    const one = selected.length === 1 ? itemForPath(selected[0]) : null;
-    if (elements.openOtherButton) {
-      elements.openOtherButton.disabled = !(one && one.is_dir);
-    }
     if (runtime) {
       setStatus(`${runtime.total || runtime.items.length} items - ${selected.length} selected`);
     }
   }
 
   function renderThumb(item) {
-    if (item.is_dir) return '<span class="split-fileicon" aria-hidden="true">&#128193;</span>';
+    if (item.is_dir) {
+      const icon = '<span class="fileicon split-fileicon" aria-hidden="true">&#128193;</span>';
+      return adapter?.display?.().folderPreview
+        ? `<div class="folder-mosaic" data-folder-preview="${esc(cleanPath(item.rel))}">${icon}</div>` : icon;
+    }
     if (item.thumb) {
       return `<img class="split-thumb lazy-thumb-pending" data-thumb-src="${esc(item.thumb)}" alt="" loading="lazy" decoding="async">`;
     }
-    const icon = item.icon || (item.kind === 'text' ? '&#128196;' : '&#128462;');
-    return `<span class="split-fileicon" aria-hidden="true">${esc(icon)}</span>`;
+    const icon = item.icon ? esc(item.icon) : (item.kind === 'text' ? '&#128196;' : '&#128462;');
+    return `<span class="fileicon split-fileicon" aria-hidden="true">${icon}</span>`;
   }
 
+  // Same card anatomy as pane A: badge, name, "size - date" and detail columns.
   function renderItem(item) {
     if (item.special === 'back') {
-      return '<button type="button" class="split-parent" data-split-parent="1">&#8593; Parent folder</button>';
+      return '<article class="split-parent" data-split-parent="1" data-name=".."><div class="split-item-main"><div class="split-thumbwrap"><span class="fileicon split-fileicon">&#8617;&#65039;</span></div>'
+        + '<div class="split-meta"><div class="split-name">.. (Parent folder)</div><div class="split-sub">Up</div></div>'
+        + '<div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>';
     }
     const rel = cleanPath(item.rel);
+    const name = item.name || titleForPath(rel);
     const selected = selection?.has?.(rel);
     const kind = item.is_dir ? 'folder' : (item.kind || 'file');
-    const sub = item.is_dir
-      ? (item.mtimeText || 'Folder')
-      : [item.sizeText || item.size_text || '', item.mtimeText || item.mtime_text || ''].filter(Boolean).join(' - ');
-    return `<article class="split-item" role="option" tabindex="-1" draggable="true" aria-selected="${selected ? 'true' : 'false'}" data-rel="${esc(rel)}" data-isdir="${item.is_dir ? '1' : '0'}" data-kind="${esc(kind)}"><button type="button" class="split-check" aria-label="Select ${esc(item.name)}" aria-pressed="${selected ? 'true' : 'false'}"></button><div class="split-item-main"><div class="split-thumbwrap">${renderThumb(item)}</div><div class="split-meta"><div class="split-name" title="${esc(item.name)}">${esc(item.name)}</div><div class="split-sub">${esc(sub)}</div></div></div></article>`;
+    const ext = item.is_dir ? '' : (item.ext || (name.includes('.') ? '.' + name.split('.').pop().toLowerCase() : ''));
+    const size = item.is_dir ? '' : (item.sizeText || item.size_text || '');
+    const mtime = item.mtimeText || item.mtime_text || '';
+    const sub = item.is_dir ? (mtime || 'Folder') : [size, mtime].filter(Boolean).join(' \u00b7 ');
+    const badge = item.is_dir ? 'DIR' : (ext ? ext.replace('.', '') : kind).toUpperCase();
+    const preview = item.preview || item.can_preview ? '1' : '0';
+    return `<article class="split-item" role="option" tabindex="-1" draggable="true" aria-selected="${selected ? 'true' : 'false'}" data-rel="${esc(rel)}" data-isdir="${item.is_dir ? '1' : '0'}" data-kind="${esc(kind)}" data-rawname="${esc(name)}" data-preview="${preview}">`
+      + `<button type="button" class="split-check" aria-label="Select ${esc(name)}" aria-pressed="${selected ? 'true' : 'false'}"></button>`
+      + `<div class="split-item-main"><div class="split-thumbwrap">${renderThumb(item)}<span class="badge">${esc(badge)}</span></div>`
+      + `<div class="split-meta"><div class="split-name" title="${esc(name)}">${esc(name)}</div><div class="split-sub">${esc(sub)}</div></div>`
+      + `<div class="detail-col col-mtime">${esc(mtime)}</div><div class="detail-col col-type">${esc(item.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${esc(size)}</div></div></article>`;
   }
 
   let lastRenderSignature = '';
   function render() {
     if (!elements?.grid || !runtime) return;
     applyView();
+    const items = visibleItems();
     if (runtime.error && !runtime.items.length) {
       elements.grid.innerHTML = `<div class="split-empty" role="alert"><b>Unable to load pane</b><span>${esc(runtime.error)}</span><button type="button" class="btn small" data-split-retry="1">Retry</button></div>`;
-    } else if (!runtime.items.length && !runtime.loading) {
+    } else if (!items.length && !runtime.loading) {
       elements.grid.innerHTML = '<div class="split-empty">This folder is empty</div>';
     } else {
-      const signature = [secondary().view, secondary().path,
-        runtime.items.map(item => [item.rel || '', item.mtimeText || item.mtime_text || '',
+      const state = secondary();
+      const signature = [state.view, state.sort, state.path, state.appMode, state.mediaFilter,
+        adapter?.display?.().folderPreview ? 1 : 0,
+        items.map(item => [item.rel || '', item.mtimeText || item.mtime_text || '',
           item.sizeText || item.size_text || '', item.thumb || ''].join(':')).join('|')].join('#');
       if (signature !== lastRenderSignature || !elements.grid.querySelector('.split-item')) {
-        elements.grid.innerHTML = runtime.items.map(renderItem).join('');
+        elements.grid.innerHTML = (window.LanternExplorerCards?.listHeaderHTML?.(state.sort) || '')
+          + items.map(renderItem).join('');
         lastRenderSignature = signature;
+        window.LanternExplorerCards?.setupFolderPreviews?.();
       }
-      elements.grid.dataset.cacheKey = 'B:' + secondary().path;
+      elements.grid.dataset.cacheKey = 'B:' + state.path;
     }
     elements.loadMoreButton?.classList?.toggle('hidden', !runtime.hasMore);
     if (elements.loadMoreButton) elements.loadMoreButton.disabled = runtime.loading;
@@ -665,8 +715,27 @@
     });
   }
 
+  function listingParams(state) {
+    const display = adapter?.display?.() || {};
+    const hidden = display.showHidden ? '1' : '0';
+    const params = {
+      path: state.path,
+      limit: String(display.limit || 220),
+      sort: state.sort,
+      q: state.query,
+      recursive_depth: state.query.trim() ? state.recursiveDepth : '0',
+      folders_first: String(display.foldersFirst !== false),
+      show_hidden: hidden,
+      show_system: hidden,
+      listing_meta: '1',
+    };
+    if (state.appMode === 'gallery') {
+      params.media_filter = state.mediaFilter === 'all' ? 'media' : state.mediaFilter;
+    }
+    return params;
+  }
   function listingCacheKey(state) {
-    return 'B:' + [state.path, state.sort, state.query, state.view].join('|');
+    return 'B:' + Object.values(listingParams(state)).join('|');
   }
   async function fetchList(reset = true, options = {}) {
     if (!model?.snapshot().open || !adapter?.fetch) return false;
@@ -681,13 +750,18 @@
         selection?.replace?.(state.selection, { notify: false });
         render();
         window.LanternPerfCache.timings.record('pane-b-cached-listing', 0);
+        announce();
+        // Show the cached page at once, then revalidate it quietly.
+        if (cached.offset <= Number(listingParams(state).limit)) {
+          void fetchList(true, { fresh: true, background: true });
+        }
         return true;
       }
     }
     const generation = ++loadGeneration;
     loadController?.abort?.();
     loadController = new AbortController();
-    if (reset) {
+    if (reset && !options.background) {
       runtime.items = [];
       runtime.offset = 0;
       runtime.total = 0;
@@ -696,16 +770,10 @@
     }
     runtime.loading = true;
     runtime.error = '';
-    setStatus('Loading...');
+    if (!options.background) setStatus('Loading...');
     const params = new URLSearchParams({
-      path: state.path,
+      ...listingParams(state),
       offset: String(reset ? 0 : runtime.offset),
-      limit: '220',
-      sort: state.sort,
-      q: state.query,
-      recursive_depth: '0',
-      folders_first: 'true',
-      listing_meta: '1',
     });
     if (reset) params.set('fresh', '1');
     try {
@@ -740,6 +808,7 @@
     } catch (error) {
       if (error?.name === 'AbortError') return false;
       if (generation !== loadGeneration) return false;
+      if (options.background) return false;
       runtime.error = String(error?.message || error || 'Network error');
       render();
       return false;
@@ -748,8 +817,48 @@
         runtime.loading = false;
         if (elements.loadMoreButton) elements.loadMoreButton.disabled = false;
         updateSelectionUI();
+        announce();
       }
     }
+  }
+
+  // Every way of changing pane B's folder lands here, so an open file never
+  // stays on top of a folder that moved behind it.
+  async function showHistoryStep(step) {
+    if (step() === null) return false;
+    window.LanternPanes?.hideFile?.('B');
+    selection.replace(secondary().selection, { notify: false });
+    applyShell();
+    return fetchList(true);
+  }
+  function backInPane() {
+    if (window.LanternPanes?.fileBack?.('B')) return Promise.resolve(true);
+    return showHistoryStep(() => model.backSecondary());
+  }
+  function forwardInPane() {
+    if (window.LanternPanes?.fileForward?.('B')) return Promise.resolve(true);
+    return showHistoryStep(() => model.forwardSecondary());
+  }
+  function parentInPane() {
+    const path = secondary().path;
+    return path ? navigateSecondary(path.split('/').slice(0, -1).join('/')) : Promise.resolve(false);
+  }
+  function setSecondary(options) {
+    const before = secondary();
+    model.setSecondaryOptions(options);
+    applyShell();
+    const refetch = ['sort', 'query', 'recursiveDepth', 'appMode', 'mediaFilter']
+      .some(key => before[key] !== secondary()[key]);
+    if (refetch) return fetchList(true);
+    render();
+    return Promise.resolve(true);
+  }
+  // Pane B tab switch: the whole per-tab state comes back, not just a path.
+  function restoreSecondaryTab(state) {
+    model.restoreSecondary(state);
+    selection.replace(secondary().selection, { notify: false });
+    applyShell();
+    return fetchList(true);
   }
 
   async function navigateSecondary(path, options = {}) {
@@ -762,6 +871,9 @@
       model.navigateSecondary(path);
     }
     selection?.clear?.({ notify: false });
+    model.setSecondarySelection([]);
+    if (secondary().path !== before.path) model.setSecondaryOptions({ query: '' });
+    window.LanternPanes?.hideFile?.('B');
     applyShell();
     const loaded = await fetchList(true);
     if (!loaded && options.rollback !== false) {
@@ -821,15 +933,6 @@
     return true;
   }
 
-  async function openSelectedSecondaryInPrimary() {
-    const values = selection?.values?.() || [];
-    const item = values.length === 1 ? itemForPath(values[0]) : null;
-    if (!item?.is_dir) return false;
-    const ok = await adapter?.navigatePrimary?.(item.rel);
-    if (ok) setActivePane('A');
-    return Boolean(ok);
-  }
-
   async function swap() {
     if (!model?.snapshot().open) return false;
     const primaryBefore = cleanPath(adapter?.currentPath?.() || '');
@@ -853,7 +956,11 @@
 
   async function open(path, options = {}) {
     const primary = cleanPath(adapter?.currentPath?.() || '');
-    model.open(path === undefined ? primary : path, primary);
+    const display = adapter?.display?.() || {};
+    // A new split starts as two equal, identical panes.
+    model.open(path === undefined ? primary : path, primary,
+      { view: display.view, sort: display.sort });
+    model.setRatio(DEFAULT_RATIO);
     if (options.activate !== false || isMobile()) model.setActivePane('B');
     applyShell();
     return fetchList(true);
@@ -874,6 +981,11 @@
     if (!model?.snapshot().open) return open(target, { activate: true });
     setActivePane('B', { focus: false });
     return navigateSecondary(target);
+  }
+
+  function selectAll() {
+    selection.replace(visibleItems().filter(item => !item.special).map(item => item.rel),
+      { reason: 'select-all' });
   }
 
   function dragEntries() {
@@ -898,9 +1010,8 @@
         void fetchList(true);
         return;
       }
-      const parent = target.closest('[data-split-parent]');
-      if (parent) {
-        void navigateSecondary(secondary().path.split('/').slice(0, -1).join('/'));
+      if (target.closest('[data-split-parent]')) {
+        void parentInPane();
         return;
       }
       const card = target.closest('.split-item[data-rel]');
@@ -908,6 +1019,10 @@
       const rel = card.dataset.rel || '';
       if (target.closest('.split-check')) {
         selection.toggle(rel, { reason: 'click-check' });
+        return;
+      }
+      if (event.ctrlKey || event.metaKey) {
+        selection.toggle(rel, { reason: 'click-ctrl' });
         return;
       }
       const item = itemForPath(rel);
@@ -918,9 +1033,17 @@
         void openSecondaryFile(item, card);
       }
     });
+    grid.addEventListener('contextmenu', event => {
+      const card = event.target instanceof Element ? event.target.closest('.split-item[data-rel]') : null;
+      if (!card) return;
+      setActivePane('B', { focus: false });
+      window.openContextMenu?.(event, card);
+    });
     grid.addEventListener('focusin', () => setActivePane('B', { focus: false }));
     grid.addEventListener('scroll', () => {
       runtime.scrollTop = grid.scrollTop;
+      if (runtime.hasMore && !runtime.loading
+          && grid.scrollHeight - grid.scrollTop - grid.clientHeight < 900) void fetchList(false);
       clearTimeout(runtime.scrollTimer);
       runtime.scrollTimer = setTimeout(() => {
         model.setSecondaryOptions({ scrollTop: runtime.scrollTop });
@@ -939,7 +1062,8 @@
       }
       if (event.key === 'a' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        selection.replace(runtime.items.filter(item => !item.special).map(item => item.rel), { reason: 'select-all' });
+        event.stopPropagation();
+        selectAll();
         return;
       }
       const values = selection.values();
@@ -1024,26 +1148,10 @@
     elements.moveButton?.addEventListener('click', () => void transferToOther('move'));
     elements.swapButton?.addEventListener('click', () => void swap());
     elements.closeButton?.addEventListener('click', close);
-    elements.backButton?.addEventListener('click', () => {
-      const target = model.backSecondary();
-      if (target !== null) {
-        selection.clear({ notify: false });
-        applyShell();
-        void fetchList(true);
-      }
-    });
-    elements.forwardButton?.addEventListener('click', () => {
-      const target = model.forwardSecondary();
-      if (target !== null) {
-        selection.clear({ notify: false });
-        applyShell();
-        void fetchList(true);
-      }
-    });
-    elements.parentButton?.addEventListener('click', () => elements.upButton?.click());
-    elements.upButton?.addEventListener('click', () => {
-      void navigateSecondary(secondary().path.split('/').slice(0, -1).join('/'));
-    });
+    elements.backButton?.addEventListener('click', () => void backInPane());
+    elements.forwardButton?.addEventListener('click', () => void forwardInPane());
+    elements.upButton?.addEventListener('click', () => void parentInPane());
+    elements.parentButton?.addEventListener('click', () => void parentInPane());
     elements.address?.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -1053,35 +1161,6 @@
         elements.grid?.focus?.();
       }
     });
-    elements.search?.addEventListener('input', () => {
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        model.setSecondaryOptions({ query: elements.search.value });
-        void fetchList(true);
-      }, 180);
-    });
-    // REG-SEARCH-MODE pane-local: Esc exits B search, Enter opens first.
-    elements.search?.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        elements.search.value = '';
-        model.setSecondaryOptions({ query: '' });
-        void fetchList(true);
-        elements.grid?.focus?.();
-      } else if (event.key === 'Enter') {
-        const first = elements.grid?.querySelector('.split-item[data-rel]');
-        if (first) { event.preventDefault(); first.querySelector('.split-item-main')?.click(); }
-      }
-    });
-    elements.sort?.addEventListener('change', () => {
-      model.setSecondaryOptions({ sort: elements.sort.value });
-      void fetchList(true);
-    });
-    elements.view?.addEventListener('change', () => {
-      model.setSecondaryOptions({ view: elements.view.value });
-      applyView();
-    });
-    elements.openOtherButton?.addEventListener('click', () => void openSelectedSecondaryInPrimary());
     elements.loadMoreButton?.addEventListener('click', () => void fetchList(false));
     elements.primaryGrid?.addEventListener('pointerdown', () => {
       if (model.snapshot().open) setActivePane('A', { focus: false });
@@ -1090,7 +1169,7 @@
       if (model.snapshot().open) setActivePane('A', { focus: false });
     });
     window.addEventListener('lantern:operation-completed', () => {
-      if (model?.snapshot().open) void fetchList(true);
+      if (model?.snapshot().open) void fetchList(true, { fresh: true });
     });
     window.addEventListener('resize', () => applyShell(), { passive: true });
     bindDivider();
@@ -1200,9 +1279,15 @@
     selection = createSelection();
     selection.replace(model.snapshot().secondary.selection, { notify: false });
     longPress = window.LanternSelection?.createLongPressController?.({
-      onLongPress: rel => {
+      onLongPress: (rel, point) => {
         selection.selectOnly(rel, { reason: 'long-press' });
         setActivePane('B', { focus: false });
+        const card = elements.grid.querySelector(`.split-item[data-rel="${CSS.escape(rel)}"]`);
+        if (card && point) {
+          window.openContextMenu?.({ preventDefault() {}, stopPropagation() {},
+            clientX: point.clientX, clientY: point.clientY }, card,
+          { includeSelectionControls: true, triggerEl: card });
+        }
       },
     }) || null;
     bindControls();
@@ -1824,6 +1909,20 @@
     openMarkdownWorkspace: showMarkdownWorkspace,
     closeMarkdownWorkspace: hideMarkdownWorkspace,
     refreshSecondary: () => fetchList(true, { fresh: true }),
+    // Pane B as seen by the shared toolbar, selection bar, menus and shortcuts.
+    backInPane, forwardInPane, parentInPane, navigateSecondary, restoreSecondaryTab,
+    setSecondary, syncHistoryButtons: updateHistoryButtons,
+    selectedSecondary: () => selection?.values?.() || [],
+    selectSecondaryOnly: rel => selection?.selectOnly?.(rel, { reason: 'context-menu' }),
+    selectAllSecondary: selectAll,
+    clearSecondarySelection: () => selection?.clear?.({ reason: 'clear' }),
+    secondaryItem: itemForPath,
+    secondaryCount: () => runtime?.total || 0,
+    secondaryShown: () => ({
+      shown: (runtime?.items || []).filter(item => !item.special).length,
+      total: runtime?.total || 0, hasMore: Boolean(runtime?.hasMore),
+    }),
+    renderSecondary: render,
     copyToOther: () => transferToOther('copy'),
     moveToOther: () => transferToOther('move'),
   };

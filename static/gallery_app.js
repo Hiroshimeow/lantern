@@ -19,8 +19,11 @@
     try { localStorage.setItem(prefKey(k), String(value)); } catch (_) {}
   }
 
+  // Grid and Details are the only layouts; older saved values map onto them.
+  const listingView = v => (v === 'details' || v === 'list' ? 'details' : 'grid');
+
   const state = {
-    view: pref('view', defaults.default_view || 'grid'),
+    view: listingView(pref('view', defaults.default_view || 'grid')),
     sort: pref('sort', defaults.default_sort || 'name-asc'),
     limit: Number(pref('page_limit', pref('limit', String(defaults.page_limit || 220)))),
     foldersFirst: pref('folders_first', String(defaults.folders_first ?? true)) !== 'false',
@@ -73,6 +76,42 @@
   const sidePreview = $('#sidePreview');
   const toastBox = $('#toast');
 
+  /* ---- Focused pane: one toolbar, one selection bar, one search box ----
+   * Pane A is this module's state, pane B is LanternSplitPanes. Every shared
+   * control asks these helpers which pane the user is in. */
+  const splitOpen = () => Boolean(window.LanternSplitPanes?.snapshot?.()?.open);
+  const paneB = () => {
+    const panes = window.LanternSplitPanes;
+    const snap = panes?.snapshot?.();
+    return snap?.open && snap.activePane === 'B' ? panes : null;
+  };
+  const focusedState = () => paneB()?.snapshot().secondary || state;
+  const focusedPath = () => paneB()?.snapshot().secondary.path ?? currentPath();
+  const focusedSelection = () => paneB()?.selectedSecondary() ?? selectedArray();
+  function focusedCard(rel) {
+    if (!rel) return null;
+    const cards = paneB() ? '#splitPaneGrid .split-item' : '.card';
+    return document.querySelector(`${cards}[data-rel="${CSS.escape(rel)}"]`);
+  }
+  function clearFocusedSelection(reason) {
+    const b = paneB();
+    if (b) b.clearSecondarySelection(); else clearSelection(reason);
+  }
+  // A file operation can change either listing, so both open panes refresh.
+  function refreshPanes() {
+    clearFolderCache();
+    return Promise.all([softRefresh(), splitOpen() ? window.LanternSplitPanes.refreshSecondary() : null]);
+  }
+  // #q shows the focused pane's search text. Pane A keeps its own copy, so
+  // a background refresh of A never searches with pane B's text.
+  let queryOwner = 'A';
+  let primaryQueryText = '';
+  const primaryQuery = () => (queryOwner === 'A' ? (q?.value || '') : primaryQueryText);
+  function setPrimaryQuery(value) {
+    primaryQueryText = String(value || '');
+    if (queryOwner === 'A' && q) q.value = primaryQueryText;
+  }
+
   function escHtml(s) {
     return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
@@ -80,7 +119,7 @@
   // REG-SEARCH-MODE: highlight the matched substring in card names.
   function searchHighlight(name) {
     const raw = String(name ?? '');
-    const kw = (q?.value || '').trim();
+    const kw = primaryQuery().trim();
     if (!kw) return escHtml(raw);
     const at = raw.toLowerCase().indexOf(kw.toLowerCase());
     if (at < 0) return escHtml(raw);
@@ -131,7 +170,7 @@
       navIndex: Number.isInteger(state.navIndex) ? state.navIndex : 0,
       sort: state.sort,
       view: state.view,
-      query: q?.value || '',
+      query: primaryQuery(),
       recursiveDepth: String(state.recursiveDepth || '0'),
       foldersFirst: Boolean(state.foldersFirst),
       mediaFilter: state.mediaFilter || 'all',
@@ -153,13 +192,13 @@
         Number.isInteger(snapshot.navIndex) ? snapshot.navIndex : state.navHistory.length - 1,
       ));
       state.sort = String(snapshot.sort || state.sort);
-      state.view = String(snapshot.view || state.view);
+      state.view = listingView(snapshot.view || state.view);
       state.recursiveDepth = String(snapshot.recursiveDepth || '0');
       state.foldersFirst = snapshot.foldersFirst !== false;
       state.mediaFilter = String(snapshot.mediaFilter || 'all');
       state.appMode = snapshot.appMode === 'gallery' ? 'gallery' : 'explorer';
       state.showHidden = Boolean(snapshot.showHidden);
-      if (q) q.value = String(snapshot.query || '');
+      setPrimaryQuery(snapshot.query);
       const mobileQ = $('#mobileQ');
       if (mobileQ) mobileQ.value = q?.value || '';
       const showHidden = $('#showHiddenToggle');
@@ -182,7 +221,7 @@
           state.navHistory = state.navHistory.slice(0, state.navIndex + 1);
           if (state.navHistory[state.navHistory.length - 1] !== urlPath) state.navHistory.push(urlPath);
           state.navIndex = state.navHistory.length - 1;
-          if (q) q.value = '';
+          setPrimaryQuery('');
         }
       }
       const ok = await navigateToFolder(targetPath, {
@@ -190,6 +229,7 @@
         commitNavIndex: state.navIndex,
         keepSearch: true,
         fromExplorerTab: true,
+        keepFile: Boolean(meta.initial), // a reload restores the open file too
       });
       if (!ok) return false;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -354,7 +394,7 @@
   function cachePrefix() { return cachePrefixForPath(currentPath()); }
   function cacheKeyForPath(path, queryOverride = null) {
     const mf = activeMediaFilterParam();
-    const query = queryOverride === null ? (q?.value || '') : String(queryOverride);
+    const query = queryOverride === null ? primaryQuery() : String(queryOverride);
     return cachePrefixForPath(path) + state.sort + ':' + state.limit + ':' + state.recursiveDepth + ':' + String(state.foldersFirst) + ':' + String(state.showHidden) + ':' + query + (mf ? ':' + mf : '');
   }
   function cacheKey() { return cacheKeyForPath(currentPath()); }
@@ -427,9 +467,11 @@
     const backBtn = $('#navBackBtn');
     const fwdBtn = $('#navFwdBtn');
     const upBtn = $('#navUpBtn');
-    if (backBtn) backBtn.disabled = state.navIndex <= 0;
-    if (fwdBtn) fwdBtn.disabled = state.navIndex >= state.navHistory.length - 1;
+    const files = window.LanternPanes;
+    if (backBtn) backBtn.disabled = state.navIndex <= 0 && !files?.fileShowing?.('A');
+    if (fwdBtn) fwdBtn.disabled = state.navIndex >= state.navHistory.length - 1 && !files?.canReopenFile?.('A');
     if (upBtn) upBtn.disabled = !currentPath();
+    files?.syncPaneANav?.();
   }
 
   let navGen = 0;
@@ -451,9 +493,9 @@
     // the round trip; the target cache is read independently below.
     saveListCache({ preserveDeep: true });
     const historyCache = (opts.fromPopstate || typeof opts.commitNavIndex === 'number')
-      ? readListCacheForPath(clean, opts.keepSearch ? (q?.value || '') : '')
+      ? readListCacheForPath(clean, opts.keepSearch ? primaryQuery() : '')
       : null;
-    const searchVal = opts.keepSearch ? (q?.value || '') : '';
+    const searchVal = opts.keepSearch ? primaryQuery() : '';
     const myNavGen = ++navGen;
     grid?.setAttribute('aria-busy', 'true');
     if (navAbortCtrl) { try { navAbortCtrl.abort(); } catch (_) {} }
@@ -498,7 +540,7 @@
     listRevision++;
     if (window.APP) window.APP.currentPath = clean;
     clearSelection('navigate');
-    if (q && !opts.keepSearch) q.value = '';
+    if (!opts.keepSearch) setPrimaryQuery('');
 
     if (typeof opts.commitNavIndex === 'number') {
       state.navIndex = opts.commitNavIndex;
@@ -519,9 +561,11 @@
       try { history.replaceState({ lanternPath: clean, lanternNavIndex: state.navIndex }, document.title, href); } catch (_) {}
     }
 
+    // Whatever moved this pane's folder (new tab, tree, crumbs, address),
+    // show the folder: it must never change behind an open file.
+    if (!opts.keepFile) window.LanternPanes?.hideFile?.('A');
     renderBreadcrumbs(clean);
-    const upTitle = $('#uploadTargetTitle');
-    if (upTitle) upTitle.textContent = '⬆️ Upload to: /' + clean;
+    syncUploadTarget();
     if (window.LanternTree?.syncToPath) void window.LanternTree.syncToPath(clean, false);
 
     const incoming = Array.isArray(data.items) ? data.items : [];
@@ -593,6 +637,7 @@
   }
 
   function navHistoryBack() {
+    if (window.LanternPanes?.fileBack?.('A')) return;
     if (state.navIndex <= 0) return;
     const targetIdx = state.navIndex - 1;
     const target = state.navHistory[targetIdx];
@@ -600,6 +645,7 @@
   }
 
   function navHistoryForward() {
+    if (window.LanternPanes?.fileForward?.('A')) return;
     if (state.navIndex >= state.navHistory.length - 1) return;
     const targetIdx = state.navIndex + 1;
     const target = state.navHistory[targetIdx];
@@ -622,6 +668,11 @@
   }
 
   function openAddressEditor() {
+    if (splitOpen()) { // each pane has its own address box
+      const own = $(paneB() ? '#splitPaneAddress' : '#paneAAddress');
+      own?.focus(); own?.select();
+      return;
+    }
     const wrap = $('#addressWrap');
     const crumbs = $('#crumbsBar');
     const inp = $('#addressInput');
@@ -665,6 +716,7 @@
   }
 
   window.addEventListener('popstate', (ev) => {
+    if (window.LanternPanes?.handleHistory?.(ev.state)) return;
     const p = ev.state && typeof ev.state.lanternPath === 'string'
       ? ev.state.lanternPath
       : decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, '');
@@ -675,6 +727,7 @@
     void navigateToFolder(p, {
       skipHistory: true,
       fromPopstate: true,
+      keepFile: ev.state?.lanternFile?.panel === 'A',
       ...(targetIdx >= 0 ? { commitNavIndex: targetIdx } : {}),
     });
   });
@@ -686,11 +739,12 @@
     grid.classList.toggle('list', v === 'list');
     grid.classList.toggle('view-details', v === 'details');
     grid.classList.toggle('view-large', v === 'large');
+    grid.classList.toggle('pane-gallery', state.appMode === 'gallery');
     document.body.classList.toggle('view-list', v === 'list' || v === 'details');
     document.body.classList.toggle('preview-pane', Boolean(state.previewPane));
     document.body.classList.remove('thumb-cover', 'thumb-contain');
     document.body.classList.add('thumb-' + (state.thumbFit === 'cover' ? 'cover' : 'contain'));
-    $$('.view-toggle button').forEach(b => { const on = b.dataset.view === v; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+    syncViewButtons();
     const pb = $('#previewPaneBtn');
     if (pb) {
       pb.classList.toggle('active', Boolean(state.previewPane));
@@ -702,7 +756,15 @@
     else clearSidePreview();
   }
 
-  function setView(v) { state.view = v; applyView(); savePrefs({ default_view: v }); syncExplorerTab({ render: false }); }
+  function syncViewButtons() {
+    const v = focusedState().view;
+    $$('.view-toggle button').forEach(b => { const on = b.dataset.view === v; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  }
+  function setView(v) {
+    const b = paneB();
+    if (b) { void b.setSecondary({ view: v }); syncViewButtons(); return; }
+    state.view = v; applyView(); savePrefs({ default_view: v }); syncExplorerTab({ render: false });
+  }
   function applyDensity() {
     document.body.classList.toggle('density-comfortable', state.density === 'comfortable');
     document.body.classList.toggle('density-compact', state.density !== 'comfortable');
@@ -713,14 +775,18 @@
     state.previewPane = !state.previewPane;
     setPref('preview_pane_enabled', state.previewPane);
     applyView();
+    syncSidePreview();
   }
 
   function syncControls() {
-    const s = $('#sortSelect'); if (s) s.value = state.sort;
-    const os = $('#optSortSelect'); if (os) os.value = state.sort;
+    const { sort, recursiveDepth } = focusedState();
+    const s = $('#sortSelect'); if (s) s.value = sort;
+    const os = $('#optSortSelect'); if (os) os.value = sort;
     const l = $('#limitSelect'); if (l) l.value = String(state.limit);
     const ff = $('#foldersFirst'); if (ff) ff.checked = state.foldersFirst;
-    const rd = $('#recursiveDepth'); if (rd) rd.value = state.recursiveDepth;
+    for (const id of ['#recursiveDepth', '#mobileRecursiveDepth']) {
+      const rd = $(id); if (rd) rd.value = recursiveDepth;
+    }
     const tf = $('#thumbFit'); if (tf) tf.value = state.thumbFit;
     const fp = $('#folderPreviewToggle'); if (fp) fp.checked = state.folderPreview;
     const pa = $('#previewAnim'); if (pa) pa.value = state.previewAnimation;
@@ -728,13 +794,14 @@
   }
 
   function isArchiveCard(card) { return Boolean(card && card.dataset.isdir === '0' && card.dataset.kind === 'archive'); }
-  function selectedCards() { return selectedArray().map(rel => document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`)).filter(Boolean); }
+  function selectedCards() { return focusedSelection().map(focusedCard).filter(Boolean); }
 
 
   function quickLookItem(card) {
     if (!card) return null;
     const rel = card.dataset.rel || '';
-    const item = findLoadedItem(rel);
+    const item = card.closest?.('#splitPaneB')
+      ? window.LanternSplitPanes?.secondaryItem?.(rel) : findLoadedItem(rel);
     return {
       rel,
       name: item?.name || card.dataset.rawname || rel,
@@ -760,23 +827,27 @@
     if (window.LanternPanes?.openInPanel) {
       // Text Quick Look is read-only; ordinary panel navigation may open the editor.
       const panelKind = item.kind === 'text' ? 'preview' : item.kind;
-      return window.LanternPanes.openInPanel('A', item.rel, { kind: panelKind });
+      return window.LanternPanes.openInPanel(card.closest('#splitPaneB') ? 'B' : 'A', item.rel, { kind: panelKind });
     }
     return Boolean(await window.LanternQuickLook.open(item));
   }
 
   function updateStatusBar() {
-    const realItems = state.items.filter(x => !x.special);
+    const b = paneB();
+    const { shown, total, hasMore } = b ? b.secondaryShown() : {
+      shown: state.items.filter(x => !x.special).length, total: state.total, hasMore: state.hasMore,
+    };
     const stItems = $('#statusItems');
-    if (stItems) stItems.textContent = `${realItems.length}${state.hasMore ? '+' : ''} ${t('items')}${state.total > realItems.length ? ` (${state.total} total)` : ''}`;
+    if (stItems) stItems.textContent = `${shown}${hasMore ? '+' : ''} ${t('items')}${total > shown ? ` (${total} total)` : ''}`;
 
     const stSel = $('#statusSel');
-    const n = state.selected.size;
+    const chosen = focusedSelection();
+    const n = chosen.length;
     if (stSel) {
       if (n > 0) {
         let selBytes = 0;
-        for (const rel of state.selected) {
-          const it = findLoadedItem(rel);
+        for (const rel of chosen) {
+          const it = b ? b.secondaryItem(rel) : findLoadedItem(rel);
           if (it && !it.is_dir && it.size) selBytes += Number(it.size);
         }
         const sz = selBytes > 0 && window.humanBytes ? ` · ${window.humanBytes(selBytes)}` : '';
@@ -815,7 +886,14 @@
       const chk = c.querySelector('.check');
       if (chk) chk.setAttribute('aria-pressed', isSel ? 'true' : 'false');
     });
-    const n = state.selected.size;
+    updateSelectionBar();
+    window.LanternSplitPanes?.syncPrimarySelection?.();
+  }
+
+  // The selection bar, status line and side preview belong to the focused pane.
+  function updateSelectionBar() {
+    const chosen = focusedSelection();
+    const n = chosen.length;
     const selLabel = n ? `${n} ${t('selected')}` : '';
     const count = $('#selCount');
     if (count) count.textContent = selLabel;
@@ -824,7 +902,7 @@
     document.body.classList.toggle('has-selection', n > 0);
     const live = $('#a11yLive');
     if (live && n > 0) live.textContent = selLabel;
-    const one = n === 1 ? document.querySelector(`.card[data-rel="${CSS.escape(selectedArray()[0] || '')}"]`) : null;
+    const one = n === 1 ? focusedCard(chosen[0]) : null;
     const oneFile = Boolean(one && one.dataset.isdir === '0');
     const canPreview = Boolean(oneFile && cardCanQuickLook(one));
     const canExtract = Boolean(one && isArchiveCard(one));
@@ -843,7 +921,7 @@
     $('#shareBtn')?.classList.toggle('hidden', n !== 1);
     $('#previewBtn')?.classList.toggle('hidden', !canPreview);
     updateStatusBar();
-    window.LanternSplitPanes?.syncPrimarySelection?.();
+    syncSidePreview();
   }
 
   function toggleSelect(rel, ev) {
@@ -869,11 +947,13 @@
   }
 
   function clearSel() {
-    clearSelection('clear');
+    clearFocusedSelection('clear');
     updateSelectionUI();
   }
 
   function selectVisible() {
+    const b = paneB();
+    if (b) { b.selectAllSecondary(); return; }
     const paths = visibleCardPaths();
     if (selection) selection.selectVisible(paths, { notify: false });
     else {
@@ -885,12 +965,12 @@
   }
 
   // ---------------- Rendering & Listing ----------------
-  function sortDirFor(key) { const cur = state.sort || 'name-asc'; return cur.startsWith(key + '-') && cur.endsWith('asc') ? 'desc' : 'asc'; }
+  function sortDirFor(key) { const cur = focusedState().sort || 'name-asc'; return cur.startsWith(key + '-') && cur.endsWith('asc') ? 'desc' : 'asc'; }
   function sortByHeader(key) { sortCards(key + '-' + sortDirFor(key)); }
-  function sortArrow(key) { const cur = state.sort || ''; return cur.startsWith(key + '-') ? (cur.endsWith('asc') ? ' ▲' : ' ▼') : ''; }
+  function sortArrow(key, cur) { return cur.startsWith(key + '-') ? (cur.endsWith('asc') ? ' ▲' : ' ▼') : ''; }
 
-  function listHeaderHTML() {
-    return `<div class="list-head"><span></span><button onclick="sortByHeader('name')">Name${sortArrow('name')}</button><button class="col-mtime" onclick="sortByHeader('mtime')">Date modified${sortArrow('mtime')}</button><button class="col-type" onclick="sortByHeader('type')">Type${sortArrow('type')}</button><button class="col-size" onclick="sortByHeader('size')">Size${sortArrow('size')}</button></div>`;
+  function listHeaderHTML(sort = state.sort || '') {
+    return `<div class="list-head"><span></span><button onclick="sortByHeader('name')">Name${sortArrow('name', sort)}</button><button class="col-mtime" onclick="sortByHeader('mtime')">Date modified${sortArrow('mtime', sort)}</button><button class="col-type" onclick="sortByHeader('type')">Type${sortArrow('type', sort)}</button><button class="col-size" onclick="sortByHeader('size')">Size${sortArrow('size', sort)}</button></div>`;
   }
 
   function cardHTML(it) {
@@ -1033,8 +1113,8 @@
     const query = {
       path: currentPath(),
       sort: state.sort,
-      q: q?.value || '',
-      recursive_depth: (q?.value || '').trim() ? state.recursiveDepth : '0',
+      q: primaryQuery(),
+      recursive_depth: primaryQuery().trim() ? state.recursiveDepth : '0',
       folders_first: String(state.foldersFirst),
       show_hidden: state.showHidden ? '1' : '0',
       show_system: state.showHidden ? '1' : '0',
@@ -1320,8 +1400,13 @@
 
   function loadMore(reset = false) { return requestListUpdate(reset ? 'reset' : 'append'); }
   function softRefresh() { return requestListUpdate('refresh'); }
-  function refreshFolder() { clearFolderCache(); void softRefresh(); window.LanternTree?.refresh?.(currentPath()); }
-  function sortCards(mode) { if (mode) state.sort = mode; syncControls(); savePrefs({ default_sort: state.sort }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); }
+  function refreshFolder() {
+    const b = paneB();
+    window.LanternTree?.refresh?.(focusedPath());
+    if (b) return void b.refreshSecondary();
+    clearFolderCache(); void softRefresh();
+  }
+  function sortCards(mode) { const b = paneB(); if (b) { void b.setSecondary({ sort: mode }); syncControls(); return; } if (mode) state.sort = mode; syncControls(); savePrefs({ default_sort: state.sort }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); }
 
   // ---------------- Internal Drag/Drop + OS Upload Drop ----------------
   function dragEntryForPath(path) {
@@ -1427,7 +1512,7 @@
         { open: true },
       );
       if (mode === 'move' && state.clipboard?.mode === 'cut') state.clipboard = null;
-      clearSelection('transfer-submitted');
+      clearFocusedSelection('transfer-submitted');
       updateSelectionUI();
       const label = mode === 'copy' ? t('copy') : t('move');
       toast(`${label}: ${filtered.length} item${filtered.length === 1 ? '' : 's'} queued`);
@@ -1440,7 +1525,7 @@
 
   // ---------------- Windows Clipboard (Ctrl+C / Ctrl+X / Ctrl+V) ----------------
   function setClipboard(mode, paths = null) {
-    const arr = paths || selectedArray();
+    const arr = paths || focusedSelection();
     if (!arr.length) return;
     state.clipboard = { mode, paths: [...arr] };
     updateSelectionUI();
@@ -1449,7 +1534,7 @@
 
   async function pasteClipboard(targetRel = null) {
     if (!state.clipboard || !state.clipboard.paths.length) return null;
-    const dest = targetRel == null ? currentPath() : targetRel;
+    const dest = targetRel == null ? focusedPath() : targetRel;
     return transferPathsToFolder(
       state.clipboard.paths,
       dest,
@@ -1461,11 +1546,10 @@
   async function mkdir(parentRel = null) {
     const name = prompt(t('promptNewFolder'));
     if (!name) return;
-    const base = parentRel == null ? currentPath() : parentRel;
+    const base = parentRel == null ? focusedPath() : parentRel;
     try {
       await api('/api/mkdir', { path: base, name });
-      clearFolderCache();
-      await softRefresh();
+      await refreshPanes();
       if (window.LanternTree?.refresh) void window.LanternTree.refresh(base);
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
@@ -1473,12 +1557,12 @@
   async function newFile() {
     const name = prompt(t('promptNewFile'));
     if (!name) return;
-    try { const r = await api('/api/newfile', { path: currentPath(), name }); location.href = r.edit_url; }
+    try { const r = await api('/api/newfile', { path: focusedPath(), name }); location.href = r.edit_url; }
     catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
   async function renameOne() {
-    const rel = selectedArray()[0];
+    const rel = focusedSelection()[0];
     if (!rel) return;
     const old = rel.split('/').pop();
     const name = prompt(t('promptRename'), old);
@@ -1486,35 +1570,34 @@
     try {
       await api('/api/rename', { path: rel, name });
       window.LanternFavorites?.updatePath?.(rel, rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/') + 1) + name : name);
-      clearFolderCache();
-      clearSelection('rename-completed');
-      await softRefresh();
-      if (window.LanternTree?.refresh) void window.LanternTree.refresh(currentPath());
+      clearFocusedSelection('rename-completed');
+      await refreshPanes();
+      if (window.LanternTree?.refresh) void window.LanternTree.refresh(focusedPath());
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
   async function copySel() { setClipboard('copy'); }
   async function moveSel() {
-    const arr = selectedArray();
+    const arr = focusedSelection();
     if (!arr.length) return;
-    const dest = prompt(t('promptMove'), currentPath());
+    const dest = prompt(t('promptMove'), focusedPath());
     if (dest === null) return;
     await transferPathsToFolder(arr, dest, 'move');
   }
 
   async function duplicateSel() {
-    const arr = selectedArray();
+    const arr = focusedSelection();
     if (!arr.length) return;
     try {
       const r = await api('/api/duplicate', { paths: arr, conflict: 'rename' });
-      toast(`✓ ${t('duplicate')}: ${r.duplicated?.length || 0}`);
-      clearFolderCache();
-      await softRefresh();
+      toast(`✓ ${t('duplicate')}: ${r.duplicated?.length || 0}`
+        + (r.skipped ? ` · ${r.skipped} special file(s) skipped` : ''));
+      await refreshPanes();
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
   async function batchRenameSel() {
-    const arr = selectedArray();
+    const arr = focusedSelection();
     if (arr.length < 2) { toast('Select at least 2 items for batch rename'); return; }
     const find = prompt(t('promptBatchFind'), '');
     if (find === null || find === '') return;
@@ -1528,27 +1611,27 @@
     try {
       const r = await api('/api/batch_rename', { items });
       toast(`✓ ${t('rename')}: ${r.renamed?.length || 0}`);
-      clearSelection('batch-rename-completed');
-      await softRefresh();
+      clearFocusedSelection('batch-rename-completed');
+      await refreshPanes();
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
   async function extractSelected() {
-    const arr = selectedArray();
-    const card = arr.length === 1 ? document.querySelector(`.card[data-rel="${CSS.escape(arr[0])}"]`) : null;
+    const arr = focusedSelection();
+    const card = arr.length === 1 ? focusedCard(arr[0]) : null;
     if (!isArchiveCard(card)) { toast('Only archive files can be extracted'); return; }
-    const dest = prompt(t('promptExtract'), currentPath());
+    const dest = prompt(t('promptExtract'), focusedPath());
     if (dest === null) return;
     try {
       const r = await api('/api/extract', { path: arr[0], dest, conflict: 'rename' });
       toast(`✓ ${t('extract')}: ${r.written || 0}`);
-      await softRefresh();
+      await refreshPanes();
       if (window.LanternTree?.refresh) void window.LanternTree.refresh();
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
   function submitArchive(paths, format = 'zip', compression = 'compress') {
-    const arr = paths || selectedArray();
+    const arr = paths || focusedSelection();
     if (!arr.length) return;
     const form = document.createElement('form');
     form.method = 'POST';
@@ -1563,7 +1646,7 @@
   }
 
   function archiveSelected() {
-    const arr = selectedArray();
+    const arr = focusedSelection();
     if (!arr.length) return;
     const fmt = (prompt(t('promptArchiveFmt'), 'zip') || '').trim().toLowerCase();
     if (!['zip', 'tar'].includes(fmt)) return;
@@ -1571,7 +1654,7 @@
   }
 
   async function downloadSelected() {
-    const arr = selectedArray();
+    const arr = focusedSelection();
     if (!arr.length) return;
     const cards = selectedCards();
     if (arr.length === 1 && cards[0]?.dataset.isdir === '0') {
@@ -1591,8 +1674,8 @@
   }
 
   async function deleteSel() {
-    reconcileSelectionToVisible(true);
-    const arr = selectedArray();
+    if (!paneB()) reconcileSelectionToVisible(true);
+    const arr = focusedSelection();
     if (!arr.length) return;
     const names = arr.map(p => p.split('/').pop() || p);
     const previewList = names.slice(0, 10).map(n => '• ' + n).join('\n');
@@ -1601,15 +1684,14 @@
     try {
       await api('/api/delete', { paths: arr });
       window.LanternFavorites?.markMissing?.(arr);
-      clearFolderCache();
-      clearSelection('delete-completed');
-      await softRefresh();
-      if (window.LanternTree?.refresh) void window.LanternTree.refresh(currentPath());
+      clearFocusedSelection('delete-completed');
+      await refreshPanes();
+      if (window.LanternTree?.refresh) void window.LanternTree.refresh(focusedPath());
     } catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
   async function shareOne() {
-    const rel = selectedArray()[0];
+    const rel = focusedSelection()[0];
     if (!rel) return;
     const url = new URL('/' + enc(rel), location.href).href;
     try {
@@ -1631,7 +1713,7 @@
   async function openPropertiesModal(relPath = null) {
     propsReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const requestGeneration = ++propertiesRequestGeneration;
-    const target = relPath != null ? relPath : (selectedArray()[0] ?? currentPath());
+    const target = relPath != null ? relPath : (focusedSelection()[0] ?? focusedPath());
     const modal = $('#propsModal');
     const title = $('#propsTitle');
     const body = $('#propsBody');
@@ -1684,10 +1766,18 @@
     if (state.previewPane && !state.listPreview) clearSidePreview();
   }
   function listCanPreview(card) { return cardCanQuickLook(card); }
+  // Preview shows the one selected file of the focused pane.
+  function syncSidePreview() {
+    if (!state.previewPane || !sidePreview) return;
+    const chosen = focusedSelection();
+    const card = chosen.length === 1 ? focusedCard(chosen[0]) : null;
+    if (!card || card.dataset.isdir !== '0') return;
+    if (state.listPreview !== card.dataset.rel) renderListPreview(card);
+  }
 
   function renderListPreview(card) {
     if (!sidePreview || !card) return;
-    const rel = card.dataset.rel, kind = card.dataset.kind, item = findLoadedItem(rel), name = item?.name || card.dataset.rawname || rel, url = item?.url || fileUrl(rel);
+    const rel = card.dataset.rel, kind = card.dataset.kind, name = card.dataset.rawname || rel, url = quickLookItem(card).url;
     state.listPreview = rel;
     const title = $('#sidePreviewTitle');
     const acts = $('#sidePreviewActions');
@@ -1721,7 +1811,7 @@
   }
 
   function stepSidePreview(delta) {
-    const cards = $$('.card[data-rel]').filter(listCanPreview);
+    const cards = $$(paneB() ? '#splitPaneGrid .split-item' : '.card[data-rel]').filter(listCanPreview);
     if (!cards.length) return;
     let i = cards.findIndex(c => c.dataset.rel === state.listPreview);
     i = i < 0 ? 0 : (i + delta + cards.length) % cards.length;
@@ -1731,6 +1821,7 @@
   function openItem(card, ev) {
     const rel = card?.dataset?.rel;
     if (!rel) return;
+    if (card.closest?.('#splitPaneB')) { closeContextMenu(); card.querySelector('.split-item-main')?.click(); return; }
     if (state.suppressClick) { if (ev) { ev.preventDefault(); ev.stopPropagation(); } return; }
     if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey)) { toggleSelect(rel, ev); return; }
     closeContextMenu();
@@ -1739,7 +1830,6 @@
     const name = item?.name || card.dataset.rawname || rel;
     const url = item?.url || fileUrl(rel);
     if (kind === 'folder') {
-      window.LanternPanes?.showFolderInPanel?.('A');
       void navigateToFolder(rel);
       return;
     }
@@ -1801,13 +1891,14 @@
     ctxTreeTarget = null;
     ctxTriggerEl = opts.triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const rel = card?.dataset?.rel || '';
-    if (rel && !state.selected.has(rel)) {
-      selectOnly(rel, 'context-menu');
+    if (rel && !focusedSelection().includes(rel)) {
+      const b = paneB();
+      if (b) b.selectSecondaryOnly(rel); else selectOnly(rel, 'context-menu');
       updateSelectionUI();
     }
     const m = $('#ctxMenu');
     if (!m) return;
-    const n = state.selected.size;
+    const n = focusedSelection().length;
     const one = n === 1 ? card : null;
     const isFile = Boolean(one && one.dataset.isdir === '0');
     const isDirectory = Boolean(one && one.dataset.isdir === '1');
@@ -1893,20 +1984,22 @@
     closeContextMenu(false);
     if (act === 'selectAll') { selectVisible(); return; }
     if (act === 'clearSel') { clearSel(); return; }
+    const b = paneB();
+    const openTab = path => (b ? window.LanternPanes?.newBTab?.(path) : openExplorerTab(path));
     if (treeTarget !== null) {
-      if (act === 'open') void navigateToFolder(treeTarget);
-      else if (act === 'openTab') void openExplorerTab(treeTarget);
+      if (act === 'open') void (b ? b.navigateSecondary(treeTarget) : navigateToFolder(treeTarget));
+      else if (act === 'openTab') void openTab(treeTarget);
       else if (act === 'openOtherPane') void window.LanternSplitPanes?.openInOtherPane?.(treeTarget);
       else if (act === 'paste') void pasteClipboard(treeTarget);
       else if (act === 'properties') void openPropertiesModal(treeTarget);
       else if (act === 'favorite') window.LanternFavorites?.toggle?.(treeTarget, {kind:'folder'});
       return;
     }
-    const rel = selectedArray()[0];
-    const card = rel ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`) : null;
+    const rel = focusedSelection()[0];
+    const card = focusedCard(rel);
     if (act === 'open' && card) openItem(card);
-    else if (act === 'openTab' && rel && card?.dataset.isdir === '1') void openExplorerTab(rel);
-    else if (act === 'openOtherPane' && rel && card?.dataset.isdir === '1') void window.LanternSplitPanes?.openInOtherPane?.(rel);
+    else if (act === 'openTab' && rel && card?.dataset.isdir === '1') void openTab(rel);
+    else if (act === 'openOtherPane' && rel && card?.dataset.isdir === '1') void (b ? navigateToFolder(rel) : window.LanternSplitPanes?.openInOtherPane?.(rel));
     else if (act === 'preview' && card) void openQuickLook(card);
     else if (act === 'edit' && rel) location.href = fileUrl(rel) + '?edit=1';
     else if (act === 'rename') void renameOne();
@@ -1926,7 +2019,7 @@
   }
 
   // ---------------- Folder Preview Mosaic ----------------
-  let folderPreviewIO = null;
+  let folderPreviewIOs = [];
   let folderPreviewTimers = [];
   const folderPreviewQueue = [];
   let folderPreviewActive = 0;
@@ -1969,22 +2062,27 @@
   }
   function setupFolderPreviews() {
     clearFolderPreviewTimers();
-    if (folderPreviewIO) folderPreviewIO.disconnect();
+    folderPreviewIOs.forEach(io => io.disconnect());
+    folderPreviewIOs = [];
     folderPreviewQueue.length = 0;
-    folderPreviewActive = 0;
-    const els = $$('.folder-mosaic[data-folder-preview]');
-    if (!els.length || !state.folderPreview) return;
-    folderPreviewIO = new IntersectionObserver(entries => {
-      entries.forEach(e => {
-        if (e.isIntersecting) {
-          folderPreviewQueue.push(e.target);
-          folderPreviewIO.unobserve(e.target);
-          pumpFolderPreviewQueue();
-        }
-      });
-    }, { root: grid, rootMargin: '300px' });
-    els.forEach(el => folderPreviewIO.observe(el));
+    if (!state.folderPreview) return;
+    for (const pane of [grid, $('#splitPaneGrid')]) {
+      const els = pane ? Array.from(pane.querySelectorAll('.folder-mosaic[data-folder-preview]')) : [];
+      if (!els.length) continue;
+      const io = new IntersectionObserver(entries => {
+        entries.forEach(e => {
+          if (e.isIntersecting) {
+            folderPreviewQueue.push(e.target);
+            io.unobserve(e.target);
+            pumpFolderPreviewQueue();
+          }
+        });
+      }, { root: pane, rootMargin: '300px' });
+      els.forEach(el => io.observe(el));
+      folderPreviewIOs.push(io);
+    }
   }
+  window.LanternExplorerCards = { listHeaderHTML, setupFolderPreviews };
 
   // ---------------- System Telemetry ----------------
   async function refreshSysTelemetry() {
@@ -2037,7 +2135,7 @@
       if (isMobileViewport() && document.body.classList.contains('tree-mobile-open')) { window.closeMobileTree?.(true); return; }
       if (isMobileViewport() && state.previewPane) { closeSidePreview(); return; }
       if (document.body.classList.contains('search-mode')) { exitSearchMode(); return; }
-      if (!isTypingTarget(document.activeElement) && state.selected.size) clearSel();
+      if (!isTypingTarget(document.activeElement) && focusedSelection().length) clearSel();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); openAddressEditor(); return; }
@@ -2047,9 +2145,10 @@
     if (e.key === '/' && !isTypingTarget(document.activeElement)
         && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); enterSearchMode(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); window.LanternTree?.togglePane?.(); return; }
-    if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navHistoryBack(); return; }
-    if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navHistoryForward(); return; }
-    if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); navParentFolder(); return; }
+    const b = paneB();
+    if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); if (b) void b.backInPane(); else navHistoryBack(); return; }
+    if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); if (b) void b.forwardInPane(); else navHistoryForward(); return; }
+    if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); if (b) void b.parentInPane(); else navParentFolder(); return; }
     if (e.key === 'F5') { e.preventDefault(); refreshFolder(); return; }
 
     if (isTypingTarget(document.activeElement)) return;
@@ -2060,16 +2159,15 @@
     const selectionKeyboardActive = !selectionFocus
       || selectionFocus === document.body
       || selectionFocus === grid
-      || Boolean(selectionFocus.closest?.('.card[data-rel]'));
+      || Boolean(selectionFocus.closest?.('.card[data-rel], #splitPaneGrid'));
     if (!selectionKeyboardActive) return;
+    const chosen = focusedSelection();
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      const rel = selection?.cursor || selectedArray()[0] || '';
-      const card = rel
-        ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`)
-        : null;
+      const rel = (b ? '' : selection?.cursor) || chosen[0] || '';
+      const card = focusedCard(rel);
       if (card) {
         e.preventDefault();
-        if (!state.selected.has(rel)) {
+        if (!b && !state.selected.has(rel)) {
           selectOnly(rel, 'keyboard-context-menu');
           updateSelectionUI();
         }
@@ -2087,22 +2185,22 @@
       }
       return;
     }
-    if (moveSelectionCursor(e)) { e.preventDefault(); return; }
+    if (!b && moveSelectionCursor(e)) { e.preventDefault(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectVisible(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && state.selected.size) { e.preventDefault(); setClipboard('copy'); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && state.selected.size) { e.preventDefault(); setClipboard('cut'); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && chosen.length) { e.preventDefault(); setClipboard('copy'); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && chosen.length) { e.preventDefault(); setClipboard('cut'); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && state.clipboard?.paths?.length) { e.preventDefault(); void pasteClipboard(); return; }
-    if (e.key === 'F2' && state.selected.size === 1) { e.preventDefault(); void renameOne(); return; }
-    if (e.key === 'Delete' && state.selected.size) { e.preventDefault(); void deleteSel(); return; }
-    if (e.key === 'Backspace') { e.preventDefault(); navParentFolder(); return; }
+    if (e.key === 'F2' && chosen.length === 1) { e.preventDefault(); void renameOne(); return; }
+    if (e.key === 'Delete' && chosen.length) { e.preventDefault(); void deleteSel(); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); if (b) void b.parentInPane(); else navParentFolder(); return; }
     if (e.altKey && e.key === 'Enter') { e.preventDefault(); void openPropertiesModal(); return; }
-    if (e.key === 'Enter' && state.selected.size === 1) {
-      const c = document.querySelector(`.card[data-rel="${CSS.escape(selectedArray()[0])}"]`);
+    if (e.key === 'Enter' && chosen.length === 1 && !e.defaultPrevented) {
+      const c = focusedCard(chosen[0]);
       if (c) { e.preventDefault(); openItem(c); }
       return;
     }
-    if (e.key === ' ' && state.selected.size === 1) {
-      const c = document.querySelector(`.card[data-rel="${CSS.escape(selectedArray()[0])}"]`);
+    if (e.key === ' ' && chosen.length === 1) {
+      const c = focusedCard(chosen[0]);
       if (c && c.dataset.isdir === '0') { e.preventDefault(); void openQuickLook(c); }
     }
   });
@@ -2192,7 +2290,13 @@
     }
     if (e.key === 'ArrowDown') {
       const first = firstSearchResult();
-      if (first) {
+      const b = paneB();
+      if (first && b) {
+        e.preventDefault();
+        b.selectSecondaryOnly(first.dataset.rel);
+        first.focus?.();
+        first.scrollIntoView({ block: 'nearest' });
+      } else if (first) {
         e.preventDefault();
         selectOnly(first.dataset.rel, 'search-arrow');
         updateSelectionUI();
@@ -2203,8 +2307,10 @@
   });
 
   // Expose globals for inline handlers & Lanbot / Terminal integrations
-  window.LanternChatContext = { kind: 'files', path: '', folder: () => currentPath(), selected: () => selectedArray() };
+  window.LanternChatContext = { kind: 'files', path: '', folder: () => focusedPath(), selected: () => focusedSelection() };
   window.currentPath = currentPath;
+  window.focusedPath = focusedPath;
+  window.updateNavButtons = updateNavButtons;
   window.selectedArray = selectedArray;
   window.toast = toast;
   window.cacheKey = cacheKey;
@@ -2225,12 +2331,12 @@
   window.changeSort = sel => sortCards(sel.value);
   window.sortByHeader = sortByHeader;
   window.changeLimit = sel => { state.limit = Number(sel.value || 220); savePrefs({ page_limit: state.limit }); clearFolderCache(); void loadMore(true); };
-  window.changeFoldersFirst = el => { state.foldersFirst = Boolean(el.checked); savePrefs({ folders_first: state.foldersFirst }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); };
-  window.changeRecursiveDepth = sel => { state.recursiveDepth = String(sel.value || '0'); setPref('recursive_depth', state.recursiveDepth); const other = sel.id === 'recursiveDepth' ? $('#mobileRecursiveDepth') : $('#recursiveDepth'); if (other) other.value = state.recursiveDepth; syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true).then(() => updateSearchModeUI()); };
+  window.changeFoldersFirst = el => { state.foldersFirst = Boolean(el.checked); savePrefs({ folders_first: state.foldersFirst }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); if (splitOpen()) void window.LanternSplitPanes.refreshSecondary(); };
+  window.changeRecursiveDepth = sel => { const b = paneB(); if (b) { void b.setSecondary({ recursiveDepth: String(sel.value || '0') }).then(() => updateSearchModeUI()); syncControls(); return; } state.recursiveDepth = String(sel.value || '0'); setPref('recursive_depth', state.recursiveDepth); const other = sel.id === 'recursiveDepth' ? $('#mobileRecursiveDepth') : $('#recursiveDepth'); if (other) other.value = state.recursiveDepth; syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true).then(() => updateSearchModeUI()); };
   window.changeThumbFit = sel => { state.thumbFit = sel.value === 'cover' ? 'cover' : 'contain'; savePrefs({ thumb_fit: state.thumbFit, folder_preview_fit: state.thumbFit }); applyView(); };
   // Render directly: a listing refresh with unchanged items skips
   // render(), so toggling the mosaic off/on never repainted the cards.
-  window.toggleFolderPreview = el => { state.folderPreview = Boolean(el.checked); savePrefs({ folder_preview_enabled: state.folderPreview }); render(); };
+  window.toggleFolderPreview = el => { state.folderPreview = Boolean(el.checked); savePrefs({ folder_preview_enabled: state.folderPreview }); render(); if (splitOpen()) window.LanternSplitPanes.renderSecondary(); };
   window.changePreviewAnimation = sel => { state.previewAnimation = sel.value || 'fade'; savePrefs({ folder_preview_animation: state.previewAnimation }); setupFolderPreviews(); };
   window.changeUploadConflict = sel => { state.uploadConflict = sel.value || 'ask'; savePrefs({ upload_conflict: state.uploadConflict }); };
   window.selectVisible = selectVisible;
@@ -2255,7 +2361,7 @@
   window.downloadSelected = downloadSelected;
   window.deleteSel = deleteSel;
   window.shareOne = shareOne;
-  window.previewSelected = () => { const rel = selectedArray()[0]; const card = rel ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`) : null; if (card) void openQuickLook(card); };
+  window.previewSelected = () => { const card = focusedCard(focusedSelection()[0]); if (card) void openQuickLook(card); };
   window.openQuickLook = openQuickLook;
   window.addPreviewExtension = async () => {
     const raw = prompt(t('promptExt'));
@@ -2306,16 +2412,17 @@
   }
 
   function applyAppMode() {
-    const isGallery = state.appMode === 'gallery';
+    const { appMode, mediaFilter } = focusedState();
+    const isGallery = appMode === 'gallery';
     document.body.classList.toggle('mode-gallery', isGallery);
     $$('.mode-toggle button').forEach(b => {
-      const on = b.dataset.mode === state.appMode;
+      const on = b.dataset.mode === appMode;
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     $('#galleryFilterBar')?.classList.toggle('hidden', !isGallery);
     $$('#galleryFilterBar button').forEach(b => {
-      const on = b.dataset.media === state.mediaFilter;
+      const on = b.dataset.media === mediaFilter;
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
@@ -2323,12 +2430,11 @@
 
   function setAppMode(mode) {
     const next = mode === 'gallery' ? 'gallery' : 'explorer';
+    const b = paneB();
+    if (b) { void b.setSecondary({ appMode: next }); applyAppMode(); return; }
     const changed = state.appMode !== next;
     state.appMode = next;
     setPref('app_mode', state.appMode);
-    if (state.appMode === 'gallery' && state.view !== 'large' && state.view !== 'grid') {
-      state.view = 'large';
-    }
     syncExplorerTab({ render: false });
     applyAppMode();
     reconcileSelectionToVisible(true);
@@ -2345,6 +2451,8 @@
 
   function setMediaFilter(filter) {
     const next = ['all', 'image', 'video'].includes(filter) ? filter : 'all';
+    const b = paneB();
+    if (b) { void b.setSecondary({ mediaFilter: next }); applyAppMode(); return; }
     const changed = state.mediaFilter !== next;
     state.mediaFilter = next;
     syncExplorerTab({ render: false });
@@ -2391,6 +2499,7 @@
     window.LanternTabState?.setShowHidden?.(on);
     syncExplorerTab({ render: false });
     void softRefresh();
+    if (splitOpen()) void window.LanternSplitPanes.refreshSecondary();
     if (window.LanternTree?.refresh) void window.LanternTree.refresh();
   }
 
@@ -2429,15 +2538,16 @@
     if (el) {
       if (!kw) el.textContent = '';
       else {
+        const b = paneB();
         const n = typeof countOverride === 'number' ? countOverride
-          : (state.listingQuery ? state.total
-             : $$('#grid .card[data-rel]:not(.hidden)').length);
+          : (b ? b.secondaryCount() : (state.listingQuery ? state.total
+             : $$('#grid .card[data-rel]:not(.hidden)').length));
         el.textContent = n === 0 ? 'No results' : `${n} result${n === 1 ? '' : 's'}`;
       }
     }
   }
   function applyLocalSearchFilter() {
-    const kw = (q?.value || '').trim().toLowerCase();
+    const kw = primaryQuery().trim().toLowerCase();
     let first = null;
     let count = 0;
     $$('#grid .card[data-rel]').forEach(c => {
@@ -2453,11 +2563,20 @@
     updateSearchModeUI(count);
     return first;
   }
+  function searchPaneB(b, delay) {
+    const query = q?.value || '';
+    updateSearchModeUI();
+    state.searchTimer = setTimeout(() => {
+      void b.setSecondary({ query }).then(() => updateSearchModeUI());
+    }, delay);
+  }
   function scheduleSearch() {
-    syncExplorerTab({ render: false });
     const mq = $('#mobileQ');
     if (mq && document.activeElement !== mq) mq.value = q?.value || '';
     clearTimeout(state.searchTimer);
+    const b = paneB();
+    if (b) { searchPaneB(b, Number(defaults.search_debounce_ms || 180)); return; }
+    syncExplorerTab({ render: false });
     if (searchLocalEligible()) { applyLocalSearchFilter(); return; }
     updateSearchModeUI();
     state.searchTimer = setTimeout(() => {
@@ -2466,13 +2585,7 @@
     }, Number(defaults.search_debounce_ms || 180));
   }
   function enterSearchMode() {
-    // Pane-local: when split pane B is focused, search B, not A.
-    const paneB = document.body.classList.contains('split-panes-open')
-      && document.body.dataset.activePane === 'B';
-    if (paneB) {
-      const b = $('#splitPaneSearch');
-      if (b) { b.focus(); b.select(); return; }
-    }
+    // One search box for both panes: it searches the focused one.
     if (isMobileViewport()) { toggleMobileSearch(true); return; }
     q?.focus(); q?.select();
     updateSearchModeUI();
@@ -2483,12 +2596,15 @@
     if (q) q.value = '';
     const mq = $('#mobileQ');
     if (mq) mq.value = '';
+    const b = paneB();
+    if (b) { searchPaneB(b, 0); $('#splitPaneGrid')?.focus?.(); return; }
     if (wasLocal) applyLocalSearchFilter();
     else { clearFolderCache(); void loadMore(true); }
     updateSearchModeUI();
     grid?.focus?.();
   }
   function firstSearchResult() {
+    if (paneB()) return $('#splitPaneGrid .split-item[data-rel]');
     return $$('#grid .card[data-rel]:not(.hidden)')[0] || null;
   }
 
@@ -2498,6 +2614,8 @@
     const mq = $('#mobileQ');
     if (mq) mq.value = '';
     $('#searchClearBtn')?.classList.add('hidden');
+    const b = paneB();
+    if (b) { clearTimeout(state.searchTimer); searchPaneB(b, 0); return; }
     syncExplorerTab({ render: false });
     if (wasLocal) applyLocalSearchFilter();
     else { clearFolderCache(); void loadMore(true); }
@@ -2506,8 +2624,7 @@
 
   function openMobileSelectionMenu(ev) {
     if (ev) { ev.preventDefault(); ev.stopPropagation(); }
-    const rel = selectedArray()[0];
-    const card = rel ? document.querySelector(`.card[data-rel="${CSS.escape(rel)}"]`) : null;
+    const card = focusedCard(focusedSelection()[0]);
     const trigger = $('#mobileMoreActBtn');
     const rect = trigger?.getBoundingClientRect?.() || { left: window.innerWidth - 210, top: window.innerHeight - 80 };
     openContextMenu(
@@ -2647,6 +2764,38 @@
     const label = operation.command.kind === 'copy' ? t('copy') : t('move');
     const detail = operation.error || operation.state || 'failed';
     toast(`${t('error')} (${label}): ${detail}`);
+  });
+
+  function syncUploadTarget() {
+    const title = $('#uploadTargetTitle');
+    if (title) title.textContent = '⬆️ Upload to: /' + focusedPath();
+  }
+  // Focus moved to the other pane, or the focused pane changed: the shared
+  // search box, toolbar, selection bar and tree show that pane's state.
+  let treePathB = null;
+  function syncFocusedPane() {
+    const b = paneB();
+    const owner = b ? 'B' : 'A';
+    const switched = owner !== queryOwner;
+    if (switched && queryOwner === 'A') primaryQueryText = q?.value || '';
+    const query = b ? b.snapshot().secondary.query : (switched ? primaryQueryText : (q?.value || ''));
+    queryOwner = owner;
+    if (q && (switched || document.activeElement !== q) && q.value !== query) q.value = query;
+    const mq = $('#mobileQ');
+    if (mq && document.activeElement !== mq) mq.value = q?.value || '';
+    syncViewButtons();
+    syncControls();
+    applyAppMode();
+    updateSelectionBar();
+    updateSearchModeUI();
+    syncUploadTarget();
+    const path = b ? focusedPath() : null;
+    if (path !== null && path !== treePathB) void window.LanternTree?.syncToPath?.(path, false);
+    treePathB = path;
+  }
+  window.addEventListener('lantern:split-state', () => {
+    const later = window.LanternPanes?.whenReleased;
+    if (later) later(syncFocusedPane); else syncFocusedPane();
   });
 
   window.setAppMode = setAppMode;
