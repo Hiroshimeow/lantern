@@ -116,8 +116,11 @@ class P1P2UxRegressions(unittest.TestCase):
         p.evaluate("()=>document.querySelector('#treeReopenHint')?.click()"); p.wait_for_timeout(400)
         # sort mismatch
         p.evaluate("()=>document.querySelector('#splitPaneBtn')?.click()"); p.wait_for_timeout(1600)
-        p.evaluate("""()=>{const s=document.querySelector('#splitPaneSort');
-            s.value='size-desc'; s.dispatchEvent(new Event('change',{bubbles:true}))}""")
+        # Each pane owns its sort: pane B's own control, pane A must not change.
+        a_sort_before = p.locator("#sortSelect").input_value()
+        p.locator("#splitPaneSort").select_option("size-desc")
+        self.assertEqual(p.locator("#sortSelect").input_value(), a_sort_before,
+                         "REG-PANE-SORT-INDEPENDENT pane A sort unchanged")
         p.wait_for_timeout(1300)
         order = p.evaluate("""()=>({sort:document.querySelector('#splitPaneSort').value,
             items:[...document.querySelectorAll('#splitPaneGrid .split-item')].map(c=>c.dataset.rel)})""")

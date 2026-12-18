@@ -412,6 +412,8 @@
       forwardButton: byId('splitPaneForwardBtn'),
       upButton: byId('splitPaneUpBtn'),
       parentButton: byId('splitPaneParentBtn'),
+      sort: byId('splitPaneSort'),
+      viewButtons: Array.from(document.querySelectorAll('#splitPaneB .split-pane-view button')),
       grid: byId('splitPaneGrid'),
       status: byId('splitPaneStatus'),
       loadMoreButton: byId('splitPaneLoadMoreBtn'),
@@ -622,6 +624,12 @@
         && !files?.canReopenFile?.('B');
     }
     if (elements.upButton) elements.upButton.disabled = !state.path;
+    if (elements.sort && elements.sort.value !== state.sort) elements.sort.value = state.sort;
+    elements.viewButtons?.forEach(b => {
+      const on = b.dataset.view === state.view;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     if (elements.parentButton) elements.parentButton.disabled = !state.path;
   }
 
@@ -696,7 +704,7 @@
         items.map(item => [item.rel || '', item.mtimeText || item.mtime_text || '',
           item.sizeText || item.size_text || '', item.thumb || ''].join(':')).join('|')].join('#');
       if (signature !== lastRenderSignature || !elements.grid.querySelector('.split-item')) {
-        elements.grid.innerHTML = (window.LanternExplorerCards?.listHeaderHTML?.(state.sort) || '')
+        elements.grid.innerHTML = (window.LanternExplorerCards?.listHeaderHTML?.(state.sort, 'B') || '')
           + items.map(renderItem).join('');
         lastRenderSignature = signature;
         window.LanternExplorerCards?.setupFolderPreviews?.();
@@ -849,6 +857,7 @@
     applyShell();
     const refetch = ['sort', 'query', 'recursiveDepth', 'appMode', 'mediaFilter']
       .some(key => before[key] !== secondary()[key]);
+    updateHistoryButtons();
     if (refetch) return fetchList(true);
     render();
     return Promise.resolve(true);
@@ -1152,6 +1161,8 @@
     elements.forwardButton?.addEventListener('click', () => void forwardInPane());
     elements.upButton?.addEventListener('click', () => void parentInPane());
     elements.parentButton?.addEventListener('click', () => void parentInPane());
+    elements.sort?.addEventListener('change', () => void setSecondary({ sort: elements.sort.value }));
+    elements.viewButtons?.forEach(b => b.addEventListener('click', () => void setSecondary({ view: b.dataset.view })));
     elements.address?.addEventListener('keydown', event => {
       if (event.key === 'Enter') {
         event.preventDefault();

@@ -1444,6 +1444,10 @@ class FilesRoutes:
           </div>
           <input id="splitPaneAddress" class="split-pane-address" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path" placeholder="Folder path">
           <button id="splitPaneParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder">&#8593; Parent folder</button>
+          <select id="splitPaneSort" class="select split-pane-sort" title="Sort this panel" aria-label="Sort this panel">
+            <option value="name-asc">Name A→Z</option><option value="name-desc">Name Z→A</option><option value="mtime-desc">Newest</option><option value="mtime-asc">Oldest</option><option value="size-desc">Largest</option><option value="size-asc">Smallest</option><option value="type-asc">Type A→Z</option><option value="ext-asc">Extension A→Z</option>
+          </select>
+          <div class="view-toggle split-pane-view" role="group" aria-label="View layout for this panel"><button type="button" data-view="grid" title="Grid" aria-label="Grid">Grid</button><button type="button" data-view="details" title="Details" aria-label="Details">Details</button></div>
         </div>
         <section id="splitPaneGrid" class="dropzone grid split-pane-grid" role="listbox" aria-multiselectable="true" aria-label="File list" tabindex="0"></section>
         <div class="split-pane-footer">

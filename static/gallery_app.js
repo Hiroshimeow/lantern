@@ -756,12 +756,10 @@
   }
 
   function syncViewButtons() {
-    const v = focusedState().view;
-    $$('.view-toggle button').forEach(b => { const on = b.dataset.view === v; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+    const v = state.view; // toolbar view buttons always mean pane A; pane B has its own
+    $$('.view-toggle:not(.split-pane-view) button').forEach(b => { const on = b.dataset.view === v; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   }
   function setView(v) {
-    const b = paneB();
-    if (b) { void b.setSecondary({ view: v }); syncViewButtons(); return; }
     state.view = v; applyView(); savePrefs({ default_view: v }); syncExplorerTab({ render: false });
   }
   function applyDensity() {
@@ -778,7 +776,8 @@
   }
 
   function syncControls() {
-    const { sort, recursiveDepth } = focusedState();
+    const { recursiveDepth } = focusedState();
+    const sort = state.sort; // toolbar sort is pane A's; pane B owns #splitPaneSort
     const s = $('#sortSelect'); if (s) s.value = sort;
     const os = $('#optSortSelect'); if (os) os.value = sort;
     const l = $('#limitSelect'); if (l) l.value = String(state.limit);
@@ -964,12 +963,13 @@
   }
 
   // ---------------- Rendering & Listing ----------------
-  function sortDirFor(key) { const cur = focusedState().sort || 'name-asc'; return cur.startsWith(key + '-') && cur.endsWith('asc') ? 'desc' : 'asc'; }
-  function sortByHeader(key) { sortCards(key + '-' + sortDirFor(key)); }
+  function sortDirFor(key, pane) { const cur = (pane === 'B' ? window.LanternSplitPanes?.snapshot?.().secondary.sort : state.sort) || 'name-asc'; return cur.startsWith(key + '-') && cur.endsWith('asc') ? 'desc' : 'asc'; }
+  function sortByHeader(key, pane) { sortCards(key + '-' + sortDirFor(key, pane), pane); }
   function sortArrow(key, cur) { return cur.startsWith(key + '-') ? (cur.endsWith('asc') ? ' ▲' : ' ▼') : ''; }
 
-  function listHeaderHTML(sort = state.sort || '') {
-    return `<div class="list-head"><span></span><button onclick="sortByHeader('name')">Name${sortArrow('name', sort)}</button><button class="col-mtime" onclick="sortByHeader('mtime')">Date modified${sortArrow('mtime', sort)}</button><button class="col-type" onclick="sortByHeader('type')">Type${sortArrow('type', sort)}</button><button class="col-size" onclick="sortByHeader('size')">Size${sortArrow('size', sort)}</button></div>`;
+  function listHeaderHTML(sort = state.sort || '', pane = '') {
+    const p = pane ? `,'${pane}'` : '';
+    return `<div class="list-head"><span></span><button onclick="sortByHeader('name'${p})">Name${sortArrow('name', sort)}</button><button class="col-mtime" onclick="sortByHeader('mtime'${p})">Date modified${sortArrow('mtime', sort)}</button><button class="col-type" onclick="sortByHeader('type'${p})">Type${sortArrow('type', sort)}</button><button class="col-size" onclick="sortByHeader('size'${p})">Size${sortArrow('size', sort)}</button></div>`;
   }
 
   function cardHTML(it) {
@@ -1405,7 +1405,7 @@
     if (b) return void b.refreshSecondary();
     clearFolderCache(); void softRefresh();
   }
-  function sortCards(mode) { const b = paneB(); if (b) { void b.setSecondary({ sort: mode }); syncControls(); return; } if (mode) state.sort = mode; syncControls(); savePrefs({ default_sort: state.sort }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); }
+  function sortCards(mode, pane) { if (pane === 'B') { void window.LanternSplitPanes?.setSecondary?.({ sort: mode }); return; } if (mode) state.sort = mode; syncControls(); savePrefs({ default_sort: state.sort }); syncExplorerTab({ render: false }); clearFolderCache(); void loadMore(true); }
 
   // ---------------- Internal Drag/Drop + OS Upload Drop ----------------
   function dragEntryForPath(path) {
