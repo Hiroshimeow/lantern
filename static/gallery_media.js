@@ -385,7 +385,7 @@
     if (mediaState.cropActive || original?.kind !== 'image' || !original.rel) return;
     mediaState.cropActive = true;
     try {
-      const cropURL = '/static/vendor/lantern-image-crop.min.js';
+      const cropURL = (window.LanternBase || { url: x => x }).url('/static/vendor/lantern-image-crop.min.js');
       const mod = await import(cropURL);
       const openCrop = mod?.openCrop || mod?.default?.openCrop || mod?.default;
       if (typeof openCrop !== 'function') throw new Error('Crop module unavailable');

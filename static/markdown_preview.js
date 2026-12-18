@@ -232,7 +232,7 @@
       const parts = chatPath.replace(/\\/g, "/").split("/").filter(Boolean);
       parts.pop();
       const parentUrl = parts.length ? "/" + parts.map(encodeURIComponent).join("/") + "/" : "/";
-      location.href = parentUrl;
+      location.href = (window.LanternBase || { url: x => x }).url(parentUrl);
       return;
     }
     try {
@@ -242,7 +242,7 @@
         return;
       }
     } catch (_) {}
-    location.href = "/";
+    location.href = (window.LanternBase || { url: x => x }).url("/");
   }
 
   document.addEventListener("click", async (event) => {

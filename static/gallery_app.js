@@ -1556,7 +1556,7 @@
   async function newFile() {
     const name = prompt(t('promptNewFile'));
     if (!name) return;
-    try { const r = await api('/api/newfile', { path: focusedPath(), name }); location.href = r.edit_url; }
+    try { const r = await api('/api/newfile', { path: focusedPath(), name }); location.href = (window.LanternBase || { url: x => x }).url(r.edit_url); }
     catch (e) { toast(t('error') + ': ' + e.message); }
   }
 
@@ -1657,7 +1657,7 @@
     if (!arr.length) return;
     const cards = selectedCards();
     if (arr.length === 1 && cards[0]?.dataset.isdir === '0') {
-      location.href = '/' + enc(arr[0]) + '?download=1';
+      location.href = (window.LanternBase || { url: x => x }).url('/' + enc(arr[0]) + '?download=1');
       return;
     }
     submitArchive(arr, 'zip', 'compress');
@@ -1842,8 +1842,8 @@
       return;
     }
     if (isMediaKind(kind)) window.openPreview(kind, url, name, rel);
-    else if (card.dataset.preview === '1') location.href = previewUrl(rel);
-    else if (kind === 'text') location.href = url + '?edit=1';
+    else if (card.dataset.preview === '1') location.href = (window.LanternBase || { url: x => x }).url(previewUrl(rel));
+    else if (kind === 'text') location.href = (window.LanternBase || { url: x => x }).url(url + '?edit=1');
     else toast(t('previewUnsupported'));
   }
 
@@ -2000,7 +2000,7 @@
     else if (act === 'openTab' && rel && card?.dataset.isdir === '1') void openTab(rel);
     else if (act === 'openOtherPane' && rel && card?.dataset.isdir === '1') void (b ? navigateToFolder(rel) : window.LanternSplitPanes?.openInOtherPane?.(rel));
     else if (act === 'preview' && card) void openQuickLook(card);
-    else if (act === 'edit' && rel) location.href = fileUrl(rel) + '?edit=1';
+    else if (act === 'edit' && rel) location.href = (window.LanternBase || { url: x => x }).url(fileUrl(rel) + '?edit=1');
     else if (act === 'rename') void renameOne();
     else if (act === 'download') void downloadSelected();
     else if (act === 'copy') setClipboard('copy');
@@ -2825,7 +2825,7 @@
       window.LanternUpload?.init?.();
       window.LanternTree?.init?.();
       window.LanternOperations?.initialize?.();
-      window.LanternFavorites?.initialize?.({navigate: (path, kind) => { if (kind === 'folder') void navigateToFolder(path); else location.href = fileUrl(path); }});
+      window.LanternFavorites?.initialize?.({navigate: (path, kind) => { if (kind === 'folder') void navigateToFolder(path); else location.href = (window.LanternBase || { url: x => x }).url(fileUrl(path)); }});
       window.addEventListener('scroll', scheduleExplorerTabSync, { passive: true });
       grid.addEventListener('scroll', scheduleExplorerTabSync, { passive: true });
 

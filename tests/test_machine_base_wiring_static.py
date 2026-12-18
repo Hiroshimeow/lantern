@@ -23,3 +23,20 @@ class MachineBaseWiringStatic(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NavigationWiringStatic(unittest.TestCase):
+    """Navigation APIs cannot be patched from outside, so the app routes them through the shim."""
+
+    def test_no_bare_location_href_assignments(self):
+        for name in ("gallery_app.js", "gallery_panes.js", "markdown_preview.js"):
+            src = (ROOT / "static" / name).read_text(encoding="utf-8")
+            bare = re.findall(r"(?<![\w.])(?:window\.)?location\.href\s*=(?!\s*\(window\.LanternBase)", src)
+            self.assertEqual(bare, [], name)
+
+    def test_dynamic_import_and_frame_replace_use_base(self):
+        media = (ROOT / "static" / "gallery_media.js").read_text(encoding="utf-8")
+        panes = (ROOT / "static" / "gallery_panes.js").read_text(encoding="utf-8")
+        self.assertIn("const cropURL = (window.LanternBase", media)
+        self.assertIn("await import(cropURL)", media)
+        self.assertIn("win.location.replace((window.LanternBase", panes)

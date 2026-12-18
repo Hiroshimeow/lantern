@@ -754,7 +754,7 @@
     try {
       const win = frame.contentWindow;
       if (win && frame.getAttribute('src') && win.location.href !== 'about:blank') {
-        win.location.replace(src);
+        win.location.replace((window.LanternBase || { url: x => x }).url(src));
         return;
       }
     } catch (_) {}
@@ -1073,7 +1073,7 @@
       }, { mdOnlyBtn: '1' }),
       mk('⬇ Download', 'Download focused panel file', () => {
         const f = focusedPanelContent(); if (!f) return;
-        location.href = fileUrlFor(f.cur.path) + '?download=1';
+        location.href = (window.LanternBase || { url: x => x }).url(fileUrlFor(f.cur.path) + '?download=1');
       }),
       mk('✕ Close file', 'Close file tab in focused panel', () => {
         const f = focusedPanelContent(); if (f) closePanelContent(f.panel);
