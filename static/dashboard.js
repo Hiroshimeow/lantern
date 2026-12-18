@@ -3,7 +3,8 @@
   'use strict';
   const POLL_INTERVAL = 15000;
   const local = { name: 'This machine', local: true };
-  let dialog, tiles, message, activePoll, timer;
+  let dialog, tiles, message, activePoll, timer, pairPanel, pairForm, pairStatus, checkPair;
+  let pairing, pairBusy = false;
   const remoteTiles = new Map();
   const visible = () => dialog?.open && document.visibilityState === 'visible';
   const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -107,6 +108,60 @@
     else stopPolling();
   }
 
+  function post(path, body) {
+    return request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  function refresh() {
+    stopPolling();
+    syncVisibility();
+  }
+
+  async function handlePair(checking) {
+    if (pairBusy) return;
+    pairBusy = true;
+    pairStatus.textContent = checking ? 'Checking approval…' : 'Requesting pairing…';
+    const submit = pairForm.querySelector('[type="submit"]');
+    submit.disabled = checkPair.disabled = true;
+    try {
+      if (!checking) {
+        const { address, name, code } = pairForm.elements;
+        const addressUrl = new URL(address.value);
+        if (!['http:', 'https:'].includes(addressUrl.protocol) || addressUrl.username || addressUrl.password ||
+            addressUrl.pathname !== '/' || addressUrl.search || addressUrl.hash) throw new Error('Enter an HTTP or HTTPS origin without credentials or a path.');
+        const url = addressUrl.origin;
+        const { machines } = await request('/api/machines');
+        const existing = machines.find(machine => machine.url === url);
+        if (existing?.paired) throw new Error('This machine is already paired.');
+        const machine = existing || (await post('/api/machines/add', { name: name.value, url: address.value })).machine;
+        refresh();
+        const result = await post('/api/machines/pair/start', { id: machine.id, code: code.value });
+        pairing = machine.id;
+        code.value = '';
+        pairStatus.textContent = `Waiting for approval on ${result.remote_name || machine.name}. Approve the request there, then check approval here.`;
+        return;
+      }
+      const { status } = await post('/api/machines/pair/finish', { id: pairing });
+      if (status === 'pending') {
+        pairStatus.textContent = 'Still waiting for approval on the target machine.';
+      } else {
+        pairing = null;
+        if (status === 'paired') {
+          pairForm.reset();
+          pairStatus.textContent = 'Machine paired.';
+          refresh();
+        } else pairStatus.textContent = `Pairing ${status}. Enter a new code to try again.`;
+      }
+    } catch (error) {
+      pairStatus.textContent = error.message;
+    } finally {
+      pairBusy = false;
+      checkPair.hidden = !pairing;
+      checkPair.disabled = false;
+      submit.disabled = Boolean(pairing);
+    }
+  }
+
   function open() {
     if (!dialog) {
       dialog = document.createElement('dialog');
@@ -115,13 +170,42 @@
       dialog.setAttribute('aria-labelledby', 'dashboardTitle');
       dialog.innerHTML = `<header class="dashboard-head">
         <h1 id="dashboardTitle">Dashboard</h1>
-        <form method="dialog"><button class="btn" autofocus>Close</button></form>
+        <div class="dashboard-actions">
+          <button class="btn" id="dashboardAddBtn" type="button" aria-expanded="false" aria-controls="dashboardPair">Add machine</button>
+          <form method="dialog"><button class="btn" autofocus>Close</button></form>
+        </div>
       </header>
       <p class="dashboard-notice" role="status"></p>
-      <div class="dashboard-tiles"></div>`;
+      <div class="dashboard-tiles"></div>
+      <section class="dashboard-panel" id="dashboardPair" hidden>
+        <h2>Add machine</h2>
+        <p>On the target machine, open its Access panel and generate a pairing code.</p>
+        <form id="dashboardPairForm">
+          <label>Address <input name="address" type="url" placeholder="https://machine.example" required></label>
+          <label>Name <input name="name" maxlength="80" required></label>
+          <label>Pairing code <input name="code" autocomplete="one-time-code" required></label>
+          <div class="dashboard-actions">
+            <button class="btn" type="submit">Request pairing</button>
+            <button class="btn" type="button" id="dashboardCheckPair" hidden>Check approval</button>
+          </div>
+          <p id="dashboardPairStatus" role="status"></p>
+        </form>
+      </section>`;
       document.body.append(dialog);
       tiles = dialog.querySelector('.dashboard-tiles');
       message = dialog.querySelector('.dashboard-notice');
+      const add = dialog.querySelector('#dashboardAddBtn');
+      pairPanel = dialog.querySelector('#dashboardPair');
+      pairForm = dialog.querySelector('#dashboardPairForm');
+      pairStatus = dialog.querySelector('#dashboardPairStatus');
+      checkPair = dialog.querySelector('#dashboardCheckPair');
+      add.onclick = () => {
+        pairPanel.hidden = !pairPanel.hidden;
+        add.setAttribute('aria-expanded', String(!pairPanel.hidden));
+        if (!pairPanel.hidden) pairForm.elements.address.focus();
+      };
+      pairForm.onsubmit = event => { event.preventDefault(); void handlePair(false); };
+      checkPair.onclick = () => { void handlePair(true); };
       buildTile(local);
       dialog.addEventListener('close', syncVisibility);
     }

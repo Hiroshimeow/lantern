@@ -43,3 +43,7 @@
 .machine-status, .machine-tile small { color: var(--muted); }
 .machine-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .machine-metrics b { display: block; }
+.dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dashboard-panel { max-width: 640px; margin: 24px auto; overflow-wrap: anywhere; }
+.dashboard-panel label { display: grid; gap: 4px; margin-bottom: 12px; }
+.dashboard-panel input { box-sizing: border-box; width: 100%; }

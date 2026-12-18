@@ -71,3 +71,44 @@ class DashboardBrowserTest(unittest.TestCase):
             page.unroute('**/api/machines/health?ids=*')
             fast.click()
             page.wait_for_url(f'{origin}/', timeout=5000)
+
+    def test_reg_dashboard_pair_waits_for_approval(self):
+        with self.browser.new_context(viewport={'width': 390, 'height': 844}) as context:
+            page = context.new_page()
+            machine = {'id': 'peer', 'name': 'Fixture peer', 'url': 'https://fixture-peer.invalid', 'paired': False}
+            registry = []
+            statuses = iter(('pending', 'paired'))
+            calls = []
+
+            def machines(route):
+                action = route.request.url.split('/api/machines')[-1]
+                if not action:
+                    return route.fulfill(json={'machines': registry})
+                if action.startswith('/health'):
+                    return route.fulfill(json={'machines': []})
+                calls.append((action, route.request.post_data_json))
+                if action == '/add':
+                    registry.append(machine)
+                    return route.fulfill(json={'machine': machine})
+                if action == '/pair/start':
+                    return route.fulfill(json={'status': 'pending', 'remote_name': 'Fixture peer'})
+                status = next(statuses)
+                machine['paired'] = status == 'paired'
+                route.fulfill(json={'status': status})
+
+            page.route(lambda url: '/api/machines' in url, machines)
+            page.goto(self.base)
+            page.locator('#dashboardOpenBtn').click()
+            page.get_by_role('button', name='Add machine', exact=True).click()
+            page.get_by_label('Address').fill(machine['url'])
+            page.get_by_label('Name', exact=True).fill(machine['name'])
+            page.get_by_label('Pairing code').fill('123456')
+            page.get_by_role('button', name='Request pairing').click()
+            page.get_by_text('Waiting for approval on Fixture peer', exact=False).wait_for()
+            self.assertEqual(calls[-1], ('/pair/start', {'id': 'peer', 'code': '123456'}))
+            check = page.get_by_role('button', name='Check approval')
+            check.click()
+            page.get_by_text('Still waiting for approval', exact=False).wait_for()
+            check.click()
+            page.get_by_text('Machine paired.', exact=True).wait_for()
+            page.get_by_role('button', name='Fixture peer', exact=False).wait_for()
