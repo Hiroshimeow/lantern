@@ -1,10 +1,17 @@
 name: Lantern CI & Mandatory Browser E2E
 
 on:
+  # One run per change: feature branches are tested through their pull
+  # request; only the integration branches run on push.
   push:
-    branches: ["*"]
+    branches: ["main", "develop"]
   pull_request:
     branches: ["*"]
+
+# A newer push to the same ref cancels the older run (no CI pile-up).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   locked-unit-and-browser-e2e:
@@ -71,7 +78,20 @@ jobs:
             --browser-case tests.test_click_controls_reg_e2e.ClickControlsRegE2E \
             --browser-case tests.test_relay_wiring_e2e.RelayWiringBrowserE2E \
             --browser-case tests.test_workspace_autoroute_e2e.WorkspaceAutoRouteE2E \
-            --browser-case tests.test_pwa_install_e2e.PwaInstallBrowserTest
+            --browser-case tests.test_pwa_install_e2e.PwaInstallBrowserTest \
+            --browser-case tests.test_pane_symmetry_e2e.PaneSymmetryE2E \
+            --browser-case tests.test_temp_status_e2e.TempStatusE2E \
+            --browser-case tests.test_lantern10_regressions_e2e.Lantern10RegressionsE2E \
+            --browser-case tests.test_p1p2_ux_regressions_e2e.P1P2UxRegressions
+
+      - name: Upload E2E screenshots and geometry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lantern-e2e-artifacts
+          path: ${{ runner.temp }}/lantern-e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Run full repository unittest discovery
         env:
