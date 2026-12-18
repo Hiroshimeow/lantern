@@ -17,6 +17,9 @@ class TerminalPhoneStatic(unittest.TestCase):
         self.assertIn("#lxHide{right:0}", CSS)
         self.assertIn("#lxFull,.lx-head-actions #lxHide{position:sticky", CSS)
 
+    def test_bot_fab_hidden_while_terminal_open_on_phone(self):
+        self.assertIn("body:has(#termDrawer.show) .lantern-chat-fab{display:none!important}", CSS)
+
 
 if __name__ == "__main__":
     unittest.main()

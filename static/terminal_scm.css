@@ -35,3 +35,5 @@
 /* REG-TERMINAL-PHONE-CLOSE: the 8 header actions overflowed a 390px drawer and pushed Full/Hide off-screen.
    Secondary actions scroll; Full and Hide stay pinned and reachable. */
 @media(max-width:760px){.lx-head-actions{flex:0 1 auto;min-width:0;max-width:62%;overflow-x:auto;scrollbar-width:none}.lx-head-actions::-webkit-scrollbar{display:none}.lx-head-actions #lxFull,.lx-head-actions #lxHide{position:sticky;z-index:1;flex:0 0 auto;min-width:44px;background:#0d1217}.lx-head-actions #lxHide{right:0}.lx-head-actions #lxFull{right:44px}}
+/* REG-TERMINAL-PHONE-FAB: the floating bot button sat on the terminal's mobile key row (observed at 390). */
+@media(max-width:760px){body:has(#termDrawer.show) .lantern-chat-fab{display:none!important}}
