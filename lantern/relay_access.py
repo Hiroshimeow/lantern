@@ -296,6 +296,10 @@ def required_scope(method: str, path: str) -> Optional[str]:
     path = (path or "/").split("?", 1)[0]
     if path in UNPAIRED_ROUTES or path.startswith("/static/"):
         return None
+    if path.startswith("/m/"):
+        # Proxy to a registered machine.  Here only "may you use the dashboard"
+        # (read); the target machine enforces its own scopes on the relayed call.
+        return READ
     if path.startswith("/api/access/"):
         # Pair request/status handled above; everything else (issue code,
         # approve, revoke, lock, set password, device list) is admin-only,

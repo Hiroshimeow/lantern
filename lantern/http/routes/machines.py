@@ -7,8 +7,10 @@ to ``security-admin``).
 """
 from __future__ import annotations
 
+import http.client
+
 from lantern.filesystem import BadRequest
-from lantern.machines import health
+from lantern.machines import health, outbound, proxy
 from lantern.machines.pairing_client import PairingSessions, finish_pairing, start_pairing
 from lantern.machines.registry import RegistryError
 from lantern.relay_access import fingerprint as _fingerprint
@@ -20,6 +22,83 @@ class MachinesRoutes:
         if registry is None:
             raise BadRequest("machine registry is not available")
         return registry
+
+    MAX_REWRITE_BODY = 8 * 1024 * 1024
+
+    def proxy_machine(self, method: str) -> None:
+        """Serve ``/m/<id>/...`` by relaying to a registered, paired machine."""
+        try:
+            parsed = proxy.parse_proxy_path(self.path)
+        except proxy.ProxyPathError as exc:
+            return self.send_json(400, {"error": str(exc)})
+        if parsed is None:
+            return self.send_json(404, {"error": "not found"})
+        machine_id, upstream_path = parsed
+        registry = getattr(self.app, "machines", None)
+        machine = registry.get(machine_id) if registry else None
+        if machine is None:
+            return self.send_json(404, {"error": "unknown machine"})
+        token = registry.token_for(machine_id)
+        if not machine["paired"] or not token:
+            return self.send_json(409, {"error": "machine is not paired", "machine": machine_id})
+        length = 0
+        if method == "POST":
+            if self.headers.get("Transfer-Encoding"):
+                return self.send_json(411, {"error": "Content-Length required"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self.send_json(400, {"error": "bad Content-Length"})
+            if length < 0:
+                return self.send_json(400, {"error": "bad Content-Length"})
+        ctrl = getattr(self.app, "access", None)
+        via = (ctrl.host_device_id if ctrl else "") or "lantern-proxy"
+        headers = proxy.request_headers(
+            self.headers, token=token, via=via,
+            cookies=proxy.map_request_cookies(self.headers.get("Cookie", ""), machine_id))
+        try:
+            stream = outbound.open_stream(
+                machine["url"], "GET" if method == "HEAD" else method, upstream_path,
+                headers=headers, body_length=length, body_reader=self.rfile.read,
+                allow_loopback=registry.allow_loopback)
+        except (OSError, http.client.HTTPException) as exc:
+            return self.send_json(502, {"error": "machine unreachable", "detail": type(exc).__name__})
+        try:
+            upstream_headers = stream.headers()
+            lowered = {k.lower(): v for k, v in upstream_headers.items()}
+            is_html = lowered.get("content-type", "").lower().startswith("text/html")
+            out = proxy.response_headers(upstream_headers, machine_id=machine_id,
+                                         upstream_origin=machine["url"], set_cookies=stream.set_cookies())
+            rewritten = None
+            if is_html and method != "HEAD" and stream.status == 200:
+                data = stream.read(self.MAX_REWRITE_BODY + 1)
+                if len(data) > self.MAX_REWRITE_BODY:
+                    return self.send_json(502, {"error": "page too large to proxy"})
+                rewritten = proxy.rewrite_html(data, machine_id)
+                out = [(k, v) for k, v in out if k.lower() != "content-length"]
+                out.append(("Content-Length", str(len(rewritten))))
+            self.send_response(stream.status)
+            for key, value in out:
+                self.send_header(key, value)
+            for cookie in getattr(self, "_pending_cookies", []):
+                self.send_header("Set-Cookie", cookie)
+            self._pending_cookies = []
+            self.send_header("X-Lantern-Proxied-Machine", machine_id)
+            if "content-length" not in {k.lower() for k, _ in out}:
+                self.close_connection = True
+            self.end_headers()
+            if method == "HEAD":
+                return
+            if rewritten is not None:
+                self.wfile.write(rewritten)
+                return
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        finally:
+            stream.close()
 
     def api_health(self) -> None:
         """This machine's snapshot.  Built on request, never on a timer."""

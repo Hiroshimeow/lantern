@@ -379,6 +379,8 @@ class Handler(
                 return self.api_identity()
             if parsed.path.startswith("/api/access/"):
                 return self.api_access("GET", parsed.path)
+            if parsed.path.startswith("/m/"):
+                return self.proxy_machine("HEAD" if self.command == "HEAD" else "GET")
             if parsed.path == "/api/health":
                 return self.api_health()
             if parsed.path == "/api/machines" or parsed.path.startswith("/api/machines/"):
@@ -478,6 +480,8 @@ class Handler(
                 return
             if route.startswith("/api/access/"):
                 return self.api_access("POST", route)
+            if route.startswith("/m/"):
+                return self.proxy_machine("POST")
             if route.startswith("/api/machines/"):
                 return self.api_machines_post(route)
             if route == "/api/terminal/login": return self.api_terminal_login()
