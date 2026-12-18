@@ -2596,3 +2596,14 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
   .lantern-chat-fab{right:max(12px,env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));width:52px;height:52px}
   .lantern-chat-fab[data-dock="left"]{left:max(12px,env(safe-area-inset-left));right:auto}
 }
+
+/* REG-BOT-SELBAR: at <=900px the selection bar is position:fixed, so the
+   split-push padding does not move it; keep it clear of the docked bot. */
+@media (min-width: 860px) and (max-width: 900px) {
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .selection-bar {
+    right: calc(var(--lantern-chat-width, 430px) + 8px) !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .selection-bar {
+    left: calc(var(--lantern-chat-width, 430px) + 8px) !important;
+  }
+}
