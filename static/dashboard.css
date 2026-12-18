@@ -47,3 +47,14 @@
 .dashboard-panel { max-width: 640px; margin: 24px auto; overflow-wrap: anywhere; }
 .dashboard-panel label { display: grid; gap: 4px; margin-bottom: 12px; }
 .dashboard-panel input { box-sizing: border-box; width: 100%; }
+.dashboard-panel summary { min-height: 40px; align-content: center; cursor: pointer; }
+#dashboardDeviceList { list-style: none; padding: 0; }
+#dashboardDeviceList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+#dashboardDeviceList li > span { flex: 1 1 180px; min-width: 0; }

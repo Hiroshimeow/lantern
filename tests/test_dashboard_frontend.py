@@ -92,6 +92,12 @@ class DashboardBrowserTest(unittest.TestCase):
                     return route.fulfill(json={'machine': machine})
                 if action == '/pair/start':
                     return route.fulfill(json={'status': 'pending', 'remote_name': 'Fixture peer'})
+                if action == '/update':
+                    machine['name'] = route.request.post_data_json['name']
+                    return route.fulfill(json={'ok': True, 'machine': machine})
+                if action == '/remove':
+                    registry.clear()
+                    return route.fulfill(json={'ok': True})
                 status = next(statuses)
                 machine['paired'] = status == 'paired'
                 route.fulfill(json={'status': status})
@@ -112,3 +118,13 @@ class DashboardBrowserTest(unittest.TestCase):
             check.click()
             page.get_by_text('Machine paired.', exact=True).wait_for()
             page.get_by_role('button', name='Fixture peer', exact=False).wait_for()
+            page.get_by_text('Registered machines', exact=True).click()
+            row = page.get_by_role('listitem').filter(has_text='Fixture peer (Paired)')
+            page.once('dialog', lambda dialog: dialog.accept('Renamed peer'))
+            row.get_by_role('button', name='Rename').click()
+            page.get_by_text('Renamed peer (Paired)', exact=True).wait_for()
+            self.assertIn(('/update', {'id': 'peer', 'name': 'Renamed peer'}), calls)
+            page.once('dialog', lambda dialog: dialog.accept())
+            page.get_by_role('button', name='Revoke locally').click()
+            page.get_by_text('No registered machines.', exact=True).wait_for()
+            self.assertEqual(calls[-1], ('/remove', {'id': 'peer'}))

@@ -5,6 +5,8 @@
   const local = { name: 'This machine', local: true };
   let dialog, tiles, message, activePoll, timer, pairPanel, pairForm, pairStatus, checkPair;
   let pairing, pairBusy = false;
+  let deviceList, deviceStatus;
+  let registry = [];
   const remoteTiles = new Map();
   const visible = () => dialog?.open && document.visibilityState === 'visible';
   const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -67,9 +69,13 @@
     };
     const localJob = checked(local, tiles.querySelector('.machine-tile'));
     try {
-      const { machines: registry } = await request('/api/machines', options);
+      const { machines } = await request('/api/machines', options);
       if (!current()) return;
       message.textContent = '';
+      if (JSON.stringify(machines) !== JSON.stringify(registry)) {
+        registry = machines;
+        renderDevices();
+      }
       const ids = new Set(registry.map(machine => machine.id));
       for (const [id, entry] of remoteTiles) {
         if (!ids.has(id)) {
@@ -115,6 +121,55 @@
   function refresh() {
     stopPolling();
     syncVisibility();
+  }
+
+  function renderDevices() {
+    deviceList.replaceChildren();
+    if (!registry.length) deviceList.textContent = 'No registered machines.';
+    for (const machine of registry) {
+      const row = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = `${machine.name} (${machine.paired ? 'Paired' : 'Not paired'})`;
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'btn';
+      rename.textContent = 'Rename';
+      rename.onclick = () => {
+        const name = window.prompt('Machine name', machine.name)?.trim();
+        if (name && name !== machine.name) void changeDevice(row, '/api/machines/update', { id: machine.id, name });
+      };
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn';
+      remove.textContent = machine.paired ? 'Revoke locally' : 'Remove';
+      remove.onclick = () => {
+        if (machine.id === pairing) {
+          deviceStatus.textContent = 'Check the pending pairing result before removing this machine.';
+          return;
+        }
+        if (window.confirm(`Remove ${machine.name} from this registry? This does not revoke its remote device token.`)) {
+          void changeDevice(row, '/api/machines/remove', { id: machine.id });
+        }
+      };
+      row.append(label, rename, remove);
+      deviceList.append(row);
+    }
+  }
+
+  async function changeDevice(row, path, body) {
+    const controls = row.querySelectorAll('button');
+    controls.forEach(button => { button.disabled = true; });
+    deviceStatus.textContent = '';
+    try {
+      const result = await post(path, body);
+      if (!result.ok) throw new Error('Machine not found.');
+      deviceStatus.textContent = path.endsWith('/remove') ? 'Removed from this registry.' : 'Machine renamed.';
+      refresh();
+    } catch (error) {
+      deviceStatus.textContent = error.message;
+    } finally {
+      controls.forEach(button => { button.disabled = false; });
+    }
   }
 
   async function handlePair(checking) {
@@ -190,7 +245,13 @@
           </div>
           <p id="dashboardPairStatus" role="status"></p>
         </form>
-      </section>`;
+      </section>
+      <details class="dashboard-panel">
+        <summary>Registered machines</summary>
+        <p>Revoking locally only removes this registry’s access. To invalidate the device token, revoke it in the target machine’s Access panel.</p>
+        <ul id="dashboardDeviceList"></ul>
+        <p id="dashboardDeviceStatus" role="status"></p>
+      </details>`;
       document.body.append(dialog);
       tiles = dialog.querySelector('.dashboard-tiles');
       message = dialog.querySelector('.dashboard-notice');
@@ -199,6 +260,9 @@
       pairForm = dialog.querySelector('#dashboardPairForm');
       pairStatus = dialog.querySelector('#dashboardPairStatus');
       checkPair = dialog.querySelector('#dashboardCheckPair');
+      deviceList = dialog.querySelector('#dashboardDeviceList');
+      deviceStatus = dialog.querySelector('#dashboardDeviceStatus');
+      renderDevices();
       add.onclick = () => {
         pairPanel.hidden = !pairPanel.hidden;
         add.setAttribute('aria-expanded', String(!pairPanel.hidden));
