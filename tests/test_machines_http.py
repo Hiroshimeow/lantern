@@ -112,3 +112,13 @@ class HealthRoutesTests(MachinesHTTPTests):
         self.assertEqual(body["machines"][0]["id"], mid)
         self.assertNotEqual(body["machines"][0]["state"], "online")
         self.assertNotIn("TOP-SECRET", json.dumps(body))
+
+
+class PairRoutesTests(MachinesHTTPTests):
+    def test_pair_routes_are_admin_only_scope_and_validate(self):
+        self.assertEqual(required_scope("POST", "/api/machines/pair/start"), SECURITY_ADMIN)
+        self.assertEqual(required_scope("POST", "/api/machines/pair/finish"), SECURITY_ADMIN)
+        status, body = self.call("POST", "/api/machines/pair/start", {"id": "nope", "code": "x"})
+        self.assertEqual(status, 400, body)
+        status, body = self.call("POST", "/api/machines/pair/finish", {"id": "nope"})
+        self.assertEqual(status, 400, body)

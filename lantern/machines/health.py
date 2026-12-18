@@ -18,16 +18,13 @@ from __future__ import annotations
 import http.client
 import json
 import shutil
-import socket
-import ssl
 import threading
 import time
-import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from lantern.machines.registry import RegistryError, check_host_allowed
+from lantern.machines import outbound
 from lantern.system_telemetry import get_system_telemetry
 
 DEFAULT_TIMEOUT = 2.0
@@ -98,38 +95,6 @@ def local_health(*, name: str, device_id: str, fingerprint: str, root: Path) -> 
 
 
 # ----------------------------------------------------------------- probes
-class _CheckedConnection(http.client.HTTPConnection):
-    """Connects to an address validated at resolution time (no re-resolve)."""
-
-    def __init__(self, host: str, port: int, *, timeout: float, allow_loopback: bool, tls: bool) -> None:
-        super().__init__(host, port, timeout=timeout)
-        self._allow_loopback = allow_loopback
-        self._tls = tls
-
-    def connect(self) -> None:
-        infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
-        last: Optional[Exception] = None
-        for family, kind, proto, _canon, sockaddr in infos:
-            try:
-                check_host_allowed(sockaddr[0], allow_loopback=self._allow_loopback)
-            except RegistryError as exc:
-                last = exc
-                continue
-            sock = socket.socket(family, kind, proto)
-            sock.settimeout(self.timeout)
-            try:
-                sock.connect(sockaddr)
-            except OSError as exc:
-                sock.close()
-                last = exc
-                continue
-            if self._tls:
-                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=self.host)
-            self.sock = sock
-            return
-        raise OSError(f"no permitted address for {self.host}: {last}")
-
-
 _probe_lock = threading.Lock()
 _probe_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
@@ -138,38 +103,29 @@ def probe(url: str, token: str = "", *, timeout: float = DEFAULT_TIMEOUT,
           allow_loopback: bool = False, path: str = "/api/health") -> Dict[str, Any]:
     """One bounded GET of ``url + path``; never raises."""
     started = time.monotonic()
-    parts = urllib.parse.urlsplit(url)
     result: Dict[str, Any] = {"state": "offline", "latencyMs": None, "checkedAt": int(time.time() * 1000)}
-    conn: Optional[_CheckedConnection] = None
+    headers = {"Accept": "application/json", "User-Agent": "Lantern-machine-probe"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     try:
-        tls = parts.scheme == "https"
-        port = parts.port or (443 if tls else 80)
-        conn = _CheckedConnection(parts.hostname or "", port, timeout=timeout,
-                                  allow_loopback=allow_loopback, tls=tls)
-        headers = {"Accept": "application/json", "User-Agent": "Lantern-machine-probe"}
-        if token:
-            headers["Authorization"] = "Bearer " + token
-        conn.request("GET", path, headers=headers)
-        response = conn.getresponse()
-        body = response.read(MAX_BODY + 1)
-        result["latencyMs"] = int((time.monotonic() - started) * 1000)
-        if response.status in (401, 403):
-            result["state"] = "auth"
-        elif 300 <= response.status < 400:
-            result["state"], result["error"] = "error", "redirect not followed"
-        elif response.status == 200 and len(body) <= MAX_BODY:
-            try:
-                data = json.loads(body.decode("utf-8"))
-                result["state"], result["data"] = "online", data if isinstance(data, dict) else {}
-            except ValueError:
-                result["state"], result["error"] = "error", "not a Lantern health response"
-        else:
-            result["state"], result["error"] = "error", f"http {response.status}"
+        reply = outbound.request(url, "GET", path, headers=headers, timeout=timeout,
+                                 allow_loopback=allow_loopback, max_body=MAX_BODY)
     except (OSError, http.client.HTTPException) as exc:
         result["error"] = type(exc).__name__
-    finally:
-        if conn is not None:
-            conn.close()
+        return result
+    result["latencyMs"] = int((time.monotonic() - started) * 1000)
+    if reply.status in (401, 403):
+        result["state"] = "auth"
+    elif 300 <= reply.status < 400:
+        result["state"], result["error"] = "error", "redirect not followed"
+    elif reply.status == 200 and not reply.truncated:
+        try:
+            data = json.loads(reply.body.decode("utf-8"))
+            result["state"], result["data"] = "online", data if isinstance(data, dict) else {}
+        except ValueError:
+            result["state"], result["error"] = "error", "not a Lantern health response"
+    else:
+        result["state"], result["error"] = "error", f"http {reply.status}"
     return result
 
 

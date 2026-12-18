@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from lantern.filesystem import BadRequest
 from lantern.machines import health
+from lantern.machines.pairing_client import PairingSessions, finish_pairing, start_pairing
 from lantern.machines.registry import RegistryError
 from lantern.relay_access import fingerprint as _fingerprint
 
@@ -44,6 +45,12 @@ class MachinesRoutes:
             return self.send_json(200, registry.export())
         self.send_json(404, {"error": "not found"})
 
+    def _pair_sessions(self) -> PairingSessions:
+        sessions = getattr(self.app, "machine_pairings", None)
+        if sessions is None:
+            sessions = self.app.machine_pairings = PairingSessions()
+        return sessions
+
     def _query_param(self, name: str) -> str:
         import urllib.parse
         query = urllib.parse.urlsplit(self.path).query
@@ -60,6 +67,14 @@ class MachinesRoutes:
                     str(data.get("id", "")), name=data.get("name"), url=data.get("url"))})
             if route == "/api/machines/remove":
                 return self.send_json(200, {"ok": registry.remove(str(data.get("id", "")))})
+            if route == "/api/machines/pair/start":
+                started = start_pairing(registry, self._pair_sessions(), str(data.get("id", "")),
+                                        str(data.get("code", "")),
+                                        device_name=self.app.config.title or "Lantern machine")
+                return self.send_json(200, dict(started, ok=True))
+            if route == "/api/machines/pair/finish":
+                return self.send_json(200, dict(finish_pairing(
+                    registry, self._pair_sessions(), str(data.get("id", ""))), ok=True))
             if route == "/api/machines/import":
                 return self.send_json(200, dict(registry.import_machines(data), ok=True))
         except RegistryError as exc:
