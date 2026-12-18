@@ -1980,3 +1980,11 @@ body:has(#mobileSearchBar:not(.hidden)) #mobileSearchBtn{display:none!important}
 .split-pane-sort{height:30px;min-width:0;max-width:130px;flex:0 1 auto}
 .split-pane-view{flex:0 0 auto}
 @media (max-width:640px){.split-pane-sort{height:44px}}
+
+/* REG-TOOLBAR-PHONE (owner decision 2026-12-19): on phones Preview, Refresh and Sort
+   live in the Options menu (already has Preview, Sort and, now, Refresh), so the
+   toolbar fits 390px without sideways scrolling. Split stays on the toolbar. */
+@media (max-width: 640px) {
+  .toolbar #previewPaneBtn, .toolbar #refreshBtn, .toolbar #sortSelect { display: none !important; }
+  #optionsMenu .opt-row select, #optionsMenu .opt-actions .btn { min-height: 44px; }
+}

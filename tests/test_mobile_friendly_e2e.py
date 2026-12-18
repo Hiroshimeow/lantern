@@ -70,16 +70,25 @@ class MobileFriendlyE2E(unittest.TestCase):
           const h = s => { const e=q(s); return e && vis(e) ? e.getBoundingClientRect().height : 0; };
           return {docW: document.documentElement.scrollWidth, inner: innerWidth,
             viewToggle: !!q('.view-toggle') && vis(q('.view-toggle')),
-            sort: h('#sortSelect'), terminal: h('.terminal-btn'),
+            sort: h('#sortSelect'), refresh: h('#refreshBtn'), previewPane: h('#previewPaneBtn'),
+            terminal: h('.terminal-btn'),
             modeBtn: h('.mode-toggle button'), viewBtn: h('#subToolbar .view-toggle button'),
             tabSelect: h('#explorerTabSelect'),
             gridPadBottom: parseFloat(getComputedStyle(q('#grid')).paddingBottom)};
         }""")
         self.assertLessEqual(m["docW"], m["inner"] + 1, "no horizontal overflow")
         self.assertTrue(m["viewToggle"], "view switch reachable on phone")
-        for k in ("sort", "terminal", "modeBtn", "viewBtn", "tabSelect"):
+        # Owner decision 2026-12-19: Preview/Refresh/Sort moved into the Options menu on phones.
+        for k in ("sort", "refresh", "previewPane"):
+            self.assertEqual(m[k], 0, f"{k} is in the Options menu on phone, not the toolbar")
+        for k in ("terminal", "modeBtn", "viewBtn", "tabSelect"):
             self.assertGreaterEqual(m[k], 44, f"{k} touch target >=44px, got {m[k]}")
         self.assertGreaterEqual(m["gridPadBottom"], 80, "FAB clearance at grid bottom")
+        p.locator("#optionsBtn").tap()
+        for sel in ("#optSortSelect", "#optionsRefreshBtn"):
+            box = p.locator(sel).bounding_box()
+            self.assertTrue(box and box["height"] >= 44, f"{sel} reachable in Options with a 44px target: {box}")
+        p.locator("#optionsBtn").tap()
         # Current product spec exposes Grid and Details (List is not a user-facing view).
         views = p.locator('#subToolbar .view-toggle button').evaluate_all(
             "(els) => els.map(e => e.dataset.view)")

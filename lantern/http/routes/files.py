@@ -1409,6 +1409,7 @@ class FilesRoutes:
       <button class="btn small" onclick="mkdir(); closeOptionsMenu()">➕ <span data-i18n="newFolder">New Folder</span></button>
       <button class="btn small" onclick="newFile(); closeOptionsMenu()">📝 <span data-i18n="newFile">New File</span></button>
       <button class="btn small" onclick="togglePreviewPane(); closeOptionsMenu()">👁 <span data-i18n="preview">Preview</span></button>
+      <button id="optionsRefreshBtn" class="btn small" onclick="refreshFolder(); closeOptionsMenu()">↻ Refresh</button>
       <button class="btn small" onclick="toggleTerminal(); closeOptionsMenu()">⌨️ Terminal</button>
       <button id="optionsOperationsBtn" class="btn small" onclick="closeOptionsMenu(); document.getElementById('operationsBtn')?.click()">&#8644; Operations</button>
       <button class="btn small" onclick="addPreviewExtension(); closeOptionsMenu()">＋ Ext</button>
