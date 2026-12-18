@@ -26,9 +26,12 @@
 .lx-logout{margin-left:8px;border:0;background:transparent;color:#e8ba89;font:11px system-ui;cursor:pointer}
 #termDrawer{display:flex!important;flex-direction:column}#termDrawer:not(.show){display:none!important}#termDrawer.full{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:99999!important}.hidden{display:none!important}
 @media(max-width:760px){.lx-head{height:38px;min-height:38px;flex-wrap:nowrap;gap:3px;padding:0 5px}.lx-view-tabs{flex:0 0 auto}.lx-view-btn,.lx-term-tab{padding:4px 6px;font-size:11px}.lx-term-tabs{order:initial;width:auto;min-width:44px}.lx-term-tab{max-width:104px}.lx-head-actions{flex:0 0 auto;gap:1px}.lx-head-actions .term-btn{padding:0 6px}.lx-scm-toolbar{height:38px;min-height:38px;flex-wrap:nowrap;overflow-x:auto;padding:3px 5px}.lx-scm-toolbar>*{flex:0 0 auto}.lx-scm-body{grid-template-columns:1fr;grid-template-rows:minmax(160px,44%) minmax(0,1fr)}.lx-scm-divider{display:none}.lx-head-actions .term-btn:nth-child(2){display:none}.lx-footer{height:22px}.lx-xterm-host{padding:4px 4px 1px}}@media(max-width:760px){
-  .term-drawer{left:max(4px,env(safe-area-inset-left));right:max(4px,env(safe-area-inset-right));bottom:calc(var(--lantern-kb-offset,0px) + max(4px,env(safe-area-inset-bottom)));border-radius:16px 16px 10px 10px}
+  .term-drawer{left:max(4px,env(safe-area-inset-left));right:max(4px,env(safe-area-inset-right));bottom:calc(max(var(--lantern-kb-offset,0px),var(--lantern-status-bar-height,28px)) + max(4px,env(safe-area-inset-bottom)));border-radius:16px 16px 10px 10px}
   .lx-head{min-height:48px;height:48px}
   .lx-view-btn,.lx-term-tab,.lx-head-actions .term-btn{min-height:44px}
   .lx-mobile-keys button{min-width:44px;min-height:44px}
   .lx-auth input,.lx-auth button{min-height:48px;font-size:16px}
 }
+/* REG-TERMINAL-PHONE-CLOSE: the 8 header actions overflowed a 390px drawer and pushed Full/Hide off-screen.
+   Secondary actions scroll; Full and Hide stay pinned and reachable. */
+@media(max-width:760px){.lx-head-actions{flex:0 1 auto;min-width:0;max-width:62%;overflow-x:auto;scrollbar-width:none}.lx-head-actions::-webkit-scrollbar{display:none}.lx-head-actions #lxFull,.lx-head-actions #lxHide{position:sticky;z-index:1;flex:0 0 auto;min-width:44px;background:#0d1217}.lx-head-actions #lxHide{right:0}.lx-head-actions #lxFull{right:44px}}
