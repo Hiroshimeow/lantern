@@ -273,6 +273,7 @@ _READ_GET_ROUTES = frozenset({
     "/api/subtitle", "/api/work", "/api/md/document", "/api/md/versions",
     "/api/md/image-audit", "/api/plugin/info", "/api/plugin/preview",
     "/api/preview", "/api/search",
+    "/api/machines",  # dashboard list (public fields only, never tokens)
 })
 #: Reachable without pairing (pair screen + pair request + whoami only).
 UNPAIRED_ROUTES = frozenset({

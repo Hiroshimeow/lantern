@@ -18,6 +18,7 @@ from lantern.http.routes.media import MediaRoutes
 from lantern.http.routes.crop import CropRoutes
 from lantern.http.routes.markdown import MarkdownRoutes
 from lantern.http.routes.files import FilesRoutes
+from lantern.http.routes.machines import MachinesRoutes
 
 
 class LanternHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -53,6 +54,7 @@ class Handler(
     CropRoutes,
     MarkdownRoutes,
     FilesRoutes,
+    MachinesRoutes,
     SimpleHTTPRequestHandler,
 ):
     @property
@@ -364,6 +366,8 @@ class Handler(
                 return self.api_identity()
             if parsed.path.startswith("/api/access/"):
                 return self.api_access("GET", parsed.path)
+            if parsed.path == "/api/machines" or parsed.path.startswith("/api/machines/"):
+                return self.api_machines_get(parsed.path)
             if parsed.path == "/api/terminal/auth":
                 return self.api_terminal_auth()
             if parsed.path == "/api/info":
@@ -459,6 +463,8 @@ class Handler(
                 return
             if route.startswith("/api/access/"):
                 return self.api_access("POST", route)
+            if route.startswith("/api/machines/"):
+                return self.api_machines_post(route)
             if route == "/api/terminal/login": return self.api_terminal_login()
             if route == "/api/terminal/logout": return self.api_terminal_logout()
             if route == "/api/upload": return self.api_upload(parsed.query)
