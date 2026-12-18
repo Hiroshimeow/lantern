@@ -8,6 +8,8 @@
   let deviceList, deviceStatus;
   let registry = [];
   const remoteTiles = new Map();
+  const pendingRoutes = new Map();
+  const deviceRows = new Map();
   const visible = () => dialog?.open && document.visibilityState === 'visible';
   const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const metric = (value, suffix = '') => value == null || value === ''
@@ -21,8 +23,8 @@
   }
 
   function machineRoute(machine) {
-    if (machine.local) return window.LanternBase?.base ? 'via' : 'direct';
-    // The current registry API does not persist a per-machine override.
+    if (machine.route === 'direct') return 'direct';
+    if (machine.route === 'via_a') return 'via';
     return location.protocol === 'http:' && new URL(machine.url).protocol === 'http:' ? 'direct' : 'via';
   }
 
@@ -56,7 +58,8 @@
       ['CPU', metric(data.cpu?.percent, '%')], ['RAM', metric(data.ram?.percent, '%')],
       ['GPU', metric(data.gpu?.name ?? data.gpu?.percent, data.gpu?.name == null ? '%' : '')],
       ['Temperature', metric(data.tempC ?? data.cpu?.tempC ?? data.gpu?.tempC, ' °C')],
-      ['Disk', metric(data.disk?.percent, '%')], ['Route', machineRoute(machine) === 'direct' ? 'Direct' : 'Via A'],
+      ['Disk', metric(data.disk?.percent, '%')],
+      [machine.local ? 'Machine' : 'Route', machine.local ? 'This machine' : machineRoute(machine) === 'direct' ? 'Direct' : 'Via A'],
     ];
     tile.innerHTML = `<strong>${esc(machine.name)}</strong><span class="machine-status">${status}</span>
       <span class="machine-metrics">${rows.map(([label, value]) => `<span>${label}<b>${value}</b></span>`).join('')}</span>
@@ -77,10 +80,16 @@
           { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
         if (!current()) return;
         if (machine.local && data.name) local.name = data.name;
-        paintTile(tile, machine, machine.local ? { data, state: 'online', checkedAt: data.ts }
-          : data.machines[0] || { state: 'error' });
+        const result = machine.local ? { data, state: 'online', checkedAt: data.ts }
+          : data.machines[0] || { state: 'error' };
+        if (!machine.local) remoteTiles.get(machine.id).result = result;
+        paintTile(tile, machine, result);
       } catch (_) {
-        if (current()) paintTile(tile, machine, { state: 'error', checkedAt: Date.now() });
+        if (current()) {
+          const result = { state: 'error', checkedAt: Date.now() };
+          if (!machine.local) remoteTiles.get(machine.id).result = result;
+          paintTile(tile, machine, result);
+        }
       }
     };
     const localJob = checked(local, tiles.querySelector('.machine-tile'));
@@ -101,7 +110,11 @@
       }
       await Promise.all(registry.map(machine => {
         let entry = remoteTiles.get(machine.id);
-        if (entry) Object.assign(entry.machine, machine);
+        if (entry) {
+          if (entry.machine.url !== machine.url) entry.result = undefined;
+          Object.assign(entry.machine, machine);
+          paintTile(entry.tile, entry.machine, entry.result || {});
+        }
         else {
           entry = { machine, tile: buildTile(machine) };
           remoteTiles.set(machine.id, entry);
@@ -141,11 +154,22 @@
 
   function renderDevices() {
     deviceList.replaceChildren();
+    deviceRows.clear();
     if (!registry.length) deviceList.textContent = 'No registered machines.';
     for (const machine of registry) {
       const row = document.createElement('li');
       const label = document.createElement('span');
       label.textContent = `${machine.name} (${machine.paired ? 'Paired' : 'Not paired'})`;
+      const routeLabel = document.createElement('label');
+      routeLabel.textContent = 'Route';
+      const route = document.createElement('select');
+      route.setAttribute('aria-label', 'Route');
+      for (const [value, text] of [['auto', 'Auto'], ['direct', 'Direct'], ['via_a', 'Via A']]) {
+        route.add(new Option(text, value));
+      }
+      route.value = pendingRoutes.get(machine.id) || machine.route || 'auto';
+      route.onchange = () => { void changeDevice(row, '/api/machines/update', { id: machine.id, route: route.value }); };
+      routeLabel.append(route);
       const rename = document.createElement('button');
       rename.type = 'button';
       rename.className = 'btn';
@@ -167,24 +191,44 @@
           void changeDevice(row, '/api/machines/remove', { id: machine.id });
         }
       };
-      row.append(label, rename, remove);
+      row.append(label, routeLabel, rename, remove);
+      if (pendingRoutes.has(machine.id)) row.querySelectorAll('button, select').forEach(control => { control.disabled = true; });
+      deviceRows.set(machine.id, row);
       deviceList.append(row);
     }
   }
 
   async function changeDevice(row, path, body) {
-    const controls = row.querySelectorAll('button');
-    controls.forEach(button => { button.disabled = true; });
+    if (body.route) pendingRoutes.set(body.id, body.route);
+    const controls = row.querySelectorAll('button, select');
+    controls.forEach(control => { control.disabled = true; });
     deviceStatus.textContent = '';
     try {
       const result = await post(path, body);
       if (!result.ok) throw new Error('Machine not found.');
-      deviceStatus.textContent = path.endsWith('/remove') ? 'Removed from this registry.' : 'Machine renamed.';
+      if (body.route) {
+        const savedRoute = result.machine?.route ?? body.route;
+        const machine = registry.find(item => item.id === body.id);
+        if (machine) machine.route = savedRoute;
+        const entry = remoteTiles.get(body.id);
+        if (entry) {
+          entry.machine.route = savedRoute;
+          paintTile(entry.tile, entry.machine, entry.result || {});
+        }
+      }
+      deviceStatus.textContent = path.endsWith('/remove') ? 'Removed from this registry.' : body.route ? 'Route saved.' : 'Machine renamed.';
       refresh();
     } catch (error) {
       deviceStatus.textContent = error.message;
     } finally {
-      controls.forEach(button => { button.disabled = false; });
+      if (body.route) {
+        pendingRoutes.delete(body.id);
+        const mounted = deviceRows.get(body.id);
+        if (mounted) {
+          mounted.querySelector('select').value = registry.find(item => item.id === body.id)?.route || 'auto';
+          mounted.querySelectorAll('button, select').forEach(control => { control.disabled = false; });
+        }
+      } else controls.forEach(control => { control.disabled = false; });
     }
   }
 
@@ -265,7 +309,7 @@
       <details class="dashboard-panel">
         <summary>Registered machines</summary>
         <p>Revoking locally only removes this registry’s access. To invalidate the device token, revoke it in the target machine’s Access panel.</p>
-        <p>Route selection is automatic: Direct between HTTP pages, otherwise Via A. Via A requires a paired machine.</p>
+        <p>Auto uses Direct between HTTP pages, otherwise Via A. Via A requires a paired machine.</p>
         <ul id="dashboardDeviceList"></ul>
         <p id="dashboardDeviceStatus" role="status"></p>
       </details>`;

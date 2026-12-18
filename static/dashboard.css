@@ -46,6 +46,8 @@
 .machine-metrics b { display: block; }
 .dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .dashboard-panel { max-width: 640px; margin: 24px auto; overflow-wrap: anywhere; }
+details.dashboard-panel { margin-left: max(0px, calc((100% - 1400px) / 2)); margin-right: 0; }
+#dashboardDeviceList select { display: block; min-height: 40px; }
 .dashboard-panel label { display: grid; gap: 4px; margin-bottom: 12px; }
 .dashboard-panel input { box-sizing: border-box; width: 100%; }
 .dashboard-panel summary { min-height: 40px; align-content: center; cursor: pointer; }
