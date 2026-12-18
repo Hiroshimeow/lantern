@@ -41,6 +41,8 @@ class MachinesRoutes:
         token = registry.token_for(machine_id)
         if not machine["paired"] or not token:
             return self.send_json(409, {"error": "machine is not paired", "machine": machine_id})
+        if method == "GET" and "websocket" in (self.headers.get("Upgrade") or "").lower():
+            return self._proxy_websocket(machine, token, upstream_path)
         length = 0
         if method == "POST":
             if self.headers.get("Transfer-Encoding"):
@@ -99,6 +101,87 @@ class MachinesRoutes:
                 self.wfile.write(chunk)
         finally:
             stream.close()
+
+    def _proxy_websocket(self, machine, token: str, upstream_path: str) -> None:
+        """Tunnel a browser WebSocket to the target.  Frames are opaque to us.
+
+        The handshake is rebuilt (never copied) so the user's credentials and
+        Origin do not reach the target; the target sees its own origin plus
+        this machine's token and ``X-Lantern-Via``.  After ``101`` the two
+        sockets are joined byte for byte.
+        """
+        import select
+        import socket
+        import urllib.parse
+
+        registry = self.app.machines
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        if not key or (self.headers.get("Sec-WebSocket-Version") or "") != "13":
+            return self.send_json(400, {"error": "bad WebSocket handshake"})
+        parts = urllib.parse.urlsplit(machine["url"])
+        tls = parts.scheme == "https"
+        conn = outbound.CheckedConnection(parts.hostname or "", parts.port or (443 if tls else 80),
+                                          timeout=5.0, allow_loopback=registry.allow_loopback, tls=tls)
+        try:
+            conn.connect()
+        except OSError as exc:
+            return self.send_json(502, {"error": "machine unreachable", "detail": type(exc).__name__})
+        upstream = conn.sock
+        ctrl = getattr(self.app, "access", None)
+        lines = [f"GET {upstream_path} HTTP/1.1", f"Host: {parts.netloc}", "Upgrade: websocket",
+                 "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13",
+                 f"Origin: {machine['url']}", f"Authorization: Bearer {token}",
+                 f"X-Lantern-Via: {(ctrl.host_device_id if ctrl else '') or 'lantern-proxy'}"]
+        protocol = self.headers.get("Sec-WebSocket-Protocol")
+        if protocol:
+            lines.append(f"Sec-WebSocket-Protocol: {protocol}")
+        cookies = proxy.map_request_cookies(self.headers.get("Cookie", ""), machine["id"])
+        if cookies:
+            lines.append(f"Cookie: {cookies}")
+        try:
+            upstream.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            buffer = b""
+            while b"\r\n\r\n" not in buffer and len(buffer) < 16384:
+                piece = upstream.recv(4096)
+                if not piece:
+                    break
+                buffer += piece
+        except OSError:
+            conn.close()
+            return self.send_json(502, {"error": "machine unreachable"})
+        head, _, early = buffer.partition(b"\r\n\r\n")
+        status_line = head.split(b"\r\n", 1)[0].decode("latin-1")
+        if " 101 " not in status_line + " ":
+            conn.close()
+            code = 502
+            if status_line.split(" ")[1:2] in (["401"], ["403"]):
+                code = int(status_line.split(" ")[1])
+            return self.send_json(code, {"error": "machine refused the WebSocket", "status": status_line})
+        keep = ("upgrade", "connection", "sec-websocket-accept", "sec-websocket-protocol")
+        out = [status_line]
+        for raw in head.split(b"\r\n")[1:]:
+            name, _, value = raw.decode("latin-1").partition(":")
+            if name.strip().lower() in keep:
+                out.append(f"{name.strip()}: {value.strip()}")
+        client = self.connection
+        client.sendall(("\r\n".join(out) + "\r\n\r\n").encode("latin-1") + early)
+        self.close_connection = True
+        upstream.settimeout(None)
+        client.settimeout(None)
+        try:
+            while True:
+                ready, _, _ = select.select([client, upstream], [], [], 120)
+                if not ready:
+                    continue            # idle: the app's own ping/pong keeps it alive
+                for sock in ready:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    (upstream if sock is client else client).sendall(data)
+        except OSError:
+            return
+        finally:
+            conn.close()
 
     def api_health(self) -> None:
         """This machine's snapshot.  Built on request, never on a timer."""
