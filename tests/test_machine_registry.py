@@ -116,3 +116,31 @@ class RegistryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MachineRouteTests(unittest.TestCase):
+    """The per-machine route preference is stored, validated and survives a reload."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from lantern.machines.registry import MachineRegistry
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "machines.json"
+        self.reg = MachineRegistry(self.path, allow_loopback=True)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_default_is_auto_and_update_persists(self):
+        from lantern.machines.registry import MachineRegistry
+        m = self.reg.add("B", "http://192.168.10.20:9999")
+        self.assertEqual(m["route"], "auto")
+        self.assertEqual(self.reg.update(m["id"], route="via_a")["route"], "via_a")
+        again = MachineRegistry(self.path, allow_loopback=True)
+        self.assertEqual([x["route"] for x in again.list()], ["via_a"])
+
+    def test_invalid_route_is_rejected_and_unchanged(self):
+        from lantern.machines.registry import RegistryError
+        m = self.reg.add("B", "http://192.168.10.20:9999")
+        with self.assertRaises(RegistryError):
+            self.reg.update(m["id"], route="teleport")
+        self.assertEqual(self.reg.update(m["id"], name="B2")["route"], "auto")

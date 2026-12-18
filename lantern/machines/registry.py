@@ -43,14 +43,27 @@ class Machine:
     device_id: str = ""
     added_at: float = 0.0
     paired: bool = False
+    route: str = "auto"            # how the browser reaches it: auto | direct | via_a
     _token: str = field(default="", repr=False)   # outbound token, server-only
 
     def public(self) -> Dict[str, Any]:
         return {
             "id": self.id, "name": self.name, "url": self.url,
             "fingerprint": self.fingerprint, "device_id": self.device_id,
-            "added_at": self.added_at, "paired": self.paired,
+            "added_at": self.added_at, "paired": self.paired, "route": self.route,
         }
+
+
+ROUTES = ("auto", "direct", "via_a")
+
+
+def _clean_route(value: Any, *, strict: bool = True) -> str:
+    route = str(value or "auto").strip().lower()
+    if route in ROUTES:
+        return route
+    if strict:
+        raise RegistryError("route must be auto, direct or via_a")
+    return "auto"
 
 
 def normalize_url(raw: str, *, allow_loopback: bool = False) -> str:
@@ -154,6 +167,7 @@ class MachineRegistry:
                     device_id=str(item.get("device_id", "")),
                     added_at=float(item.get("added_at", 0.0)),
                     paired=bool(item.get("paired", False)),
+                    route=_clean_route(item.get("route"), strict=False),
                     _token=str(item.get("token", "")),
                 )
             except (KeyError, TypeError, ValueError):
@@ -231,13 +245,15 @@ class MachineRegistry:
             candidate = f"{base}-{secrets.token_hex(2)}"
         return candidate
 
-    def update(self, machine_id: str, *, name: Any = None, url: Any = None) -> Dict[str, Any]:
+    def update(self, machine_id: str, *, name: Any = None, url: Any = None, route: Any = None) -> Dict[str, Any]:
         with self._lock:
             m = self._machines.get(str(machine_id))
             if m is None:
                 raise RegistryError("unknown machine")
             if name is not None:
                 m.name = _clean_name(name)
+            if route is not None:
+                m.route = _clean_route(route)
             if url is not None:
                 new_url = normalize_url(url, allow_loopback=self.allow_loopback)
                 if any(o.url == new_url and o.id != m.id for o in self._machines.values()):

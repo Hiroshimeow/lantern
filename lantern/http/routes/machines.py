@@ -226,7 +226,7 @@ class MachinesRoutes:
                 return self.send_json(200, {"ok": True, "machine": registry.add(data.get("name"), data.get("url"))})
             if route == "/api/machines/update":
                 return self.send_json(200, {"ok": True, "machine": registry.update(
-                    str(data.get("id", "")), name=data.get("name"), url=data.get("url"))})
+                    str(data.get("id", "")), name=data.get("name"), url=data.get("url"), route=data.get("route"))})
             if route == "/api/machines/remove":
                 return self.send_json(200, {"ok": registry.remove(str(data.get("id", "")))})
             if route == "/api/machines/pair/start":
