@@ -30,6 +30,7 @@
     abortController: null,
     listeners: [],
     terminalVersions: new Map(),
+    seeded: false,
   };
 
   const byId = id => document.getElementById(id);
@@ -235,11 +236,14 @@
     } catch (_) {}
   }
 
-  function notifyTerminal(operation, previous) {
+  // `silent` records what the server already finished before this page loaded,
+  // so a reload does not replay old completions (Undo toast, list refreshes).
+  function notifyTerminal(operation, previous, silent = false) {
     if (!TERMINAL_STATES.has(operation.state)) return;
     const version = `${operation.state}:${operation.updatedAt}:${operation.finishedAt || ''}`;
     if (model.terminalVersions.get(operation.id) === version) return;
     model.terminalVersions.set(operation.id, version);
+    if (silent && !previous) return;
     dispatch('lantern:operation-terminal', operation);
     if (operation.state === 'completed') {
       dispatch('lantern:operation-completed', operation);
@@ -248,13 +252,13 @@
     }
   }
 
-  function upsert(operationValue) {
+  function upsert(operationValue, silent = false) {
     const operation = normalizeOperation(operationValue);
     if (!operation.id) return null;
     const previous = model.operations.get(operation.id) || null;
     if (!previous || operation.updatedAt >= previous.updatedAt || operation.state !== previous.state) {
       model.operations.set(operation.id, operation);
-      notifyTerminal(operation, previous);
+      notifyTerminal(operation, previous, silent);
     }
     return model.operations.get(operation.id);
   }
@@ -305,7 +309,9 @@
       });
       if (sequence !== model.requestSequence) return snapshot();
       const operations = Array.isArray(body.operations) ? body.operations : [];
-      operations.forEach(upsert);
+      const silent = !model.seeded;
+      model.seeded = true;
+      operations.forEach(operation => upsert(operation, silent));
       model.stale = false;
       model.error = '';
       model.pollDelay = POLL_INITIAL_MS;
