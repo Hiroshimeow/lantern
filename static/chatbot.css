@@ -2605,11 +2605,11 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
   }
 }
 
-/* REG-BOT-DRAWER-PHONE: at <=480px a pushed drawer (84vw) leaves ~62px of UI,
-   which is unusable. Phone overlays instead. Selectors must match the
+/* REG-BOT-DRAWER-PHONE (owner 2026-12-19, "chốt full"): at <=480px the bot is a
+   full-screen chat, like a chat app. The X returns to Explorer. The bottom status
+   line (CPU/RAM/temperature) stays visible below it. Selectors must match the
    specificity of the (max-width: 859px) push rules above (they carry
-   :not(.lantern-chat-standalone)) and come later. This deliberately
-   differs from push-aside; delete this block to restore it. */
+   :not(.lantern-chat-standalone)) and come later. */
 @media (max-width: 480px) {
   body.lantern-chat-open:not(.lantern-chat-autohide):not(.lantern-chat-standalone) .lantern-chat-drawer {
     width: 100vw !important;

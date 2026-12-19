@@ -382,18 +382,13 @@ class ClickControlsRegE2E(unittest.TestCase):
         self.assertLessEqual(g["drawer"]["right"], vw + 1, f"REG-BOT-OPEN in viewport {g}")
         self.assertLessEqual(g["docScrollW"], vw + 1, f"REG-BOT no h-overflow {g}")
         if phone:
-            # Duong order: phone pinned is a SIDE push (visible app strip
-            # beside the drawer), never a bottom sheet / overlay.
-            self.assertEqual(g["padRight"], 0, f"REG-BOT-PUSH phone no body pad {g}")
-            self.assertLessEqual(g["top"]["right"], g["drawer"]["x"] + 2,
-                                 f"REG-BOT-PUSH phone topbar pushed, not covered {g}")
-            self.assertLessEqual(g["browser"]["right"], g["drawer"]["x"] + 2,
-                                 f"REG-BOT-PUSH phone browser pushed {g}")
-            self.assertGreaterEqual(g["app"]["w"], 32, f"REG-BOT-PUSH phone app strip visible {g}")
-            self.assertAlmostEqual(g["drawer"]["y"], 0, delta=2,
-                                   msg=f"REG-BOT-PUSH phone side drawer, not bottom sheet {g}")
+            # Owner 2026-12-19 ("chốt full"): on a phone the bot is a full-screen
+            # chat. It covers the page but never the bottom CPU/RAM line.
+            self.assertAlmostEqual(g["drawer"]["x"], 0, delta=2, msg=f"REG-BOT-FULL phone from the left edge {g}")
+            self.assertAlmostEqual(g["drawer"]["w"], vw, delta=2, msg=f"REG-BOT-FULL phone full width {g}")
+            self.assertAlmostEqual(g["drawer"]["y"], 0, delta=2, msg=f"REG-BOT-FULL phone from the top {g}")
             self.assertLessEqual(g["drawer"]["bottom"], g["cpu"]["y"] + 1,
-                                 f"REG-BOT-PUSH phone drawer above CPU/RAM {g}")
+                                 f"REG-BOT-FULL phone drawer above CPU/RAM {g}")
         else:
             # Push: page chrome shrinks to end exactly at the drawer edge
             # (mechanism is app width, not body padding, in current CSS).
@@ -419,45 +414,48 @@ class ClickControlsRegE2E(unittest.TestCase):
             self.assertLessEqual(a["right"], g["drawer"]["right"] + 1, f"REG-BOT header btn {a} {g}")
             for b in g["headerBtns"][i + 1:]:
                 self.assertFalse(self.overlaps(a, b), f"REG-BOT header overlap {a} {b}")
-        # Auto-hide ON: overlay (push removed), drawer stays while hovered.
-        p.locator("#lcAutoHideBtn").click()
-        p.wait_for_function("() => document.body.classList.contains('lantern-chat-autohide')")
-        p.wait_for_timeout(350)
-        g = self.bot_geometry(p)
-        self.assertEqual(g["padRight"], 0, f"REG-BOT-AUTOHIDE no pad {g}")
-        # Only Auto hide overlays: chrome/app back to fullscreen width.
-        self.assertAlmostEqual(g["top"]["right"], vw, delta=2,
-                               msg=f"REG-BOT-AUTOHIDE overlay, chrome full width {g}")
-        self.assertLessEqual(g["drawer"]["bottom"], g["cpu"]["y"] + 1,
-                             f"REG-BOT-AUTOHIDE drawer above CPU/RAM {g}")
-        self.assertTrue(p.locator("#lcAutoHideBtn").evaluate(
-            "e => e.classList.contains('is-active')"), "REG-BOT-AUTOHIDE active state")
-        self.assertLess(g["drawer"]["x"], vw - 100, f"REG-BOT-AUTOHIDE visible while hovered {g}")
-        # Outside click collapses it off the right edge; FAB returns.
-        # Status bar below the drawer is outside on both viewports
-        # (drawer stops above the CPU/RAM line in both modes).
-        p.mouse.click(vw // 2, p.viewport_size["height"] - 8)
-        p.wait_for_function("() => document.querySelector('#lanternChatDrawer')"
-                            ".classList.contains('autohide-collapsed')")
-        p.wait_for_timeout(350)
-        g = self.bot_geometry(p)
-        self.assertGreaterEqual(g["drawer"]["x"], vw - 4, f"REG-BOT-AUTOHIDE collapsed {g}")
-        self.assertFalse(p.locator(".lantern-chat-fab").evaluate(
-            "e => e.classList.contains('hidden-when-open')"), "REG-BOT-AUTOHIDE fab back")
-        # FAB hover unhides; pin (auto-hide off) restores push on desktop.
-        # Raw mouse move: locator.hover() retries forever because the
-        # unhidden drawer legitimately covers the FAB mid-hover.
-        p.mouse.move(g["fab"]["x"] + g["fab"]["w"] / 2,
-                     g["fab"]["y"] + g["fab"]["h"] / 2, steps=5)
-        p.wait_for_function("() => !document.querySelector('#lanternChatDrawer')"
-                            ".classList.contains('autohide-collapsed')")
-        p.wait_for_timeout(350)
-        p.locator("#lcAutoHideBtn").click()
-        p.wait_for_function("() => !document.body.classList.contains('lantern-chat-autohide')")
-        p.wait_for_timeout(350)
-        g = self.bot_geometry(p)
-        self.assertLessEqual(g["top"]["right"], g["drawer"]["x"] + 2,
-                             f"REG-BOT-PIN push restored (phone side-push too) {g}")
+        if not phone:
+            # Auto hide and pin are desktop push modes. A phone bot is always full-screen
+            # (owner 2026-12-19) and its X returns to Explorer.
+            # Auto-hide ON: overlay (push removed), drawer stays while hovered.
+            p.locator("#lcAutoHideBtn").click()
+            p.wait_for_function("() => document.body.classList.contains('lantern-chat-autohide')")
+            p.wait_for_timeout(350)
+            g = self.bot_geometry(p)
+            self.assertEqual(g["padRight"], 0, f"REG-BOT-AUTOHIDE no pad {g}")
+            # Only Auto hide overlays: chrome/app back to fullscreen width.
+            self.assertAlmostEqual(g["top"]["right"], vw, delta=2,
+                                   msg=f"REG-BOT-AUTOHIDE overlay, chrome full width {g}")
+            self.assertLessEqual(g["drawer"]["bottom"], g["cpu"]["y"] + 1,
+                                 f"REG-BOT-AUTOHIDE drawer above CPU/RAM {g}")
+            self.assertTrue(p.locator("#lcAutoHideBtn").evaluate(
+                "e => e.classList.contains('is-active')"), "REG-BOT-AUTOHIDE active state")
+            self.assertLess(g["drawer"]["x"], vw - 100, f"REG-BOT-AUTOHIDE visible while hovered {g}")
+            # Outside click collapses it off the right edge; FAB returns.
+            # Status bar below the drawer is outside on both viewports
+            # (drawer stops above the CPU/RAM line in both modes).
+            p.mouse.click(vw // 2, p.viewport_size["height"] - 8)
+            p.wait_for_function("() => document.querySelector('#lanternChatDrawer')"
+                                ".classList.contains('autohide-collapsed')")
+            p.wait_for_timeout(350)
+            g = self.bot_geometry(p)
+            self.assertGreaterEqual(g["drawer"]["x"], vw - 4, f"REG-BOT-AUTOHIDE collapsed {g}")
+            self.assertFalse(p.locator(".lantern-chat-fab").evaluate(
+                "e => e.classList.contains('hidden-when-open')"), "REG-BOT-AUTOHIDE fab back")
+            # FAB hover unhides; pin (auto-hide off) restores push on desktop.
+            # Raw mouse move: locator.hover() retries forever because the
+            # unhidden drawer legitimately covers the FAB mid-hover.
+            p.mouse.move(g["fab"]["x"] + g["fab"]["w"] / 2,
+                         g["fab"]["y"] + g["fab"]["h"] / 2, steps=5)
+            p.wait_for_function("() => !document.querySelector('#lanternChatDrawer')"
+                                ".classList.contains('autohide-collapsed')")
+            p.wait_for_timeout(350)
+            p.locator("#lcAutoHideBtn").click()
+            p.wait_for_function("() => !document.body.classList.contains('lantern-chat-autohide')")
+            p.wait_for_timeout(350)
+            g = self.bot_geometry(p)
+            self.assertLessEqual(g["top"]["right"], g["drawer"]["x"] + 2,
+                                 f"REG-BOT-PIN push restored (phone side-push too) {g}")
         # Close: drawer gone, padding released.
         p.locator("#lcCloseBtn").click()
         p.wait_for_function("() => !document.body.classList.contains('lantern-chat-open')")

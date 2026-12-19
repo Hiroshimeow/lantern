@@ -1651,7 +1651,6 @@ body.panel-file-focused #subToolbar #previewPaneBtn{display:none!important}
   .md-shared-btn{padding:0 5px!important;font-size:11px}
 }
 @media (max-width:560px){
-  #favoritesBtn{display:none!important}
   .address-wrap{min-width:0}
 }
 
