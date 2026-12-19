@@ -10,6 +10,7 @@ class BotDrawerPhoneStatic(unittest.TestCase):
         block = CSS.split("REG-BOT-DRAWER-PHONE")[1]
         self.assertIn("@media (max-width: 480px)", block)
         self.assertIn("width: 100vw !important", block)
+        self.assertIn(":not(.lantern-chat-standalone) .lantern-chat-drawer", block)
         self.assertIn("margin-right: 0", block)
         self.assertIn("width: 100dvw", block)
 
