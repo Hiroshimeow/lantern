@@ -31,7 +31,13 @@ class _Fake(BaseHTTPRequestHandler):
         if mode == "html":
             body = b"<html>router login</html>"
             self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
-        body = json.dumps({"ok": True, "name": "fake"}).encode()
+        payload = {"ok": True, "name": "fake"}
+        if mode == "old-gpu":      # a build from before /api/health listed every GPU
+            payload["gpu"] = {"name": "X"}
+            if self.path == "/api/sysstats":
+                payload = {"gpus": [{"index": i, "name": "X", "utilPercent": 5.0, "vramUsedGb": 1.0,
+                                     "vramTotalGb": 11.0, "vramPercent": 9.1, "tempC": 30.0} for i in range(4)]}
+        body = json.dumps(payload).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
@@ -115,6 +121,19 @@ class ProbeTests(unittest.TestCase):
         self.assertLess(time.monotonic() - t, 1.6, "3 slow machines must not take 3x")
         self.assertEqual([o["id"] for o in out], ["m0", "m1", "m2", "dead"])
         self.assertTrue(all(o["state"] == "offline" for o in out))
+
+    def test_reg_every_gpu_is_reported_even_by_an_older_build(self):
+        """REG-MULTI-GPU: four GPUs used to show as one, without VRAM."""
+        _Fake.mode = "old-gpu"
+        r = health.probe_cached("g", self.url, "", allow_loopback=True)
+        self.assertEqual([g["index"] for g in r["data"]["gpus"]], [0, 1, 2, 3])
+        self.assertEqual((r["data"]["gpus"][3]["vramTotalGb"], r["data"]["gpus"][3]["percent"]), (11.0, 5.0))
+
+    def test_access_says_how_the_machine_lets_us_in(self):
+        self.assertEqual(health.probe_cached("a", self.url, "", allow_loopback=True)["access"], "trusted")
+        self.assertEqual(health.probe_cached("b", self.url, "good", allow_loopback=True)["access"], "paired")
+        _Fake.mode = "auth"
+        self.assertEqual(health.probe_cached("c", self.url, "", allow_loopback=True)["access"], "none")
 
     def test_probe_cache_shares_results(self):
         a = health.probe_cached("k", self.url, "good", allow_loopback=True)

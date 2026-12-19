@@ -236,7 +236,7 @@ class MachineRegistry:
             self._machines = snapshot
             raise
 
-    def add(self, name: Any, url: Any) -> Dict[str, Any]:
+    def add(self, name: Any, url: Any, *, device_id: str = "", fingerprint: str = "") -> Dict[str, Any]:
         clean_name = _clean_name(name)
         clean_url = normalize_url(url, allow_loopback=self.allow_loopback)
         with self._lock, self._rollback():
@@ -245,7 +245,8 @@ class MachineRegistry:
             if any(m.url == clean_url for m in self._machines.values()):
                 raise RegistryError("machine already registered")
             machine_id = self._new_id(clean_name)
-            machine = Machine(id=machine_id, name=clean_name, url=clean_url, added_at=time.time())
+            machine = Machine(id=machine_id, name=clean_name, url=clean_url, added_at=time.time(),
+                              device_id=str(device_id), fingerprint=str(fingerprint))
             self._machines[machine_id] = machine
             self._save()
             return machine.public()

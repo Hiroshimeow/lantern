@@ -39,6 +39,14 @@ class HeaderTests(unittest.TestCase):
         self.assertNotIn("USER-A-TOKEN", " ".join(out.values()))
         self.assertEqual(out["Range"], "bytes=0-9")
 
+    def test_dashboard_assets_come_from_the_hub(self):
+        html = (b'<head></head><script src="/static/dashboard.js?v=1"></script>'
+                b'<link href="/static/gallery_workspace.css?v=2"><script src="/static/gallery_app.js?v=3"></script>')
+        out = p.rewrite_html(html, "b")
+        self.assertIn(b'src="/static/dashboard.js"', out)
+        self.assertIn(b'href="/static/gallery_workspace.css"', out)
+        self.assertIn(b'src="/m/b/static/gallery_app.js?v=3"', out)
+
     def test_via_cannot_be_spoofed_by_client(self):
         out = p.request_headers({"X-Lantern-Via": "evil"}, token="t", via="a1", cookies="")
         self.assertEqual(out["X-Lantern-Via"], "a1")

@@ -579,8 +579,8 @@ class RelayWiringBrowserE2E(unittest.TestCase):
         admin.set_default_timeout(20000)
         admin.on("dialog", lambda d: d.accept())
         admin.goto(s.admin_base + "/", wait_until="domcontentloaded")
-        admin.wait_for_selector("#workspaceBtn")
-        admin.locator("#workspaceBtn").click()
+        admin.wait_for_function("() => Boolean(window.LanternDashboard && window.LanternWorkspace)")
+        admin.evaluate("() => window.LanternWorkspace.openAccess()")
         admin.wait_for_selector("#accessIssueBtn")
         self.assertIn("admin", admin.locator("#accessRole").inner_text())
         admin.locator("#accessIssueBtn").click()
@@ -611,10 +611,10 @@ class RelayWiringBrowserE2E(unittest.TestCase):
         phone.locator("#pairStatus a").click()
         phone.wait_for_selector('.card[data-rel="alpha.txt"]', timeout=20000)
         # Paired-read shell: workspace panel shows the role.
-        phone.locator("#workspaceBtn").click()
+        phone.evaluate("() => window.LanternWorkspace.openAccess()")
         phone.wait_for_selector("#accessUnlockBtn")
         self.assertIn("paired-read", phone.locator("#accessRole").inner_text())
-        phone.locator("#workspaceBtn").click()  # close panel
+        phone.keyboard.press("Escape")  # close the dashboard
         # Write is refused before unlock.
         denied = phone.evaluate(
             """async () => {

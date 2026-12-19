@@ -73,13 +73,13 @@ class ProxyWebSocketTests(unittest.TestCase):
             s.shutdown(); s.server_close()
         self.temp.cleanup()
 
-    def handshake(self, path, extra=""):
+    def handshake(self, path, extra="", auth="USER-TOKEN"):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=5)
         key = base64.b64encode(b"0123456789abcdef").decode()
         sock.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                       f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://lantern.hcu-lab.me\r\n"
                       f"Cookie: lantern_device=USER-A; m_{self.mid}__lantern_access_session=SB\r\n"
-                      f"Authorization: Bearer USER-TOKEN\r\n{extra}\r\n").encode())
+                      f"Authorization: Bearer {auth}\r\n{extra}\r\n").encode())
         buf = b""
         while b"\r\n\r\n" not in buf:
             piece = sock.recv(4096)
@@ -96,7 +96,7 @@ class ProxyWebSocketTests(unittest.TestCase):
         self.assertTrue(seen.startswith("GET /ws?v=2 HTTP/1.1"))
         self.assertIn("Authorization: Bearer B-TOKEN", seen)
         self.assertIn(f"Origin: {self.burl}", seen)
-        self.assertIn("X-Lantern-Via:", seen)
+        self.assertNotIn("X-Lantern-Via:", seen)       # the user is admin on this machine
         self.assertIn("Cookie: lantern_access_session=SB", seen)
         for leaked in ("USER-TOKEN", "USER-A", "hcu-lab.me"):
             self.assertNotIn(leaked, seen)
@@ -105,6 +105,15 @@ class ProxyWebSocketTests(unittest.TestCase):
         sock.sendall(b"again")
         self.assertEqual(sock.recv(64), b"AGAIN")
         sock.close()
+
+    def test_relayed_user_is_announced_to_the_target(self):
+        from tests.test_relay_access import make_controller, pair_device
+        self.app.access = make_controller()
+        token = pair_device(self.app.access)
+        sock, head = self.handshake(f"/m/{self.mid}/ws", "X-Lantern-Via: x\r\n", auth=token)
+        sock.close()
+        self.assertIn(b" 101 ", head[:20])
+        self.assertIn("X-Lantern-Via: hostdev1", _FakeB.last_request)
 
     def test_refused_by_target_is_reported_not_upgraded(self):
         _FakeB.refuse = True

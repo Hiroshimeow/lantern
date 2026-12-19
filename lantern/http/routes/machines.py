@@ -11,9 +11,9 @@ import http.client
 
 from lantern.filesystem import BadRequest
 from lantern.machines import health, outbound, proxy
-from lantern.machines.pairing_client import PairingSessions, finish_pairing, start_pairing
+from lantern.machines.pairing_client import PairingSessions, connect, finish_connect
 from lantern.machines.registry import RegistryError
-from lantern.relay_access import fingerprint as _fingerprint
+from lantern.relay_access import ROLE_ADMIN, fingerprint as _fingerprint
 
 
 class MachinesRoutes:
@@ -26,7 +26,7 @@ class MachinesRoutes:
     MAX_REWRITE_BODY = 8 * 1024 * 1024
 
     def proxy_machine(self, method: str) -> None:
-        """Serve ``/m/<id>/...`` by relaying to a registered, paired machine."""
+        """Serve ``/m/<id>/...`` by relaying to a registered machine."""
         try:
             parsed = proxy.parse_proxy_path(self.path)
         except proxy.ProxyPathError as exc:
@@ -39,10 +39,16 @@ class MachinesRoutes:
         if machine is None:
             return self.send_json(404, {"error": "unknown machine"})
         token = registry.token_for(machine_id)
-        if not machine["paired"] or not token:
+        ctrl = getattr(self.app, "access", None)
+        # An admin here (localhost/Tailscale) could open the target directly,
+        # so the target applies its own rule to this machine's address.  Anyone
+        # else is announced as relayed, which the target never treats as admin.
+        admin = ctrl is None or self._access_decision.role == ROLE_ADMIN
+        via = "" if admin else ctrl.host_device_id or "lantern-proxy"
+        if not token and not admin:
             return self.send_json(409, {"error": "machine is not paired", "machine": machine_id})
         if method == "GET" and "websocket" in (self.headers.get("Upgrade") or "").lower():
-            return self._proxy_websocket(machine, token, upstream_path)
+            return self._proxy_websocket(machine, token, via, upstream_path)
         length = 0
         if method == "POST":
             if self.headers.get("Transfer-Encoding"):
@@ -53,8 +59,6 @@ class MachinesRoutes:
                 return self.send_json(400, {"error": "bad Content-Length"})
             if length < 0:
                 return self.send_json(400, {"error": "bad Content-Length"})
-        ctrl = getattr(self.app, "access", None)
-        via = (ctrl.host_device_id if ctrl else "") or "lantern-proxy"
         headers = proxy.request_headers(
             self.headers, token=token, via=via,
             cookies=proxy.map_request_cookies(self.headers.get("Cookie", ""), machine_id))
@@ -102,12 +106,12 @@ class MachinesRoutes:
         finally:
             stream.close()
 
-    def _proxy_websocket(self, machine, token: str, upstream_path: str) -> None:
+    def _proxy_websocket(self, machine, token: str, via: str, upstream_path: str) -> None:
         """Tunnel a browser WebSocket to the target.  Frames are opaque to us.
 
         The handshake is rebuilt (never copied) so the user's credentials and
         Origin do not reach the target; the target sees its own origin plus
-        this machine's token and ``X-Lantern-Via``.  After ``101`` the two
+        this machine's token and, for a relayed user, ``X-Lantern-Via``.  After ``101`` the two
         sockets are joined byte for byte.
         """
         import select
@@ -127,11 +131,13 @@ class MachinesRoutes:
         except OSError as exc:
             return self.send_json(502, {"error": "machine unreachable", "detail": type(exc).__name__})
         upstream = conn.sock
-        ctrl = getattr(self.app, "access", None)
         lines = [f"GET {upstream_path} HTTP/1.1", f"Host: {parts.netloc}", "Upgrade: websocket",
                  "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13",
-                 f"Origin: {machine['url']}", f"Authorization: Bearer {token}",
-                 f"X-Lantern-Via: {(ctrl.host_device_id if ctrl else '') or 'lantern-proxy'}"]
+                 f"Origin: {machine['url']}"]
+        if token:
+            lines.append(f"Authorization: Bearer {token}")
+        if via:
+            lines.append(f"X-Lantern-Via: {via}")
         protocol = self.headers.get("Sec-WebSocket-Protocol")
         if protocol:
             lines.append(f"Sec-WebSocket-Protocol: {protocol}")
@@ -201,6 +207,8 @@ class MachinesRoutes:
             results = health.probe_all(machines, registry.token_for)
             return self.send_json(200, {"checkedAt": results[0]["checkedAt"] if results else None,
                                         "machines": results})
+        if path == "/api/machines/self":
+            return self.api_health()      # this machine, even from a page of another one
         if path == "/api/machines":
             return self.send_json(200, {"machines": registry.list()})
         if path == "/api/machines/export":
@@ -222,21 +230,20 @@ class MachinesRoutes:
         registry = self._machines()
         data = self.read_json()
         try:
-            if route == "/api/machines/add":
-                return self.send_json(200, {"ok": True, "machine": registry.add(data.get("name"), data.get("url"))})
+            if route == "/api/machines/connect":
+                ctrl = getattr(self.app, "access", None)
+                return self.send_json(200, dict(connect(
+                    registry, self._pair_sessions(), data.get("url"), data.get("name"), data.get("code"),
+                    own_device_id=ctrl.host_device_id if ctrl else "",
+                    device_name=(ctrl.config.device_name if ctrl else "") or self.app.config.title), ok=True))
+            if route == "/api/machines/connect/finish":
+                return self.send_json(200, dict(finish_connect(
+                    registry, self._pair_sessions(), str(data.get("pairing_id", ""))), ok=True))
             if route == "/api/machines/update":
                 return self.send_json(200, {"ok": True, "machine": registry.update(
                     str(data.get("id", "")), name=data.get("name"), url=data.get("url"), route=data.get("route"))})
             if route == "/api/machines/remove":
                 return self.send_json(200, {"ok": registry.remove(str(data.get("id", "")))})
-            if route == "/api/machines/pair/start":
-                started = start_pairing(registry, self._pair_sessions(), str(data.get("id", "")),
-                                        str(data.get("code", "")),
-                                        device_name=self.app.config.title or "Lantern machine")
-                return self.send_json(200, dict(started, ok=True))
-            if route == "/api/machines/pair/finish":
-                return self.send_json(200, dict(finish_pairing(
-                    registry, self._pair_sessions(), str(data.get("id", ""))), ok=True))
             if route == "/api/machines/import":
                 return self.send_json(200, dict(registry.import_machines(data), ok=True))
         except RegistryError as exc:

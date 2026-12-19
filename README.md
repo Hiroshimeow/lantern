@@ -200,15 +200,18 @@ Restart Lantern, then open `http://SERVER-LAN-IP:9999` from another device (or y
 
 ### 🖥️ Several machines: Dashboard and pairing
 
-Open **Dashboard** (next to the tree expand buttons) to see every paired machine with CPU, RAM, temperature and GPU (GPU shows only when the machine has one). Phones get the same list in a full-screen view.
+Open **Dashboard** (in the folder tree header, or from the ⚙ menu) to see every machine with CPU, RAM, disk and each GPU with its VRAM and temperature. Clicking the CPU/RAM pill in the status line opens a small list of the same machines.
+
+Clicking a machine opens it **inside the Lantern you are using**, at `/m/<id>/`. The address bar stays on your machine, the Dashboard still lists all your machines, and files, terminal and bot go through your server.
 
 To add a machine:
 
-1. Start Lantern on the other machine bound to a reachable address (`host: "0.0.0.0"` or its Tailscale IP). Loopback addresses (`127.0.0.1`) are rejected.
-2. In **Dashboard → Add machine**, enter the machine's origin (for example `http://192.168.1.20:9999`), a name, and the pairing code issued on that machine.
-3. Approve the request on the target machine, then press **Check approval** here.
+1. Start Lantern on the other machine on a reachable address (`host: "0.0.0.0"` or its Tailscale IP). `127.0.0.1` is rejected.
+2. In **Dashboard → Add machine**, enter its address, for example `100.64.0.5:9999`.
+   - **Tailscale:** the other machine already trusts your tailnet, so it is added at once with no code.
+   - **LAN or anything else:** it asks for a pairing code. On the other machine open **Dashboard → Access → Create pairing code**, type the code here, then approve the request there. A wrong code adds nothing.
 
-Each machine has a route: `auto`, `direct`, or `via A` (traffic goes through this server at `/m/<id>/`, useful from outside the tailnet). The registry is stored on the server you are using, not in the browser. The older Workspace chip keeps working in parallel; the two are independent.
+The other machine always decides what is allowed. If you are an admin here (localhost or Tailscale), it judges this machine's own address. Anyone else using your Lantern is passed on as a relayed device and is never treated as admin there. The machine list is stored on the server, not in the browser.
 
 ### 🔐 Security: the joke ends here
 

@@ -19,7 +19,8 @@ from tests.test_file_mutation_http import _MutationApp
 class MachinesScopeTests(unittest.TestCase):
     def test_scopes(self):
         self.assertEqual(required_scope("GET", "/api/machines"), READ)
-        for method, path in (("GET", "/api/machines/export"), ("POST", "/api/machines/add"),
+        for method, path in (("GET", "/api/machines/export"), ("POST", "/api/machines/connect"),
+                             ("POST", "/api/machines/connect/finish"),
                              ("POST", "/api/machines/update"), ("POST", "/api/machines/remove"),
                              ("POST", "/api/machines/import")):
             self.assertEqual(required_scope(method, path), SECURITY_ADMIN, (method, path))
@@ -55,9 +56,7 @@ class MachinesHTTPTests(unittest.TestCase):
                 return exc.code, json.loads(exc.read().decode())
 
     def test_crud_roundtrip_never_returns_a_token(self):
-        status, body = self.call("POST", "/api/machines/add", {"name": "B", "url": "b:9999"})
-        self.assertEqual(status, 200, body)
-        mid = body["machine"]["id"]
+        mid = self.app.machines.add("B", "b:9999")["id"]
         self.app.machines.mark_paired(mid, token="TOP-SECRET", fingerprint="f", device_id="d")
         status, body = self.call("GET", "/api/machines")
         self.assertEqual(status, 200)
@@ -72,14 +71,14 @@ class MachinesHTTPTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/machines")[1]["machines"], [])
 
     def test_bad_input_is_400_and_registry_unchanged(self):
-        for payload in ({"name": "x", "url": "http://127.0.0.1:9999"}, {"name": "", "url": "b:9999"},
+        for payload in ({"name": "x", "url": "http://127.0.0.1:9999"}, {"name": "x", "url": ""},
                         {"name": "x", "url": "http://169.254.169.254"}, {"name": "x", "url": "ftp://b"}):
-            status, body = self.call("POST", "/api/machines/add", payload)
+            status, body = self.call("POST", "/api/machines/connect", payload)
             self.assertEqual(status, 400, (payload, body))
         self.assertEqual(self.app.machines.list(), [])
 
     def test_import_export(self):
-        self.call("POST", "/api/machines/add", {"name": "B", "url": "b:9999"})
+        self.app.machines.add("B", "b:9999")
         exported = self.call("GET", "/api/machines/export")[1]
         status, body = self.call("POST", "/api/machines/import", exported)
         self.assertEqual((status, body["added"], body["skipped"]), (200, 0, 1))
@@ -114,11 +113,12 @@ class HealthRoutesTests(MachinesHTTPTests):
         self.assertNotIn("TOP-SECRET", json.dumps(body))
 
 
-class PairRoutesTests(MachinesHTTPTests):
-    def test_pair_routes_are_admin_only_scope_and_validate(self):
-        self.assertEqual(required_scope("POST", "/api/machines/pair/start"), SECURITY_ADMIN)
-        self.assertEqual(required_scope("POST", "/api/machines/pair/finish"), SECURITY_ADMIN)
-        status, body = self.call("POST", "/api/machines/pair/start", {"id": "nope", "code": "x"})
-        self.assertEqual(status, 400, body)
-        status, body = self.call("POST", "/api/machines/pair/finish", {"id": "nope"})
-        self.assertEqual(status, 400, body)
+class SelfHealthTests(MachinesHTTPTests):
+    def test_self_is_this_machines_health(self):
+        self.assertEqual(required_scope("GET", "/api/machines/self"), READ)
+        status, body = self.call("GET", "/api/machines/self")
+        self.assertEqual(status, 200)
+        self.assertIn("cpu", body); self.assertIsInstance(body["gpus"], list)
+
+    def test_finish_of_an_unknown_pairing_is_expired(self):
+        self.assertEqual(self.call("POST", "/api/machines/connect/finish", {"pairing_id": "x"})[1]["status"], "expired")

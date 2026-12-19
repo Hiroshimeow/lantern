@@ -228,12 +228,10 @@ class MdEditRegressionsE2E(unittest.TestCase):
                           " return d ? getComputedStyle(d).display : null; }")
 
     def test_workspace_chip_never_covers_an_open_document(self):
-        for width, height in ((900, 900), (390, 844)):
+        # The owner had the floating chip removed altogether (2026-12-19).
+        for width, height in ((1600, 950), (900, 900), (390, 844)):
             p, frame, _ = self.open_edit(width, height)
-            self.assertEqual(self._dock_display(p), "none",
-                             f"{width}px: the floating Workspace chip covers the document margin")
-        p, frame, _ = self.open_edit(1600, 950)
-        self.assertNotEqual(self._dock_display(p), "none", "desktop keeps the chip (the tree sits beside it)")
+            self.assertIsNone(self._dock_display(p), f"{width}px: a floating Workspace chip is back")
 
     def test_editor_block_gap_is_compact(self):
         p, frame, _ = self.open_edit(1600, 950)

@@ -1,4 +1,7 @@
-"""REG-DASHBOARD-OPEN: real Explorer clicks in an isolated Lantern process."""
+"""REG-DASH-*: the Dashboard, the tray popover and the machine chip in a real browser.
+
+Every /api/machines* answer is mocked; the Lantern process itself is isolated.
+"""
 import os
 import subprocess
 from pathlib import Path
@@ -23,6 +26,60 @@ def evidence_directory():
     return path
 
 
+def gpu(index, name, vram_used, vram_total, percent=40, temp=60):
+    return {'index': index, 'name': name, 'percent': percent, 'vramUsedGb': vram_used,
+            'vramTotalGb': vram_total, 'vramPercent': vram_used / vram_total * 100, 'tempC': temp}
+
+
+FOUR_GPUS = [gpu(i, f'RTX {i}', 10 + i, 24) for i in range(4)]
+HEALTH = {
+    'name': 'Hub', 'cpu': {'percent': 18, 'cores': 8}, 'ram': {'percent': 59, 'usedGb': 18.6, 'totalGb': 31.6},
+    'disk': {'percent': 91, 'usedGb': 900, 'totalGb': 1000}, 'gpus': [],
+}
+
+
+def online(mid, **data):
+    return {'id': mid, 'state': 'online', 'access': 'trusted', 'data': {**HEALTH, **data}}
+
+
+class FakeHub:
+    """Answers /api/machines* the way the hub does; records every POST."""
+
+    def __init__(self, machines, health=None, connect=None):
+        self.machines = machines
+        self.health = health or {}
+        self.connect = connect or (lambda body: {'status': 'added', 'machine': {}})
+        self.finish = lambda body: {'status': 'pending'}
+        self.calls = []
+
+    def __call__(self, route):
+        url = route.request.url
+        path = url.split('/api/machines', 1)[1].split('?')[0]
+        if path == '/self':
+            return route.fulfill(json=HEALTH)
+        if path == '/health':
+            mid = url.split('ids=')[1]
+            return route.fulfill(json={'machines': [self.health.get(mid) or online(mid)]})
+        if path == '':
+            return route.fulfill(json={'machines': [dict(m) for m in self.machines]})
+        body = route.request.post_data_json
+        self.calls.append((path, body))
+        if path == '/update':
+            next(m for m in self.machines if m['id'] == body['id'])['name'] = body['name']
+            return route.fulfill(json={'ok': True})
+        if path == '/remove':
+            self.machines[:] = [m for m in self.machines if m['id'] != body['id']]
+            return route.fulfill(json={'ok': True})
+        result = (self.connect if path == '/connect' else self.finish)(body)
+        if isinstance(result, tuple):
+            return route.fulfill(status=result[0], json=result[1])
+        route.fulfill(json=result)
+
+
+def peer(mid='peer', name='Peer', url='http://fixture-peer.invalid'):
+    return {'id': mid, 'name': name, 'url': url, 'paired': True}
+
+
 @unittest.skipUnless(os.environ.get('LANTERN_E2E') == '1', 'set LANTERN_E2E=1')
 class DashboardBrowserTest(unittest.TestCase):
     @classmethod
@@ -30,287 +87,175 @@ class DashboardBrowserTest(unittest.TestCase):
         fixtures.ClickControlsRegE2E.setUpClass.__func__(cls)
         cls.addClassCleanup(fixtures.ClickControlsRegE2E.tearDownClass.__func__, cls)
 
-    def test_reg_dashboard_open(self):
+    def new_page(self, hub, width=1280, height=844):
+        context = self.browser.new_context(viewport={'width': width, 'height': height}, service_workers='block')
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.dialogs = []
+        page.on('dialog', lambda d: (page.dialogs.append(d.type), d.dismiss()))
+        page.route(lambda url: '/api/machines' in url, hub)
+        page.goto(self.base + '/')
+        return page
+
+    def open_dashboard(self, hub, width=1280, height=844):
+        page = self.new_page(hub, width, height)
+        page.evaluate('window.LanternDashboard.open()')
+        return page
+
+    def card(self, page, name):
+        return page.locator('.mc').filter(has_text=name)
+
+    def test_reg_dashboard_cards_and_screens(self):
+        hub = FakeHub([peer('quad', 'Quad box'), peer('plain', 'Plain box'), peer('twin', 'Plain box', 'http://twin.invalid')])
+        hub.health = {'quad': online('quad', gpus=FOUR_GPUS)}
         for width in (1600, 900, 390):
-            with self.subTest(width=width), self.browser.new_context(viewport={'width': width, 'height': 844}) as context:
-                page = context.new_page()
-                page.goto(self.base + '/')
-                button = page.locator('#dashboardOpenBtn')
-                self.assertGreaterEqual(button.bounding_box()['height'], 40)
-                self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
-                button.click()
-                dialog = page.get_by_role('dialog', name='Dashboard')
-                self.assertTrue(dialog.is_visible())
-                dialog.get_by_text('Online', exact=True).wait_for()
-                self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth'))
+            with self.subTest(width=width):
+                page = self.open_dashboard(hub, width)
+                self.card(page, 'Quad box').locator('.mc-gpu').first.wait_for()
+                self.assertEqual(self.card(page, 'Quad box').locator('.mc-gpu').count(), 4)
+                self.assertEqual(self.card(page, 'Plain box').first.locator('.mc-gpu').count(), 0)
+                self.assertIn('twin.invalid', page.locator('.mc').nth(3).inner_text())
+                self.assertTrue(page.evaluate('document.getElementById("dashboardScreen").scrollWidth <= innerWidth'))
                 if directory := evidence_directory():
                     page.screenshot(path=str(directory / f'dashboard-{width}.png'))
-                dialog.get_by_role('button', name='Close').click()
-                self.assertFalse(dialog.is_visible())
-                self.assertTrue(button.is_visible())
-                pill = page.locator('#machinePill')
-                identity = page.request.get(self.base + '/api/identity').json()
-                self.assertEqual(pill.inner_text(), identity['name'])
-                self.assertGreaterEqual(pill.bounding_box()['height'], 40)
+
+    def test_reg_dashboard_every_gpu_with_vram_is_shown(self):
+        hub = FakeHub([peer('quad', 'Quad box')])
+        hub.health = {'quad': online('quad', gpus=FOUR_GPUS, tempC=None)}
+        page = self.open_dashboard(hub)
+        card = self.card(page, 'Quad box')
+        card.locator('.mc-gpu').first.wait_for()
+        text = card.inner_text()
+        for index in range(4):
+            self.assertIn(f'GPU {index}', text)
+            self.assertIn(f'{10 + index}.0 / 24.0 GB', text)
+        self.assertIn('18.6 / 31.6 GB', text)
+        self.assertNotIn('\u2014', text)
+        self.assertNotIn('Route', page.locator('#dashboardScreen').inner_text())
+        local = page.locator('.mc.is-local')
+        local.locator('.mc-bar').first.wait_for()
+        self.assertEqual(local.locator('.mc-gpu').count(), 0)
+        self.assertEqual(local.locator('.mc-tag').inner_text(), 'This machine')
+        self.assertEqual(local.locator('.mc-bar i.bad').count(), 1)  # disk 91%
+
+    def test_reg_dashboard_opening_stays_on_origin(self):
+        hub = FakeHub([peer('peer', 'Peer'), peer('locked', 'Locked', 'http://locked.invalid')])
+        hub.health = {'locked': {'id': 'locked', 'state': 'auth', 'access': 'none', 'data': {}}}
+        page = self.open_dashboard(hub)
+        page.context.route(self.base + '/m/peer/', lambda route: route.fulfill(body='proxied'))
+        self.card(page, 'Locked').locator('.mc-code').wait_for()
+        self.card(page, 'Locked').locator('.mc-open').click()
+        self.assertIn('pairing code', self.card(page, 'Locked').locator('.mc-code').inner_text())
+        self.assertEqual(page.url, self.base + '/')
+        self.card(page, 'Peer').locator('.mc-open').click()
+        page.wait_for_url(self.base + '/m/peer/', timeout=5000)
+
+    def test_reg_dashboard_wrong_code_adds_nothing(self):
+        hub = FakeHub([], connect=lambda body: (400, {'error': 'Pairing code was not accepted'})
+                      if body.get('code') else {'status': 'code_required', 'remote_name': 'Remote'})
+        page = self.open_dashboard(hub)
+        page.get_by_role('button', name='Add machine').click()
+        page.get_by_label('Address').fill('100.1.2.3:9999')
+        page.get_by_role('button', name='Add', exact=True).click()
+        page.locator('#dashboardAdd .cs-status').get_by_text('Dashboard > Access > Create pairing code').wait_for()
+        page.locator('#dashboardAddForm').get_by_label('Pairing code').fill('WRONG')
+        page.get_by_role('button', name='Add', exact=True).click()
+        page.locator('#dashboardAdd .cs-status').get_by_text('Pairing code was not accepted').wait_for()
+        self.assertEqual(hub.calls[0], ('/connect', {'url': 'http://100.1.2.3:9999'}))
+        self.assertEqual(hub.calls[1], ('/connect', {'url': 'http://100.1.2.3:9999', 'code': 'WRONG'}))
+        self.assertEqual(hub.machines, [])
+        self.assertEqual(page.locator('.mc').count(), 1)
+
+    def test_reg_dashboard_trusted_add_and_pending_approval(self):
+        hub = FakeHub([])
+        page = self.open_dashboard(hub)
+        page.get_by_role('button', name='Add machine').click()
+        page.get_by_label('Address').fill('http://100.1.2.3:9999')
+        page.get_by_label('Name (optional)').fill('Lab')
+        page.get_by_role('button', name='Add', exact=True).click()
+        page.get_by_text('joined through the trusted network', exact=False).wait_for()
+        self.assertEqual(hub.calls[-1], ('/connect', {'url': 'http://100.1.2.3:9999', 'name': 'Lab'}))
+        answers = iter([{'status': 'pending'}, {'status': 'paired'}])
+        hub.connect = lambda body: {'status': 'pending', 'pairing_id': 'p1', 'remote_name': 'Remote', 'fingerprint': 'ab:cd'}
+        hub.finish = lambda body: next(answers)
+        page.get_by_label('Address').fill('100.1.2.4')
+        page.get_by_role('button', name='Add', exact=True).click()
+        page.get_by_text('Waiting for approval on Remote').wait_for()
+        self.assertTrue(page.get_by_role('button', name='Cancel').is_visible())
+        self.assertEqual(page.get_by_role('button', name='Check approval').count(), 0)
+        page.get_by_text('Paired and added.').wait_for(timeout=9000)
+        self.assertEqual([c for c in hub.calls if c[0] == '/connect/finish'][0][1], {'pairing_id': 'p1'})
+
+    def test_reg_dashboard_rename_and_remove_survive_a_poll(self):
+        hub = FakeHub([peer('peer', 'Peer')])
+        page = self.open_dashboard(hub)
+        card = self.card(page, 'Peer')
+        card.locator('.mc-open').wait_for()
+        card.get_by_role('button', name='Machine actions').click()
+        card.get_by_role('button', name='Rename').click()
+        field = card.get_by_label('Machine name')
+        field.fill('Half typed')
+        if directory := evidence_directory():
+            page.screenshot(path=str(directory / 'rename.png'))
+        for _ in range(2):  # a poll re-render must not touch the open editor
+            with page.expect_request('**/api/machines/health?ids=peer'):
+                page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        self.assertEqual(field.input_value(), 'Half typed')
+        self.assertTrue(field.is_visible())
+        field.fill('Renamed')
+        card.get_by_role('button', name='Save').click()
+        self.card(page, 'Renamed').locator('.mc-name').wait_for()
+        self.assertIn(('/update', {'id': 'peer', 'name': 'Renamed'}), hub.calls)
+        card = self.card(page, 'Renamed')
+        card.get_by_role('button', name='Remove').click()
+        self.assertEqual(hub.machines[0]['id'], 'peer')  # the first click only arms
+        card.get_by_role('button', name='Confirm remove').click()
+        self.card(page, 'Renamed').wait_for(state='detached')
+        self.assertEqual(hub.calls[-1], ('/remove', {'id': 'peer'}))
+        self.assertEqual(page.dialogs, [])
+
+    def test_reg_tray_popover_opens_from_the_pill(self):
+        hub = FakeHub([peer('quad', 'Quad box')])
+        hub.health = {'quad': online('quad', gpus=FOUR_GPUS)}
+        for width in (1280, 390):
+            with self.subTest(width=width):
+                page = self.new_page(hub, width)
+                page.context.route(self.base + '/m/quad/', lambda route: route.fulfill(body='proxied'))
+                pill = page.locator('#sysTelemetryPill')
                 pill.click()
-                self.assertTrue(dialog.is_visible())
+                popover = page.locator('#trayPopover')
+                popover.get_by_text('GPU3', exact=False).wait_for()
+                box, bar = popover.bounding_box(), page.locator('#statusBar').bounding_box()
+                self.assertLessEqual(box['y'] + box['height'], bar['y'] + 1)
+                self.assertGreaterEqual(box['x'], 0)
+                self.assertLessEqual(box['x'] + box['width'], width)
+                self.assertEqual(popover.locator('.tray-row').count(), 2)
+                if directory := evidence_directory():
+                    page.screenshot(path=str(directory / f'tray-{width}.png'))
+                page.keyboard.press('Escape')
+                self.assertEqual(popover.count(), 0)
+                pill.click()
+                page.mouse.click(5, 100)
+                self.assertEqual(popover.count(), 0)
+                pill.click()
+                popover.get_by_text('Quad box').click()
+                page.wait_for_url(self.base + '/m/quad/', timeout=5000)
 
-    def test_reg_dashboard_health_independent_and_visibility_gated(self):
-        with self.browser.new_context() as context:
-            page = context.new_page()
-            polls = []
-            blocked = []
-            origin = 'http://fixture-peer.invalid'
-            page.route('**/api/machines', lambda route: route.fulfill(json={'machines': [
-                {'id': 'slow', 'name': 'Slow peer', 'url': 'https://fixture-peer.invalid'},
-                {'id': 'fast', 'name': 'Fast peer', 'url': origin},
-            ]}))
-
-            def health(route):
-                polls.append(route.request.url)
-                if route.request.url.endswith('slow'):
-                    blocked.append(route)
-                else:
-                    route.fulfill(json={'machines': [{'state': 'online', 'data': {'cpu': {'percent': 0}}}]})
-
-            page.route('**/api/machines/health?ids=*', health)
-            page.goto(self.base)
-            page.evaluate("Object.defineProperty(document, 'visibilityState', {configurable: true, value: 'hidden'})")
-            page.locator('#dashboardOpenBtn').click()
-            self.assertEqual(polls, [])
-            page.evaluate("delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange'))")
-            fast = page.get_by_role('button', name='Fast peer', exact=False)
-            fast.get_by_text('0%').wait_for()
-            slow = page.get_by_role('button', name='Slow peer', exact=False)
-            self.assertTrue(slow.get_by_text('Checking').is_visible())
-            self.assertTrue(slow.get_by_text('Via A', exact=True).is_visible())
-            self.assertTrue(fast.get_by_text('Direct', exact=True).is_visible())
-            self.assertEqual(len(blocked), 1)
-            page.get_by_role('button', name='Close', exact=True).click()
-            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-            self.assertEqual(len(polls), 2)
-            page.route(f'{origin}/', lambda route: route.fulfill(body='Peer fixture'))
-            page.locator('#dashboardOpenBtn').click()
-            for route in blocked:
-                route.abort()
-            page.unroute('**/api/machines/health?ids=*')
-            fast.click()
-            page.wait_for_url(f'{origin}/', timeout=5000)
-
-    def test_reg_dashboard_pair_waits_for_approval(self):
-        with self.browser.new_context(viewport={'width': 390, 'height': 844}) as context:
-            page = context.new_page()
-            machine = {'id': 'peer', 'name': 'Fixture peer', 'url': 'https://fixture-peer.invalid', 'paired': False}
-            registry = []
-            statuses = iter(('pending', 'paired'))
-            calls = []
-
-            def machines(route):
-                action = route.request.url.split('/api/machines')[-1]
-                if not action:
-                    return route.fulfill(json={'machines': registry})
-                if action.startswith('/health'):
-                    return route.fulfill(json={'machines': []})
-                calls.append((action, route.request.post_data_json))
-                if action == '/add':
-                    registry.append(machine)
-                    return route.fulfill(json={'machine': machine})
-                if action == '/pair/start':
-                    return route.fulfill(json={'status': 'pending', 'remote_name': 'Fixture peer'})
-                if action == '/update':
-                    machine['name'] = route.request.post_data_json['name']
-                    return route.fulfill(json={'ok': True, 'machine': machine})
-                if action == '/remove':
-                    registry.clear()
-                    return route.fulfill(json={'ok': True})
-                status = next(statuses)
-                machine['paired'] = status == 'paired'
-                route.fulfill(json={'status': status})
-
-            page.route(lambda url: '/api/machines' in url, machines)
-            page.goto(self.base)
-            page.locator('#dashboardOpenBtn').click()
-            page.get_by_role('button', name='Add machine', exact=True).click()
-            if directory := evidence_directory():
-                page.screenshot(path=str(directory / 'dashboard-add-390.png'))
-            page.get_by_label('Address').fill(machine['url'])
-            page.get_by_label('Name', exact=True).fill(machine['name'])
-            page.get_by_label('Pairing code').fill('123456')
-            page.get_by_role('button', name='Request pairing').click()
-            page.get_by_text('Waiting for approval on Fixture peer', exact=False).wait_for()
-            self.assertEqual(calls[-1], ('/pair/start', {'id': 'peer', 'code': '123456'}))
-            check = page.get_by_role('button', name='Check approval')
-            check.click()
-            page.get_by_text('Still waiting for approval', exact=False).wait_for()
-            check.click()
-            page.get_by_text('Machine paired.', exact=True).wait_for()
-            page.get_by_role('button', name='Fixture peer', exact=False).wait_for()
-            page.get_by_text('Registered machines', exact=True).click()
-            row = page.get_by_role('listitem').filter(has_text='Fixture peer (Paired)')
-            page.once('dialog', lambda dialog: dialog.accept('Renamed peer'))
-            row.get_by_role('button', name='Rename').click()
-            page.get_by_text('Renamed peer (Paired)', exact=True).wait_for()
-            self.assertIn(('/update', {'id': 'peer', 'name': 'Renamed peer'}), calls)
-            page.once('dialog', lambda dialog: dialog.accept())
-            page.get_by_role('button', name='Revoke locally').click()
-            page.get_by_text('No registered machines.', exact=True).wait_for()
-            self.assertEqual(calls[-1], ('/remove', {'id': 'peer'}))
-
-    def test_reg_dashboard_route_selection_and_alignment(self):
-        with self.browser.new_context(viewport={'width': 1600, 'height': 844}, service_workers='block') as context:
-            page = context.new_page()
-            machine = {'id': 'peer', 'name': 'Route peer', 'url': 'http://fixture-peer.invalid', 'paired': False, 'route': 'auto'}
-            calls, blocked = [], []
-
-            def machines(route):
-                if route.request.url.endswith('/update'):
-                    body = route.request.post_data_json
-                    calls.append(body)
-                    if body['route'] == 'direct':
-                        return route.fulfill(status=500, json={'error': 'Could not save route'})
-                    machine['route'] = body['route']
-                    return route.fulfill(json={'ok': True, 'machine': machine})
-                if '/health?' in route.request.url:
-                    blocked.append(route)
-                    return
-                route.fulfill(json={'machines': [machine.copy()]})
-
-            page.route(lambda url: '/api/machines' in url, machines)
-            page.goto(self.base)
-            page.locator('#dashboardOpenBtn').click()
-            tile = page.get_by_role('button', name='Route peer', exact=False)
-            tile.get_by_text('Direct', exact=True).wait_for()
-            local = page.locator('.machine-tile').first
-            self.assertTrue(local.locator('.machine-metrics').get_by_text('This machine', exact=True).is_visible())
-            summary = page.get_by_text('Registered machines', exact=True)
-            self.assertAlmostEqual(summary.bounding_box()['x'], local.bounding_box()['x'], delta=1)
-            summary.click()
-            row = page.get_by_role('listitem').filter(has_text='Route peer')
-            select = row.get_by_label('Route')
-            self.assertEqual(select.input_value(), 'auto')
-            select.select_option('via_a')
-            tile.get_by_text('Via A', exact=True).wait_for(timeout=3000)
-            self.assertEqual(calls[-1], {'id': 'peer', 'route': 'via_a'})
-            tile.click()
-            page.get_by_text('Pair Route peer before opening it Via A.').wait_for()
-            select.select_option('direct')
-            page.get_by_text('Could not save route', exact=True).wait_for()
-            self.assertEqual(select.input_value(), 'via_a')
-            self.assertTrue(tile.get_by_text('Via A', exact=True).is_visible())
-            select.select_option('auto')
-            tile.get_by_text('Direct', exact=True).wait_for(timeout=3000)
-            self.assertEqual(calls[-1], {'id': 'peer', 'route': 'auto'})
-            for route in blocked:
-                route.abort()
-
-    def test_route_pending_survives_registry_rebuild(self):
-        for succeeds in (True, False):
-            with self.subTest(succeeds=succeeds), self.browser.new_context() as context:
+    def test_reg_machine_chip_inside_a_proxied_page(self):
+        for width in (1280, 390):
+            with self.subTest(width=width):
+                context = self.browser.new_context(viewport={'width': width, 'height': 844}, service_workers='block')
+                self.addCleanup(context.close)
                 page = context.new_page()
-                machine = {'id': 'peer', 'name': 'Peer', 'url': 'https://fixture-peer.invalid', 'paired': True, 'route': 'auto'}
-                pending = []
-
-                def machines(route):
-                    if route.request.url.endswith('/update'):
-                        pending.append(route)
-                    elif '/health?' in route.request.url:
-                        route.fulfill(json={'machines': [{'state': 'online', 'data': {}}]})
-                    else:
-                        route.fulfill(json={'machines': [machine.copy()]})
-
-                page.route(lambda url: '/api/machines' in url, machines)
-                page.goto(self.base)
-                page.locator('#dashboardOpenBtn').click()
-                page.get_by_role('button', name='Peer', exact=False).get_by_text('Online').wait_for()
-                page.get_by_text('Registered machines', exact=True).click()
-                with page.expect_request('**/api/machines/update'):
-                    page.get_by_label('Route', exact=True).select_option('direct')
-                for _ in range(100):
-                    if pending:
-                        break
-                    page.wait_for_timeout(20)
-                self.assertEqual(len(pending), 1)
-                machine['name'] = 'Renamed peer'
-                page.get_by_role('button', name='Close', exact=True).click()
-                page.locator('#dashboardOpenBtn').click()
-                row = page.get_by_role('listitem').filter(has_text='Renamed peer')
-                row.wait_for()
-                select = row.get_by_label('Route')
-                self.assertEqual(select.input_value(), 'direct')
-                self.assertTrue(select.is_disabled())
-                if succeeds:
-                    machine['route'] = 'direct'
-                    pending[0].fulfill(json={'ok': True, 'machine': machine.copy()})
-                    page.get_by_text('Route saved.', exact=True).wait_for()
-                    self.assertEqual(select.input_value(), 'direct')
-                else:
-                    pending[0].fulfill(status=500, json={'error': 'Save failed'})
-                    page.get_by_text('Save failed', exact=True).wait_for()
-                    self.assertEqual(select.input_value(), 'auto')
-                self.assertTrue(select.is_enabled())
-
-    def test_registry_repaint_precedes_delayed_health(self):
-        with self.browser.new_context(service_workers='block') as context:
-            page = context.new_page()
-            machine = {'id': 'peer', 'name': 'Peer', 'url': 'https://fixture-peer.invalid', 'paired': True, 'route': 'auto'}
-            health = []
-
-            def machines(route):
-                if '/health?' in route.request.url:
-                    health.append(route)
-                    if len(health) == 1:
-                        route.fulfill(json={'machines': [{'state': 'online', 'data': {'cpu': {'percent': 42}}}]})
-                else:
-                    route.fulfill(json={'machines': [machine.copy()]})
-
-            page.route(lambda url: '/api/machines' in url, machines)
-            context.route('https://fixture-peer.invalid/', lambda route: route.fulfill(body='Direct fixture'))
-            page.goto(self.base)
-            page.locator('#dashboardOpenBtn').click()
-            tile = page.get_by_role('button', name='Peer', exact=False)
-            tile.get_by_text('42%').wait_for()
-            machine['route'] = 'direct'
-            page.get_by_role('button', name='Close', exact=True).click()
-            with page.expect_request('**/api/machines/health?ids=peer'):
-                page.locator('#dashboardOpenBtn').click()
-            tile.get_by_text('Direct', exact=True).wait_for(timeout=3000)
-            self.assertTrue(tile.get_by_text('42%').is_visible())
-            machine['url'] = 'https://updated-peer.invalid'
-            context.route(machine['url'] + '/', lambda route: route.fulfill(body='Updated fixture'))
-            page.get_by_role('button', name='Close', exact=True).click()
-            with page.expect_request('**/api/machines/health?ids=peer'):
-                page.locator('#dashboardOpenBtn').click()
-            tile.get_by_text('Checking', exact=True).wait_for(timeout=3000)
-            self.assertFalse(tile.get_by_text('42%').is_visible())
-            tile.click()
-            page.wait_for_url('https://updated-peer.invalid/', timeout=5000)
-
-    def test_reg_dashboard_explicit_routes_navigate(self):
-        for route_value, expected in (('direct', 'https://fixture-peer.invalid/'), ('via_a', self.base + '/m/peer/')):
-            with self.subTest(route=route_value), self.browser.new_context(service_workers='block') as context:
-                page = context.new_page()
-                page.route('**/api/machines', lambda route: route.fulfill(json={'machines': [
-                    {'id': 'peer', 'name': 'Route peer', 'url': 'https://fixture-peer.invalid', 'paired': True, 'route': route_value},
-                ]}))
-                page.route('**/api/machines/health?ids=*', lambda route: route.fulfill(json={'machines': []}))
-                context.route(expected, lambda route: route.fulfill(body='Route fixture'))
-                page.goto(self.base)
-                page.locator('#dashboardOpenBtn').click()
-                tile = page.get_by_role('button', name='Route peer', exact=False)
-                tile.get_by_text('Direct' if route_value == 'direct' else 'Via A', exact=True).wait_for()
-                tile.click()
-                page.wait_for_url(expected, timeout=5000)
-
-    def test_reg_dashboard_auto_opens_via_a_at_top_level(self):
-        with self.browser.new_context(service_workers='block') as context:
-            page = context.new_page()
-            page.route('**/api/machines', lambda route: route.fulfill(json={'machines': [
-                {'id': 'peer', 'name': 'Fixture peer', 'url': 'https://fixture-peer.invalid', 'paired': True},
-            ]}))
-            page.route('**/api/machines/health?ids=*', lambda route: route.fulfill(json={'machines': []}))
-            context.route(self.base + '/m/peer/', lambda route: route.fulfill(body='Proxy fixture; no upstream request'))
-            page.goto(self.base)
-            page.locator('#dashboardOpenBtn').click()
-            page.get_by_role('button', name='Fixture peer', exact=False).click()
-            page.wait_for_url(self.base + '/m/peer/', timeout=5000)
-            self.assertEqual(page.locator('body').inner_text(), 'Proxy fixture; no upstream request')
+                context.add_init_script("window.__LANTERN_PROXY_BASE = '/m/peer'")
+                page.route('**/api/health', lambda route: route.fulfill(json={'name': 'Remote box'}))
+                page.route('**/api/machines/self', lambda route: route.fulfill(json=HEALTH))
+                page.goto(self.base + '/')
+                chip = page.locator('#machineChip')
+                chip.get_by_text('Remote box').wait_for()
+                back = chip.get_by_role('button', name='Back to Hub')
+                back.wait_for()
+                if directory := evidence_directory():
+                    page.screenshot(path=str(directory / f'chip-{width}.png'))
+                back.click()
+                page.wait_for_url(self.base + '/')

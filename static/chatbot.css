@@ -2491,9 +2491,6 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
   body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .operations-panel {
     right: var(--lantern-chat-width, 430px);
   }
-  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] #workspaceDock {
-    left: calc(var(--lantern-chat-width, 430px) + 10px);
-  }
   /* Modals center in the pushed (remaining) area instead of under the bot. */
   body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .modal,
   body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .upload-backdrop {

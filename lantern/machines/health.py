@@ -68,6 +68,14 @@ def _net_rate() -> Optional[Dict[str, float]]:
             "txBps": max(0.0, (counters[1] - previous[2]) / elapsed)}
 
 
+def gpu_rows(stats: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every GPU of a telemetry payload, in the shape ``/api/health`` publishes."""
+    return [{"index": g.get("index"), "name": g.get("name"), "percent": g.get("utilPercent"),
+             "vramUsedGb": g.get("vramUsedGb"), "vramTotalGb": g.get("vramTotalGb"),
+             "vramPercent": g.get("vramPercent"), "tempC": g.get("tempC")}
+            for g in (stats.get("gpus") or []) if isinstance(g, dict)]
+
+
 def local_health(*, name: str, device_id: str, fingerprint: str, root: Path) -> Dict[str, Any]:
     stats = get_system_telemetry()
     mem = stats.get("memory") or {}
@@ -88,6 +96,7 @@ def local_health(*, name: str, device_id: str, fingerprint: str, root: Path) -> 
                 "totalGb": mem.get("totalGb")},
         "gpu": ({"name": gpu.get("name"), "percent": gpu.get("utilPercent"), "tempC": gpu.get("tempC")}
                 if gpu else None),
+        "gpus": gpu_rows(stats),
         "tempC": stats.get("tempC"),
         "disk": disk,
         "net": _net_rate(),
@@ -137,6 +146,13 @@ def probe_cached(key: str, url: str, token: str, **kwargs: Any) -> Dict[str, Any
         if hit and now - hit[0] < MIN_PROBE_INTERVAL:
             return hit[1]
     result = probe(url, token, **kwargs)
+    result["access"] = "none" if result["state"] != "online" else "paired" if token else "trusted"
+    data = result.get("data")
+    if data and data.get("gpu") and "gpus" not in data:
+        # A machine on an older build reports one GPU without VRAM here.
+        full = probe(url, token, **dict(kwargs, path="/api/sysstats")).get("data")
+        if full:
+            data["gpus"] = gpu_rows(full)
     with _probe_lock:
         _probe_cache[key] = (time.monotonic(), result)
     return result

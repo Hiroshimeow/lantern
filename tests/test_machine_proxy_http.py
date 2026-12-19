@@ -99,7 +99,7 @@ class ProxyHTTPTests(_ProxyFixture):
         self.assertEqual(seen["authorization"], "Bearer B-TOKEN")
         self.assertNotIn("USER-TOKEN", json.dumps(seen))
         self.assertNotIn("cookie", seen)
-        self.assertNotEqual(seen["x-lantern-via"], "spoof")
+        self.assertNotIn("x-lantern-via", seen)       # admin here: B judges this machine's own address
         self.assertNotIn("origin", seen)
 
     def test_html_is_rewritten_and_gets_shim(self):
@@ -149,7 +149,7 @@ class ProxyHTTPTests(_ProxyFixture):
         for bad in (f"/m/{self.mid}/../x", f"/m/{self.mid}//evil.com/x", f"/m/{self.mid}/%2e%2e/x"):
             self.assertEqual(self.req("GET", bad)[0], 400, bad)
         other = self.app.machines.add("C", "http://127.0.0.1:2")["id"]
-        self.assertEqual(self.req("GET", f"/m/{other}/")[0], 409)        # not paired
+        self.assertEqual(self.req("GET", f"/m/{other}/")[0], 502)        # allowed to try; B is down
         self.assertEqual(self.req("POST", f"/m/{self.mid}/x", headers={"Transfer-Encoding": "chunked"})[0], 411)
 
     def test_unreachable_machine_is_502_not_a_hang(self):
@@ -182,10 +182,27 @@ class ProxyAccessTests(_ProxyFixture):
         self.assertIn(status, (401, 403))
         self.assertEqual(_B.seen, {})
 
+    def test_reg_admin_opens_a_trusted_machine_without_a_token(self):
+        """REG-OPEN-STAYS-ON-HUB: a Tailscale machine opens inside this one, with no pairing code."""
+        mid = self.app.machines.add("T", "http://localhost:%d" % self.b.server_address[1])["id"]
+        status, _, body, _ = self.req("GET", f"/m/{mid}/api/echo")
+        self.assertEqual(status, 200)
+        seen = json.loads(body)
+        self.assertNotIn("authorization", seen); self.assertNotIn("x-lantern-via", seen)
+
+    def test_only_an_admin_may_use_a_machine_that_has_no_token(self):
+        mid = self.app.machines.add("T", "http://localhost:%d" % self.b.server_address[1])["id"]
+        _B.seen = {}
+        status, *_ = self.req("GET", f"/m/{mid}/api/echo", headers={
+            "X-Lantern-Via": "x", "Authorization": "Bearer " + self.user_token})
+        self.assertEqual(status, 409)
+        self.assertEqual(_B.seen, {})
+
     def test_paired_read_user_reaches_b_but_b_still_decides(self):
         status, _, body, _ = self.req("GET", f"/m/{self.mid}/api/echo", headers={
             "X-Lantern-Via": "x", "Authorization": "Bearer " + self.user_token})
         self.assertEqual(status, 200)
         seen = json.loads(body)
         self.assertEqual(seen["authorization"], "Bearer B-TOKEN")          # B sees A's token, not the user's
+        self.assertEqual(seen["x-lantern-via"], "hostdev1")                # and must not treat it as admin
         self.assertNotIn(self.user_token, json.dumps(seen))

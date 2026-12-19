@@ -10,7 +10,11 @@ test('url: root-relative gets the prefix once', () => {
   assert.equal(b.url('/api/list?path=x'), '/m/b/api/list?path=x');
   assert.equal(b.url('/m/b/api/list'), '/m/b/api/list');
   assert.equal(b.url('/m/b'), '/m/b');
-  assert.equal(b.url('/m/bb/api'), '/m/b/m/bb/api'); // another machine's id is not "inside"
+  // REG-HUB-REGISTRY: the machine list and other machines belong to the outer machine.
+  assert.equal(b.url('/m/bb/api'), '/m/bb/api');
+  assert.equal(b.url('/api/machines'), '/api/machines');
+  assert.equal(b.url('/api/machines/health?ids=x'), '/api/machines/health?ids=x');
+  assert.equal(b.url('/api/machinesx'), '/m/b/api/machinesx');
 });
 test('url: protocol-relative, relative and foreign URLs untouched', () => {
   assert.equal(b.url('//cdn.example/x.js'), '//cdn.example/x.js');

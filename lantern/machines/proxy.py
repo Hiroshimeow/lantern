@@ -76,8 +76,10 @@ def request_headers(client_headers, *, token: str, via: str, cookies: str) -> Di
         if low in _FORWARD_REQUEST:
             out[key] = client_headers[key]
     out["Accept-Encoding"] = "identity"     # keep bodies rewritable / streamable as-is
-    out["Authorization"] = "Bearer " + token
-    out["X-Lantern-Via"] = via
+    if token:
+        out["Authorization"] = "Bearer " + token
+    if via:
+        out["X-Lantern-Via"] = via
     if cookies:
         out["Cookie"] = cookies
     return out
@@ -147,6 +149,8 @@ def response_headers(upstream: Dict[str, str], *, machine_id: str, upstream_orig
 
 
 _ATTR_RE = re.compile(rb'''(\s(?:src|href|action|poster|data-src)\s*=\s*)(["'])/(?!/)''', re.I)
+# The dashboard and access module always belong to the machine the user is on.
+_HUB_ASSET_RE = rb"""/static/((?:dashboard|gallery_workspace)\.(?:js|css))(?:\?[^"'\s>]*)?"""
 _HEAD_RE = re.compile(rb"<head[^>]*>", re.I)
 
 
@@ -158,6 +162,7 @@ def rewrite_html(body: bytes, machine_id: str) -> bytes:
     """
     prefix = f"{PREFIX}{machine_id}".encode()
     body = _ATTR_RE.sub(lambda m: m.group(1) + m.group(2) + prefix + b"/", body)
+    body = re.sub(prefix + _HUB_ASSET_RE, rb"/static/\1", body)
     inject = (b'<script>window.__LANTERN_PROXY_BASE="' + prefix + b'";</script>'
               b'<script src="' + SHIM_SRC.encode() + b'"></script>')
     match = _HEAD_RE.search(body)

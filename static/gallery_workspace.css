@@ -1,35 +1,12 @@
-/* Workspace switcher + route badge (relay spec 13.1 / 13.3). */
-/* Above the CPU/RAM status line; below the terminal drawer (z 80) so it
-   never intercepts terminal footer buttons (CI terminal-auth root). */
-#workspaceDock{position:fixed;left:10px;bottom:calc(var(--lantern-status-bar-height,28px) + 10px);z-index:70;display:flex;flex-direction:column;gap:8px;align-items:flex-start;font:13px system-ui,sans-serif}
-.workspace-badge{min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid rgba(104,227,122,.38);background:rgba(18,24,20,.92);color:#e8f5e9;cursor:pointer}
-.workspace-badge[data-route="lan"]{border-color:rgba(104,227,122,.75)}
-.workspace-badge[data-route="tailscale"]{border-color:rgba(120,180,255,.75)}
-.workspace-badge[data-route="relay"]{border-color:rgba(255,190,90,.8)}
-.workspace-panel{width:min(340px,calc(100vw - 20px));max-height:min(70vh,560px);overflow:auto;padding:12px;border-radius:14px;background:rgba(18,22,20,.97);color:#eef4ee;border:1px solid rgba(255,255,255,.14);box-shadow:0 12px 40px rgba(0,0,0,.45)}
-.workspace-title{font-weight:700;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between}
-#workspaceMoreBtn{min-width:40px}
-#workspaceNote:empty{display:none}
-.workspace-more{margin-top:10px;border-top:1px solid rgba(255,255,255,.14)}
-.workspace-more[hidden],.workspace-panel[hidden]{display:none}
-#workspaceDock.in-topbar{position:relative;left:auto;bottom:auto;z-index:5;flex:0 0 auto}
-#workspaceDock.in-topbar .workspace-badge{min-height:32px;padding:4px 10px;font-size:12px;white-space:nowrap}
-#workspaceDock.in-topbar .workspace-panel{position:absolute;top:calc(100% + 8px);right:0}
-.workspace-row{display:flex;gap:6px;align-items:center;padding:4px 0}
-.workspace-row.active .workspace-switch{border-color:rgba(104,227,122,.8);font-weight:700}
-.workspace-switch{flex:1;text-align:left;min-height:40px;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);color:inherit;cursor:pointer}
-.workspace-mini{min-height:40px;padding:6px 8px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:transparent;color:inherit;cursor:pointer}
-.workspace-add{width:100%;min-height:40px;margin-top:8px;border-radius:10px;border:1px dashed rgba(255,255,255,.3);background:transparent;color:inherit;cursor:pointer}
-.workspace-override{display:flex;gap:8px;align-items:center;margin-top:10px}
-.workspace-override select{min-height:36px;border-radius:8px}
-.workspace-detail{margin-top:10px;font-size:12px;line-height:1.45;opacity:.85;overflow-wrap:anywhere}
-#workspaceAccess{margin-top:12px;border-top:1px solid rgba(255,255,255,.14);padding-top:10px;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
-#workspaceAccess .workspace-row{align-items:center}
-@media (max-width:900px){
-  #workspaceDock{left:8px;bottom:calc(var(--lantern-status-bar-height,28px) + 8px)}
-  /* REG-DOC-DOCK-OVERLAP: with no tree beside it, the floating chip covers the
-     left margin of an open document. It stays in the folder view. */
-  body.panel-file-focused #workspaceDock:not(.in-topbar){display:none}
-  .workspace-badge,.workspace-switch,.workspace-mini,.workspace-add{min-height:44px}
-  .workspace-panel{width:calc(100vw - 16px)}
-}
+/* Access administration inside the Dashboard. */
+.access-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.access-row > span { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.access-pending { max-width: 1400px; margin: 0 auto 16px; }
+.access-pending:empty { display: none; }
+.access-pending:not(:empty) { padding: 12px 16px; border: 1px solid var(--warn); border-radius: 12px; background: var(--panel); }
+.access-pending h2 { margin: 0 0 8px; font-size: 1.05em; color: var(--warn); }
+#dashAccess h3 { margin: 16px 0 4px; font-size: 1em; }
+#dashAccess input, #dashAccess select { min-height: 40px; box-sizing: border-box; }
+#dashAccess .access-row input { flex: 0 1 320px; width: auto; }
+.access-note:empty { display: none; }
+.access-hint, .access-note { color: var(--muted); font-size: .9em; }

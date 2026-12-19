@@ -21,8 +21,11 @@
       return path === base || path.startsWith(base + '/') || path.startsWith(base + '?') || path.startsWith(base + '#');
     }
 
+    // The machine list and other machines' pages belong to the outer machine.
+    function ofHub(path) { return /^\/(?:api\/machines(?:[/?#]|$)|m\/)/.test(path); }
+
     function prefixPath(path) {
-      if (!base || !path.startsWith('/') || path.startsWith('//') || inside(path)) return path;
+      if (!base || !path.startsWith('/') || path.startsWith('//') || inside(path) || ofHub(path)) return path;
       return base + path;
     }
 
@@ -54,7 +57,7 @@
       if (!base || typeof markup !== 'string') return markup;
       return markup.replace(ATTR, function (all, head, quote, offset, whole) {
         const rest = whole.slice(offset + all.length - 1);
-        return inside(rest) ? all : head + quote + base + '/';
+        return inside(rest) || ofHub(rest) ? all : head + quote + base + '/';
       });
     }
 

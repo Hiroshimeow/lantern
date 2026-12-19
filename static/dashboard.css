@@ -17,47 +17,111 @@
   flex-wrap: wrap;
   gap: 12px;
   max-width: 1400px;
-  margin: 0 auto 24px;
+  margin: 0 auto 20px;
 }
 .dashboard-head h1 { margin: 0; }
-#dashboardOpenBtn, #machinePill, .dashboard-screen :is(button, input) { min-height: 40px; }
+#dashboardOpenBtn, #machinePill, .dashboard-screen :is(button, input, select) { min-height: 40px; }
 #machinePill { max-width: min(22vw, 14rem); overflow: hidden; text-overflow: ellipsis; }
 .dashboard-notice, .dashboard-tiles { max-width: 1400px; margin: 0 auto; }
+.dashboard-notice:empty { display: none; }
+.dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dashboard-panel { max-width: 640px; margin: 0 auto 24px; overflow-wrap: anywhere; }
+#dashAccess { max-width: 1400px; padding-top: 8px; }
+#dashAccess > summary { min-height: 40px; align-content: center; cursor: pointer; font-weight: 700; }
+#dashboardAdd > h2 { font-size: 1.15em; }
+.dashboard-panel label { display: grid; gap: 4px; margin-bottom: 12px; }
+.dashboard-panel input { box-sizing: border-box; width: 100%; }
+.dashboard-screen :is(input, select) { padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+#dashboardAdd { margin-left: max(0px, calc((100% - 1400px) / 2)); }
+.cs-status { color: var(--muted); margin: 8px 0 0; }
+.cs-status:empty { display: none; }
+
+/* Machine cards */
 .dashboard-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+  gap: 14px;
+  margin-bottom: 28px;
 }
-.machine-tile {
-  display: grid;
-  gap: 8px;
-  text-align: start;
-  overflow-wrap: anywhere;
+.mc {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
   border: 1px solid var(--line);
+  border-left: 5px solid var(--muted);
   border-radius: 12px;
-  padding: 16px;
-  color: var(--text);
   background: var(--panel);
   cursor: pointer;
 }
-.machine-tile > strong { font-size: 1.15em; }
-.machine-status, .machine-tile small { color: var(--muted); }
-.machine-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.machine-metrics b { display: block; }
-.dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.dashboard-panel { max-width: 640px; margin: 24px auto; overflow-wrap: anywhere; }
-details.dashboard-panel { margin-left: max(0px, calc((100% - 1400px) / 2)); margin-right: 0; }
-#dashboardDeviceList select { display: block; min-height: 40px; }
-.dashboard-panel label { display: grid; gap: 4px; margin-bottom: 12px; }
-.dashboard-panel input { box-sizing: border-box; width: 100%; }
-.dashboard-panel summary { min-height: 40px; align-content: center; cursor: pointer; }
-#dashboardDeviceList { list-style: none; padding: 0; }
-#dashboardDeviceList li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 0;
-  border-top: 1px solid var(--line);
+.mc[data-state="online"] { border-left-color: var(--accent); }
+.mc[data-state="auth"] { border-left-color: var(--warn); }
+.mc[data-state="offline"], .mc[data-state="error"] { border-left-color: var(--danger); }
+.mc.is-local { background: var(--panel2); }
+.mc-head { display: flex; align-items: center; gap: 8px; }
+.mc-open { all: unset; flex: 1 1 auto; display: grid; min-width: 0; cursor: pointer; }
+.mc-name { font-size: 1.15em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-addr { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.mc-dot.online { background: var(--accent); }
+.mc-dot.auth { background: var(--warn); }
+.mc-dot.offline, .mc-dot.error { background: var(--danger); }
+.mc-tag { flex: 0 0 auto; padding: 2px 8px; border-radius: 999px; font-size: 12px; color: var(--muted); border: 1px solid var(--line-strong); }
+.mc-tag[data-access="trusted"], .mc-tag[data-access="paired"], .mc-tag[data-access="local"] { color: var(--accent); }
+.mc-tag[data-access="none"] { color: var(--warn); }
+.mc-menu { flex: 0 0 auto; min-width: 40px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; }
+.mc-edit { padding: 8px; border: 1px solid var(--line); border-radius: 8px; cursor: default; }
+.mc-edit[hidden], .mc-code[hidden], .mc-actions[hidden], .mc-rename[hidden], .cs-code[hidden] { display: none; }
+.mc-actions, .mc-rename { display: flex; flex-wrap: wrap; gap: 8px; }
+.mc-rename input { flex: 1 1 140px; min-width: 0; }
+.mc-note { margin: 6px 0 0; color: var(--danger); }
+.mc-note:empty { display: none; }
+.mc-code { padding: 8px; border: 1px solid var(--warn); border-radius: 8px; cursor: default; }
+.mc-code p { margin: 0 0 8px; }
+.mc-code label { display: grid; gap: 4px; margin-bottom: 8px; }
+.mc-state { margin: 0; color: var(--muted); }
+.mc-row { display: grid; grid-template-columns: 44px minmax(40px, 1fr) auto; align-items: center; gap: 8px; margin: 4px 0; font-size: 13px; }
+.mc-label { color: var(--muted); }
+.mc-bar { height: 8px; border-radius: 999px; background: rgba(255, 255, 255, .12); overflow: hidden; }
+.mc-bar i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.mc-bar i.warn { background: var(--warn); }
+.mc-bar i.bad { background: var(--danger); }
+.mc-val { text-align: right; font-variant-numeric: tabular-nums; }
+.mc-gpu { margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, .04); }
+.mc-gpu-title { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
+.mc-gpu-title span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Pending pairing badge (set while the Dashboard or tray is open) */
+[data-pending]:not([data-pending="0"])::after {
+  content: attr(data-pending);
+  margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  background: var(--warn); color: #111; font-size: 11px; font-weight: 700;
 }
-#dashboardDeviceList li > span { flex: 1 1 180px; min-width: 0; }
+
+/* Tray popover above the status line */
+#trayPopover {
+  position: fixed; z-index: 2147483641; box-sizing: border-box;
+  width: min(380px, calc(100vw - 16px)); overflow-y: auto;
+  padding: 6px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--panel); color: var(--text); box-shadow: 0 12px 40px rgba(0, 0, 0, .5);
+}
+.tray-row, .tray-all {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; width: 100%; min-height: 40px;
+  padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.tray-row:hover, .tray-all:hover { background: var(--panel2); }
+.tray-parts { display: flex; flex-wrap: wrap; gap: 2px 10px; flex: 1 1 100%; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.tray-all { justify-content: center; margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 8px 8px; color: var(--accent); }
+
+/* "You are inside machine X" chip */
+#machineChip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  box-sizing: border-box; padding: 2px 10px; min-height: 30px;
+  border-bottom: 1px solid var(--accent); background: var(--panel2); color: var(--text); font-size: 12px;
+}
+#machineChip.in-topbar { flex: 0 0 auto; border: 1px solid var(--accent); border-radius: 999px; padding: 2px 4px 2px 12px; }
+#machineChip .chip-back { min-height: 26px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
+#machineChip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
