@@ -716,15 +716,24 @@
       view.lastRecordedAt = Date.now();
     }
     if (cleanLineEndings(cur) === cleanLineEndings(view.lastRecordedText)) return;
-    // Coalesce a typing burst into one undo step.
-    if (Date.now() - view.lastRecordedAt > 900 || !view.undoHistoryStack.length) {
-      pushUndoSnapshot(view.lastRecordedText);
-      view.docRedoStack = [];
-    }
+    // The visual editor commits one discrete operation at a time, so each is
+    // its own undo step. Only raw typing bursts (Source) coalesce.
+    const burst = view.mode !== 'visual' && view.undoHistoryStack.length > 0
+      && Date.now() - view.lastRecordedAt <= 900;
+    if (!burst) pushUndoSnapshot(view.lastRecordedText);
+    view.docRedoStack = [];   // any new edit invalidates redo
     view.lastRecordedText = cur;
     view.lastRecordedAt = Date.now();
   };
-  const docUndoRedo = async redo => {
+  // Undo/redo run strictly one at a time: overlapping runs let an older
+  // write-back merge over a newer step and resurrect or mix up text.
+  let undoChain = Promise.resolve();
+  const docUndoRedo = redo => {
+    const run = undoChain.then(() => runDocUndoRedo(redo));
+    undoChain = run.catch(() => {});
+    return run;
+  };
+  const runDocUndoRedo = async redo => {
     const stack = redo ? view.docRedoStack : view.undoHistoryStack;
     const other = redo ? view.undoHistoryStack : view.docRedoStack;
     const cur = view.active && view.instance ? getEditorText() : (view.ackedText || view.baseline || '');
@@ -740,6 +749,10 @@
     try {
       if (view.active && view.instance) {
         await applyWorkingText(target, view.workHash, { backed: false });
+        // The server draft holds the pre-undo text. Use it as the merge base:
+        // a lagging ackedText equal to `target` would make the 3-way merge
+        // read the undo as "no local change" and resurrect the removed text.
+        view.ackedText = cur;
         await flushWorkingCopy(target);
         view.instance?.focus?.();
       } else {
@@ -1306,7 +1319,6 @@
       status('Wait for the current operation before changing a diff hunk.', 'warn');
       return;
     }
-    if (view.baseline) pushUndoSnapshot(view.baseline);
     pushUndoSnapshot();
     // Only flush active editor draft if the user actually typed unsaved changes in the editor
     if (view.active && view.instance && !matchesLastSaved(getEditorText())) {
@@ -2544,6 +2556,7 @@
   let refreshingReal = false;
   const refreshDiskBaseline = async ({quiet = false} = {}) => {
     if (refreshingReal || view.loading || view.saving || document.hidden) return false;
+    if (view.applyingUndo) return false;   // an undo/redo write-back is in flight
     // REG-MD-409: stale/missing working copy must not retry-storm /api/work.
     if (view.workRetryAfter && Date.now() < view.workRetryAfter) return false;
     if (activeLiveEditorCleanup || preview.querySelector('[contenteditable="true"]')) return false;
@@ -2937,14 +2950,9 @@
           });
           view.instance.acknowledgePatches(batch);
           const persistedText = batch.after.toString();
-          if (view.ackedText && cleanLineEndings(view.ackedText) !== cleanLineEndings(persistedText)) {
-            if (!view.undoHistoryStack.length && view.baseline && cleanLineEndings(view.baseline) !== cleanLineEndings(view.ackedText)) {
-              pushUndoSnapshot(view.baseline);
-            }
-            pushUndoSnapshot(view.ackedText);
-          } else if (!view.undoHistoryStack.length && view.baseline && cleanLineEndings(view.baseline) !== cleanLineEndings(persistedText)) {
-            pushUndoSnapshot(view.baseline);
-          }
+          // Undo history is written only by recordDocEdit (and explicit pre-operation
+          // snapshots): never push the lagging acked/baseline text here, it lands above
+          // newer states and makes Ctrl+Z jump back to the original document.
           view.workHash = result.hash || null;
           view.currentVersion = result.currentVersion;
           view.workState = result.state;
@@ -3090,14 +3098,9 @@
           result = await put(persistedText, view.workHash, view.version);
           if (persistedText !== text) await applyWorkingText(persistedText, view.workHash, {backed:false});
         }
-        if (view.ackedText && cleanLineEndings(view.ackedText) !== cleanLineEndings(persistedText)) {
-          if (!view.undoHistoryStack.length && view.baseline && cleanLineEndings(view.baseline) !== cleanLineEndings(view.ackedText)) {
-            pushUndoSnapshot(view.baseline);
-          }
-          pushUndoSnapshot(view.ackedText);
-        } else if (!view.undoHistoryStack.length && view.baseline && cleanLineEndings(view.baseline) !== cleanLineEndings(persistedText)) {
-          pushUndoSnapshot(view.baseline);
-        }
+        // Undo history is written only by recordDocEdit (and explicit pre-operation
+        // snapshots): never push the lagging acked/baseline text here, it lands above
+        // newer states and makes Ctrl+Z jump back to the original document.
         view.workHash = result.hash || null;
         view.currentVersion = result.currentVersion;
         view.workState = result.state;
@@ -3199,17 +3202,7 @@
     let activeLineIdx = 0;
     let activeBlockEl = null;
     let activeTableInfo = null;
-    let localUndoStack = [];
-    let localRedoStack = [];
     let activeCleanup = null;
-
-    const pushLocalUndo = (prevMd = currentMd) => {
-      if (!localUndoStack.length || localUndoStack[localUndoStack.length - 1] !== prevMd) {
-        localUndoStack.push(prevMd);
-        if (localUndoStack.length > 80) localUndoStack.shift();
-      }
-      localRedoStack = [];
-    };
 
     const studio = document.createElement('div');
     studio.className = 'md-docx-studio';
@@ -3327,12 +3320,11 @@
       }
     };
 
-    const applyNextMarkdown = async (nextRawMd, msg = '', { reRender = true, recordUndo = true } = {}) => {
+    const applyNextMarkdown = async (nextRawMd, msg = '', { reRender = true } = {}) => {
       const refEolSource = String(view.baseline || currentMd || '');
       const docEol = refEolSource.includes('\r\n') ? '\r\n' : '\n';
       const normalized = String(nextRawMd ?? '').replace(/\r\n?/g, '\n').split('\n').join(docEol);
       if (cleanLineEndings(normalized) === cleanLineEndings(currentMd)) return false;
-      if (recordUndo) pushLocalUndo(currentMd);
       currentMd = normalized;
       cleanFromMount = false;
       if (reRender) {
@@ -3505,20 +3497,11 @@
       ev.stopPropagation();
       const cmd = cmdBtn.getAttribute('data-docx-cmd');
 
-      if (cmd === 'undo') {
+      if (cmd === 'undo' || cmd === 'redo') {
+        // One history for ribbon and keyboard: the document-level stack.
         if (activeCleanup) activeCleanup(true);
-        if (!localUndoStack.length) return;
-        const prev = localUndoStack.pop();
-        localRedoStack.push(currentMd);
-        await applyNextMarkdown(prev, 'Undo in Visual Editor.', { recordUndo: false });
-        return;
-      }
-      if (cmd === 'redo') {
-        if (activeCleanup) activeCleanup(true);
-        if (!localRedoStack.length) return;
-        const next = localRedoStack.pop();
-        localUndoStack.push(currentMd);
-        await applyNextMarkdown(next, 'Redo in Visual Editor.', { recordUndo: false });
+        recordDocEdit(currentMd);
+        await docUndoRedo(cmd === 'redo');
         return;
       }
       if (cmd === 'toggle-raw-block') {
@@ -3902,6 +3885,11 @@
       isCleanFromMount() {
         return cleanFromMount;
       },
+      commitActiveEdit() {
+        if (!activeCleanup) return false;
+        activeCleanup(true);
+        return true;
+      },
       async replaceExternalText(nextText, { acknowledge = false } = {}) {
         if (activeCleanup) activeCleanup(false);
         currentMd = String(nextText ?? '');
@@ -4138,12 +4126,14 @@
     if (view.loading || view.saving || view.conflict) {
       return;
     }
-    if (view.baseline) pushUndoSnapshot(view.baseline);
     pushUndoSnapshot();
     if (view.active && view.instance && !(await saveDraft())) return;
     if (writingReal) await writingReal;
     view.saving = true;
     restoreButtons();
+    // Autosync saves run in the background. Remember the editor text now so a
+    // reply describing the OLD draft never overwrites what the user did meanwhile.
+    const editorAtSaveStart = view.active && view.instance ? getEditorText() : null;
     try {
       const state = await fetchWorkState();
       if (!state.saved) throw new Error('Project Markdown file is unavailable');
@@ -4179,10 +4169,21 @@
       view.workState = 'clean';
       view.ackedText = current;
       view.lastSaved = current;
-      if (view.active && view.instance && getEditorText() !== current) {
+      const editedDuringSave = editorAtSaveStart !== null && view.active && view.instance
+        && getEditorText() !== editorAtSaveStart;
+      if (view.active && view.instance && !editedDuringSave && getEditorText() !== current) {
         await applyWorkingText(current, null, { backed: true });
+      } else if (editedDuringSave) {
+        // The reply describes the draft as it was when the save began. Keep what
+        // the user did since (typing, undo) and still take in other panels' edits.
+        const local = getEditorText();
+        const merge = diffApi()?.merge3(editorAtSaveStart, local, current);
+        if (merge && !merge.conflicts?.length && merge.text !== local) {
+          await applyWorkingText(merge.text, null, { backed: false });
+        }
       }
-      view.dirty = false;
+      view.dirty = editedDuringSave;
+      if (editedDuringSave) queueDraft();   // newer text still has to reach the draft
       await drafts.clear().catch(() => {});
       if (view.active) {
         renderDraftDiff();
@@ -7724,6 +7725,9 @@
       // everywhere else the doc-scoped stack is authoritative (REG-UNDO-REDO).
       if (undoKey && view.mode === 'source' && inCm && view.instance?.hasPendingPatches?.()) return;
       e.preventDefault();
+      // An inline edit still being typed is not in the history yet: commit it
+      // as one step so Ctrl+Z reverts exactly that typing.
+      if (view.active && view.instance?.commitActiveEdit?.()) recordDocEdit(getEditorText());
       void docUndoRedo(redoKey);
       return;
     }
