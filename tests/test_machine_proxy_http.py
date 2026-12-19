@@ -1,17 +1,20 @@
 """Proxy through machine A to a fake machine B: isolation, streaming, rewriting."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.client
 import json
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from lantern.config import AppConfig
 from lantern.http.server import Handler, LanternHTTPServer
+from lantern.machines import outbound
 from lantern.machines.registry import MachineRegistry
 from tests.test_file_mutation_http import _MutationApp
 
@@ -38,6 +41,8 @@ class _B(BaseHTTPRequestHandler):
             self.send_response(302); self.send_header("Location", "/target"); self.send_header("Content-Length", "0"); self.end_headers(); return
         if self.path == "/redir-out":
             self.send_response(302); self.send_header("Location", "http://evil.example/x"); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if self.path == "/bomb":
+            return self._ok(b" " * (9 * 1024 * 1024), "text/html")
         if self.path == "/big":
             return self._ok(BIG, "application/octet-stream")
         if self.path == "/nolen":
@@ -55,6 +60,8 @@ class _B(BaseHTTPRequestHandler):
 
     def _ok(self, body, ctype):
         self.send_response(200); self.send_header("Content-Type", ctype)
+        if self.headers.get("Accept-Encoding") == "gzip" and not ctype.startswith("application/octet"):
+            body = gzip.compress(body); self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
 
@@ -158,10 +165,6 @@ class ProxyHTTPTests(_ProxyFixture):
         self.assertEqual(self.req("GET", f"/m/{dead}/")[0], 502)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ProxyAccessTests(_ProxyFixture):
     def setUp(self):
         super().setUp()
@@ -206,3 +209,57 @@ class ProxyAccessTests(_ProxyFixture):
         self.assertEqual(seen["authorization"], "Bearer B-TOKEN")          # B sees A's token, not the user's
         self.assertEqual(seen["x-lantern-via"], "hostdev1")                # and must not treat it as admin
         self.assertNotIn(self.user_token, json.dumps(seen))
+
+
+class ProxySpeedTests(_ProxyFixture):
+    """REG-PROXY-FAST: going through this machine costs neither bytes nor handshakes."""
+
+    GZ = {"Accept-Encoding": "gzip, deflate, br"}
+
+    def test_compressed_bodies_stay_compressed(self):
+        _, headers, body, _ = self.req("GET", f"/m/{self.mid}/api/echo", headers=self.GZ)
+        self.assertEqual(headers["content-encoding"], "gzip")
+        self.assertEqual(json.loads(gzip.decompress(body))["accept-encoding"], "gzip")
+        _, headers, body, _ = self.req("GET", f"/m/{self.mid}/api/echo")
+        self.assertNotIn("content-encoding", headers)
+        self.assertEqual(json.loads(body)["accept-encoding"], "identity")
+
+    def test_compressed_page_is_still_rewritten(self):
+        _, headers, body, _ = self.req("GET", f"/m/{self.mid}/", headers=self.GZ)
+        self.assertEqual(int(headers["content-length"]), len(body))
+        self.assertIn(f'src="/m/{self.mid}/static/a.js"'.encode(), gzip.decompress(body))
+
+    def test_a_small_compressed_page_cannot_expand_without_bound(self):
+        status, *_ = self.req("GET", f"/m/{self.mid}/bomb", headers=self.GZ)
+        self.assertEqual(status, 502)
+
+    def test_next_read_uses_a_connection_opened_in_advance(self):
+        dialled = []
+        original = outbound.CheckedConnection.connect
+        def connect(conn):
+            dialled.append(threading.current_thread().name); original(conn)
+        outbound.CheckedConnection.connect = connect
+        self.addCleanup(setattr, outbound.CheckedConnection, "connect", original)
+        self.req("GET", f"/m/{self.mid}/api/echo")
+        deadline = time.time() + 5
+        while sum(n.startswith("machine-spare") for n in dialled) < outbound.SpareConnections.SPARES and time.time() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.1)
+        dialled.clear()
+        for _ in range(3):
+            self.assertEqual(self.req("GET", f"/m/{self.mid}/api/echo")[0], 200)
+        self.assertTrue(all(name.startswith("machine-spare") for name in dialled), dialled)
+        self.req("POST", f"/m/{self.mid}/api/x", body=b"abc")     # a write never rides a spare
+        self.assertTrue([n for n in dialled if not n.startswith("machine-spare")], dialled)
+
+    def test_dead_spares_fall_back_to_a_new_connection(self):
+        self.req("GET", f"/m/{self.mid}/api/echo")
+        time.sleep(0.3)
+        for entries in outbound._spares._idle.values():
+            for _, conn in entries:
+                conn.sock.close()
+        self.assertEqual(self.req("GET", f"/m/{self.mid}/api/echo")[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

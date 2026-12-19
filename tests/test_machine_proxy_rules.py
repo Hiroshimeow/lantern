@@ -28,7 +28,7 @@ class HeaderTests(unittest.TestCase):
         client = {"Authorization": "Bearer USER-A-TOKEN", "Cookie": "lantern_device=A", "Host": "a:9999",
                   "Origin": "https://lantern.hcu-lab.me", "Content-Type": "application/json",
                   "X-Forwarded-For": "1.2.3.4", "Range": "bytes=0-9", "Accept-Encoding": "gzip"}
-        out = p.request_headers(client, token="B-TOKEN", via="a1", cookies="lantern_access_session=S")
+        out = p.request_headers(client, token="B-TOKEN", via="a1", cookies="lantern_access_session=S", gzip=False)
         self.assertEqual(out["Authorization"], "Bearer B-TOKEN")
         self.assertEqual(out["X-Lantern-Via"], "a1")
         self.assertEqual(out["Cookie"], "lantern_access_session=S")
@@ -48,7 +48,8 @@ class HeaderTests(unittest.TestCase):
         self.assertIn(b'src="/m/b/static/gallery_app.js?v=3"', out)
 
     def test_via_cannot_be_spoofed_by_client(self):
-        out = p.request_headers({"X-Lantern-Via": "evil"}, token="t", via="a1", cookies="")
+        out = p.request_headers({"X-Lantern-Via": "evil"}, token="t", via="a1", cookies="", gzip=True)
+        self.assertEqual(out["Accept-Encoding"], "gzip")
         self.assertEqual(out["X-Lantern-Via"], "a1")
 
 

@@ -83,6 +83,9 @@ class Handler(
         return self.server.app
 
     server_version = "Lantern/9.25"
+    # Headers and body are separate writes; with Nagle the body of every small
+    # response waits one round trip for the headers to be acknowledged.
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write("[%s] %s - %s\n" % (time.strftime("%H:%M:%S"), self.address_string(), fmt % args))

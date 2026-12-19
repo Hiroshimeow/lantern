@@ -7,7 +7,9 @@ to ``security-admin``).
 """
 from __future__ import annotations
 
+import gzip
 import http.client
+import zlib
 
 from lantern.filesystem import BadRequest
 from lantern.machines import health, outbound, proxy
@@ -60,7 +62,7 @@ class MachinesRoutes:
             if length < 0:
                 return self.send_json(400, {"error": "bad Content-Length"})
         headers = proxy.request_headers(
-            self.headers, token=token, via=via,
+            self.headers, token=token, via=via, gzip=self._accepts_gzip(),
             cookies=proxy.map_request_cookies(self.headers.get("Cookie", ""), machine_id))
         try:
             stream = outbound.open_stream(
@@ -78,9 +80,17 @@ class MachinesRoutes:
             rewritten = None
             if is_html and method != "HEAD" and stream.status == 200:
                 data = stream.read(self.MAX_REWRITE_BODY + 1)
+                packed = lowered.get("content-encoding", "").lower() == "gzip"
+                if packed:
+                    try:
+                        data = proxy.gunzip(data, self.MAX_REWRITE_BODY)
+                    except zlib.error:
+                        return self.send_json(502, {"error": "machine sent a damaged page"})
                 if len(data) > self.MAX_REWRITE_BODY:
                     return self.send_json(502, {"error": "page too large to proxy"})
                 rewritten = proxy.rewrite_html(data, machine_id)
+                if packed:
+                    rewritten = gzip.compress(rewritten, compresslevel=3)
                 out = [(k, v) for k, v in out if k.lower() != "content-length"]
                 out.append(("Content-Length", str(len(rewritten))))
             self.send_response(stream.status)

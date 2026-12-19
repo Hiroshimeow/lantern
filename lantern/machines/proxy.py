@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+import zlib
 from typing import Dict, List, Optional, Tuple
 
 PREFIX = "/m/"
@@ -29,7 +30,7 @@ _FORWARD_REQUEST = {
 }
 # Response headers returned to the browser.
 _FORWARD_RESPONSE = {
-    "content-type", "content-length", "content-disposition", "etag", "last-modified",
+    "content-type", "content-encoding", "content-length", "content-disposition", "etag", "last-modified",
     "cache-control", "accept-ranges", "content-range", "expires", "vary", "x-content-type-options",
 }
 _HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
@@ -69,13 +70,13 @@ def cookie_prefix(machine_id: str) -> str:
     return f"m_{machine_id}__"
 
 
-def request_headers(client_headers, *, token: str, via: str, cookies: str) -> Dict[str, str]:
+def request_headers(client_headers, *, token: str, via: str, cookies: str, gzip: bool) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for key in client_headers.keys():
         low = key.lower()
         if low in _FORWARD_REQUEST:
             out[key] = client_headers[key]
-    out["Accept-Encoding"] = "identity"     # keep bodies rewritable / streamable as-is
+    out["Accept-Encoding"] = "gzip" if gzip else "identity"   # nothing else can be unpacked here
     if token:
         out["Authorization"] = "Bearer " + token
     if via:
@@ -146,6 +147,11 @@ def response_headers(upstream: Dict[str, str], *, machine_id: str, upstream_orig
         if rewritten:
             out.append(("Set-Cookie", rewritten))
     return out
+
+
+def gunzip(body: bytes, limit: int) -> bytes:
+    """Unpack at most ``limit`` + 1 bytes, so a tiny body cannot expand without bound."""
+    return zlib.decompressobj(zlib.MAX_WBITS | 16).decompress(body, limit + 1)
 
 
 _ATTR_RE = re.compile(rb'''(\s(?:src|href|action|poster|data-src)\s*=\s*)(["'])/(?!/)''', re.I)
