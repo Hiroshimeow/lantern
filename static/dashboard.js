@@ -4,7 +4,7 @@
  */
 (() => {
   'use strict';
-  const POLL_INTERVAL = 15000;
+  const POLL_INTERVAL = 1500;
   const FINISH_INTERVAL = 2000;
   const SELF = 'self';
   const LAST_SEEN = 'lantern:dashboard-last';
