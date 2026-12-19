@@ -198,6 +198,18 @@ Restart Lantern, then open `http://SERVER-LAN-IP:9999` from another device (or y
 
 *Clients need a browser. The server needs Python and its dependencies.* With several separate Lantern servers, each owns its own terminals, preview limits and cache; sharing a folder over the network does not turn them into a distributed transaction system.
 
+### 🖥️ Several machines: Dashboard and pairing
+
+Open **Dashboard** (next to the tree expand buttons) to see every paired machine with CPU, RAM, temperature and GPU (GPU shows only when the machine has one). Phones get the same list in a full-screen view.
+
+To add a machine:
+
+1. Start Lantern on the other machine bound to a reachable address (`host: "0.0.0.0"` or its Tailscale IP). Loopback addresses (`127.0.0.1`) are rejected.
+2. In **Dashboard → Add machine**, enter the machine's origin (for example `http://192.168.1.20:9999`), a name, and the pairing code issued on that machine.
+3. Approve the request on the target machine, then press **Check approval** here.
+
+Each machine has a route: `auto`, `direct`, or `via A` (traffic goes through this server at `/m/<id>/`, useful from outside the tailnet). The registry is stored on the server you are using, not in the browser. The older Workspace chip keeps working in parallel; the two are independent.
+
 ### 🔐 Security: the joke ends here
 
 Lantern does **not** require login for file browsing/editing within its configured root. **Terminal password protection is optional and OFF by default**: when no password is configured, localhost, LAN and Tailscale clients can all use Terminal. With a password enabled, only localhost bypasses it by default; remote Terminal commands, metadata and output are protected server-side. Git/SCM browsing remains available, but Git actions that run shell commands require Terminal unlock when protection is enabled.
