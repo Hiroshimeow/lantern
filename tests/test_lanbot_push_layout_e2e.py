@@ -90,6 +90,17 @@ class LanbotPushLayoutE2E(unittest.TestCase):
         self.assertLess(m["app"]["width"], m["inner"] - 100,
                         f"{label}: app shrank/shifted aside, not fullscreen {m}")
 
+    def assert_default_open(self, m, label):
+        # Owner decision 2026-12-19: on phones (<=480px) the bot is a full-screen
+        # chat app (X returns to the Explorer); push-aside would leave ~62px.
+        if m["inner"] <= 480:
+            self.assertIn("lantern-chat-open", m["body"], label)
+            self.assertNotIn("lantern-chat-autohide", m["body"], label)
+            self.assertAlmostEqual(m["drawer"]["width"], m["inner"], delta=2, msg=f"{label}: phone bot full width {m}")
+            self.assertAlmostEqual(m["drawer"]["left"], 0, delta=2, msg=label)
+        else:
+            self.assert_pushed(m, label)
+
     def assert_autohide_overlay(self, m, label):
         self.assertIn("lantern-chat-autohide", m["body"], label)
         self.assertAlmostEqual(m["app"]["width"], m["inner"], delta=2,
@@ -107,7 +118,7 @@ class LanbotPushLayoutE2E(unittest.TestCase):
         click(".lantern-chat-fab")
         p.wait_for_function("() => document.body.classList.contains('lantern-chat-open')")
         p.wait_for_timeout(400)
-        self.assert_pushed(p.evaluate(MEASURE), f"{label} default push")
+        self.assert_default_open(p.evaluate(MEASURE), f"{label} default push")
         # 2. Enable Auto hide -> overlay on fullscreen app.
         click("#lcAutoHideBtn")
         p.wait_for_function("() => document.body.classList.contains('lantern-chat-autohide')")
@@ -143,7 +154,7 @@ class LanbotPushLayoutE2E(unittest.TestCase):
         click("#lcAutoHideBtn")
         p.wait_for_function("() => !document.body.classList.contains('lantern-chat-autohide')")
         p.wait_for_timeout(400)
-        self.assert_pushed(p.evaluate(MEASURE), f"{label} back to push")
+        self.assert_default_open(p.evaluate(MEASURE), f"{label} back to push")
         # 6. Close -> app fullscreen again.
         click("#lcCloseBtn")
         p.wait_for_function("() => !document.body.classList.contains('lantern-chat-open')")
