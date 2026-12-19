@@ -138,7 +138,7 @@
     cancel.onclick = () => { stop?.(); stop = null; state('idle'); say('Cancelled.'); };
   }
 
-  const connectFields = `<label class="cs-code" hidden>Pairing code <input name="code" autocomplete="one-time-code"></label>
+  const connectFields = `<label class="cs-code">Pairing code (only if the other machine asks for one) <input name="code" autocomplete="one-time-code"></label>
     <div class="dashboard-actions"><button class="btn" type="submit">Add</button><button class="btn" type="button" data-cancel hidden>Cancel</button></div>
     <p class="cs-status" role="status"></p>`;
 

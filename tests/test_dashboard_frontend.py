@@ -150,6 +150,19 @@ class DashboardBrowserTest(unittest.TestCase):
         self.card(page, 'Peer').locator('.mc-open').click()
         page.wait_for_url(self.base + '/m/peer/', timeout=5000)
 
+    def test_reg_dashboard_add_form_shows_code_field_up_front(self):
+        # Owner 2026-12-19: "pair không có chỗ điền mã" - the code box must be visible before the first Add press.
+        for width in (1600, 900, 390):
+            with self.subTest(width=width):
+                page = self.open_dashboard(FakeHub([]), width)
+                page.get_by_role('button', name='Add machine').click()
+                field = page.locator('#dashboardAddForm').get_by_label('Pairing code')
+                field.wait_for(state='visible', timeout=3000)
+                self.assertTrue(field.is_visible())
+                self.assertFalse(page.locator('#dashboardAddForm [data-cancel]').is_visible())  # idle: no Cancel
+                if directory := evidence_directory():
+                    page.locator('#dashboardAdd').screenshot(path=str(directory / f'add-machine-{width}.png'))
+
     def test_reg_dashboard_wrong_code_adds_nothing(self):
         hub = FakeHub([], connect=lambda body: (400, {'error': 'Pairing code was not accepted'})
                       if body.get('code') else {'status': 'code_required', 'remote_name': 'Remote'})
