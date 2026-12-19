@@ -222,6 +222,27 @@ class MdEditRegressionsE2E(unittest.TestCase):
         after = self.para(frame, 25).bounding_box()["y"]
         self.assertLess(abs(after - before), 4, f"block jumped {after - before:.0f}px when the diff appeared")
 
+    # -- REG-DOC-DOCK-OVERLAP / REG-MD-SPACE -----------------------------------
+    def _dock_display(self, p):
+        return p.evaluate("() => { const d = document.getElementById('workspaceDock');"
+                          " return d ? getComputedStyle(d).display : null; }")
+
+    def test_workspace_chip_never_covers_an_open_document(self):
+        for width, height in ((900, 900), (390, 844)):
+            p, frame, _ = self.open_edit(width, height)
+            self.assertEqual(self._dock_display(p), "none",
+                             f"{width}px: the floating Workspace chip covers the document margin")
+        p, frame, _ = self.open_edit(1600, 950)
+        self.assertNotEqual(self._dock_display(p), "none", "desktop keeps the chip (the tree sits beside it)")
+
+    def test_editor_block_gap_is_compact(self):
+        p, frame, _ = self.open_edit(1600, 950)
+        pitch = self.fr(p).evaluate("""() => {
+          const ps = [...document.querySelectorAll('.md-docx-surface > p')];
+          return ps[3].getBoundingClientRect().y - ps[2].getBoundingClientRect().y; }""")
+        self.assertLessEqual(pitch, 37, f"paragraph pitch {pitch:.0f}px; owner asked for denser use of space")
+        self.assertGreaterEqual(pitch, 30, "…but lines must not touch")
+
 
 if __name__ == "__main__":
     unittest.main()

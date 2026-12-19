@@ -27,6 +27,9 @@
 #workspaceAccess .workspace-row{align-items:center}
 @media (max-width:900px){
   #workspaceDock{left:8px;bottom:calc(var(--lantern-status-bar-height,28px) + 8px)}
+  /* REG-DOC-DOCK-OVERLAP: with no tree beside it, the floating chip covers the
+     left margin of an open document. It stays in the folder view. */
+  body.panel-file-focused #workspaceDock:not(.in-topbar){display:none}
   .workspace-badge,.workspace-switch,.workspace-mini,.workspace-add{min-height:44px}
   .workspace-panel{width:calc(100vw - 16px)}
 }

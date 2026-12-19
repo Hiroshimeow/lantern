@@ -1189,3 +1189,8 @@ body.md-embedded .md-docx-table-bar{top:42px!important}
 
 /* REG-DIFF-NO-FLICKER (Source): hunk chips overlay CodeMirror. */
 .md-source-hunk-list{position:sticky;top:0;z-index:18;margin-bottom:-38px;background:#09111b;contain:layout paint}
+
+/* Owner 2026-12-19: use the page better. Tighter block gap inside the visual
+   editor only (41px -> 36px per line); Preview keeps its own spacing. The card
+   padding is already set by `.content.md-split-active .md-preview` above. */
+article.md-preview.md-docx-surface > p[data-l] { margin-top: 0 !important; margin-bottom: 10px !important; }
