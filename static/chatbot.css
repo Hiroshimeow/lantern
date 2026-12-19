@@ -2607,3 +2607,24 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
     left: calc(var(--lantern-chat-width, 430px) + 8px) !important;
   }
 }
+
+/* REG-BOT-DRAWER-PHONE: at <=480px a pushed drawer (84vw) leaves ~62px of UI,
+   which is unusable. Phone overlays instead (same as Auto hide). This
+   deliberately differs from the wider push-aside rule; revert this block
+   to restore push-aside on phones. */
+@media (max-width: 480px) {
+  body.lantern-chat-open:not(.lantern-chat-autohide) .lantern-chat-drawer {
+    width: 100vw !important;
+    left: 0 !important;
+    right: 0 !important;
+    border-left: 0 !important;
+    border-right: 0 !important;
+  }
+  body.lantern-chat-open:not(.lantern-chat-autohide) .app.explorer-app,
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="right"] .app.explorer-app,
+  body.lantern-chat-open:not(.lantern-chat-autohide)[data-chat-dock="left"] .app.explorer-app {
+    width: 100dvw;
+    margin-left: 0;
+    margin-right: 0;
+  }
+}
