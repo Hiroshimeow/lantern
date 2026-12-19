@@ -482,6 +482,33 @@ class OperationQueueTests(unittest.TestCase):
             any(entry.name.startswith(".lantern-op-") for entry in destination.iterdir())
         )
 
+    def _assert_same_path_overwrite_is_harmless(self, kind: str) -> None:
+        # REG-OP-SAMEPATH: an already stored "Overwrite" on source == target (a move into
+        # the folder the item lives in) must fail before any byte is staged, not delete it.
+        folder = self.root / "keep"
+        folder.mkdir()
+        source = folder / "zip-review-vi.txt"
+        source.write_text("precious", encoding="utf-8")
+        policy = PathPolicy(self.root)
+        executor = (
+            MoveOperationExecutor(self.root, policy)
+            if kind == "move" else CopyOperationExecutor(self.root, policy)
+        )
+        manager = self.manager(self.repository(), executor, kind=kind)
+        build = OperationCommand.move if kind == "move" else OperationCommand.copy
+        operation = manager.submit(build(["keep/" + source.name], "keep", conflict="overwrite"))
+        manager.start()
+        done = self.wait_state(manager, operation.id, {OperationState.FAILED.value})
+        self.assertIn("same", done.error.lower())
+        self.assertEqual(source.read_text(encoding="utf-8"), "precious")
+        self.assertEqual([entry.name for entry in folder.iterdir()], [source.name])
+
+    def test_move_overwrite_never_deletes_a_source_that_is_its_own_target(self) -> None:
+        self._assert_same_path_overwrite_is_harmless("move")
+
+    def test_copy_overwrite_never_deletes_a_source_that_is_its_own_target(self) -> None:
+        self._assert_same_path_overwrite_is_harmless("copy")
+
     def test_cancelled_move_rolls_back_stage_and_preserves_source(self) -> None:
         repository = self.repository()
         source = self.root / "large-move.bin"

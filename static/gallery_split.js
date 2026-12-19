@@ -405,13 +405,11 @@
       copyButton: byId('splitPaneCopyBtn'),
       moveButton: byId('splitPaneMoveBtn'),
       swapButton: byId('splitPaneSwapBtn'),
-      closeButton: byId('splitPaneCloseBtn'),
       pane: byId('splitPaneB'),
       address: byId('splitPaneAddress'),
       backButton: byId('splitPaneBackBtn'),
       forwardButton: byId('splitPaneForwardBtn'),
       upButton: byId('splitPaneUpBtn'),
-      parentButton: byId('splitPaneParentBtn'),
       sort: byId('splitPaneSort'),
       viewButtons: Array.from(document.querySelectorAll('#splitPaneB .split-pane-view button')),
       grid: byId('splitPaneGrid'),
@@ -630,7 +628,6 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    if (elements.parentButton) elements.parentButton.disabled = !state.path;
   }
 
   function updateSelectionUI() {
@@ -1156,11 +1153,9 @@
     elements.copyButton?.addEventListener('click', () => void transferToOther('copy'));
     elements.moveButton?.addEventListener('click', () => void transferToOther('move'));
     elements.swapButton?.addEventListener('click', () => void swap());
-    elements.closeButton?.addEventListener('click', close);
     elements.backButton?.addEventListener('click', () => void backInPane());
     elements.forwardButton?.addEventListener('click', () => void forwardInPane());
     elements.upButton?.addEventListener('click', () => void parentInPane());
-    elements.parentButton?.addEventListener('click', () => void parentInPane());
     elements.sort?.addEventListener('change', () => void setSecondary({ sort: elements.sort.value }));
     elements.viewButtons?.forEach(b => b.addEventListener('click', () => void setSecondary({ view: b.dataset.view })));
     elements.address?.addEventListener('keydown', event => {
@@ -1929,6 +1924,8 @@
     clearSecondarySelection: () => selection?.clear?.({ reason: 'clear' }),
     secondaryItem: itemForPath,
     secondaryCount: () => runtime?.total || 0,
+    secondaryItems: () => runtime?.items || [],
+    secondaryLoadMore: () => fetchList(false),
     secondaryShown: () => ({
       shown: (runtime?.items || []).filter(item => !item.special).length,
       total: runtime?.total || 0, hasMore: Boolean(runtime?.hasMore),

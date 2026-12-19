@@ -168,7 +168,7 @@ vm.runInContext(fs.readFileSync(ROOT + '/static/gallery_operations.js', 'utf8'),
     updatedAt: 3,
   }] };
   await api.refresh();
-  if (!elements.operationsList.innerHTML.includes('Overwrite')) throw new Error('overwrite control missing');
+  if (!elements.operationsList.innerHTML.includes('Replace')) throw new Error('replace control missing');
   if (!elements.operationsList.innerHTML.includes('Keep both')) throw new Error('keep-both control missing');
   if (!elements.operationsList.innerHTML.includes('Skip')) throw new Error('skip control missing');
 

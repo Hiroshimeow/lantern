@@ -313,11 +313,9 @@
       select.value = model.activeId;
     }
     if (closeCurrent) {
-      // Closing the sole tab is a real affordance (fresh Root tab), never a
-      // dead disabled button.
+      // Phone only (the tab list is a select there): desktop tabs close with their own x.
       closeCurrent.disabled = model.tabs.length === 0;
-      closeCurrent.title = model.tabs.length === 1
-        ? 'Close tab (opens a fresh Root tab)' : 'Close tab';
+      closeCurrent.title = model.tabs.length === 1 ? 'Close tab (opens a fresh Root tab)' : 'Close tab';
     }
     const atLimit = model.tabs.length >= maxTabs;
     if (duplicate) duplicate.disabled = atLimit;
@@ -357,6 +355,12 @@
     const closeCurrent = document.getElementById('explorerTabCloseBtn');
     const duplicate = document.getElementById('explorerTabDuplicateBtn');
     const create = document.getElementById('explorerTabNewBtn');
+    // Middle click closes the tab under the pointer, like a browser tab.
+    list?.addEventListener('mousedown', event => { if (event.button === 1) event.preventDefault(); });
+    list?.addEventListener('auxclick', event => {
+      const tab = event.button === 1 ? event.target?.closest?.('[data-tab-id]') : null;
+      if (tab) { event.preventDefault(); void closeTab(tab.dataset.tabId, { focus: true }); }
+    });
     list?.addEventListener('click', event => {
       const close = event.target?.closest?.('[data-tab-close]');
       if (close) {

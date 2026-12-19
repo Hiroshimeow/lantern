@@ -780,6 +780,7 @@
     const sort = state.sort; // toolbar sort is pane A's; pane B owns #splitPaneSort
     const s = $('#sortSelect'); if (s) s.value = sort;
     const os = $('#optSortSelect'); if (os) os.value = sort;
+    const ps = $('#paneASort'); if (ps) ps.value = sort;
     const l = $('#limitSelect'); if (l) l.value = String(state.limit);
     const ff = $('#foldersFirst'); if (ff) ff.checked = state.foldersFirst;
     for (const id of ['#recursiveDepth', '#mobileRecursiveDepth']) {
@@ -868,6 +869,26 @@
     }
   }
 
+  const baseOf = p => String(p || '').replace(/\/+$/, '').split('/').pop() || '/';
+  const parentRel = p => String(p || '').replace(/^\/+|\/+$/g, '').split('/').slice(0, -1).join('/');
+  const folderText = p => '/' + String(p || '').replace(/^\/+|\/+$/g, '');
+  const itemsText = paths => (paths.length === 1 ? baseOf(paths[0]) : `${paths.length} items`);
+  // The Paste button says what it will do and where.
+  function syncPasteButton() {
+    const btn = $('#pasteBtn'); if (!btn) return;
+    const clip = state.clipboard;
+    const has = Boolean(clip && clip.paths.length);
+    btn.classList.toggle('hidden', !has);
+    if (!has) return;
+    const n = clip.paths.length;
+    const label = btn.querySelector('span');
+    if (label) label.textContent = `Paste ${n} item${n === 1 ? '' : 's'}`;
+    const names = clip.paths.map(baseOf);
+    const list = names.length > 3 ? names.slice(0, 3).join(', ') + ', ...' : names.join(', ');
+    const text = `Paste ${clip.mode === 'cut' ? 'Move' : 'Copy'} of ${list} into ${folderText(focusedPath())} (Ctrl+V)`;
+    btn.title = text; btn.setAttribute('aria-label', text);
+  }
+
   function updateSelectionUI() {
     if (!grid) return;
     const cutSet = new Set(state.clipboard?.mode === 'cut' ? state.clipboard.paths : []);
@@ -905,7 +926,7 @@
     const canPreview = Boolean(oneFile && cardCanQuickLook(one));
     const canExtract = Boolean(one && isArchiveCard(one));
 
-    $('#pasteBtn')?.classList.toggle('hidden', !(state.clipboard && state.clipboard.paths.length));
+    syncPasteButton();
     $('#selectionBar')?.classList.toggle('hidden', n === 0);
     $('#deleteBtn')?.classList.toggle('hidden', !n);
     $('#downloadBtn')?.classList.toggle('hidden', !n);
@@ -1485,6 +1506,17 @@
 
   async function transferPathsToFolder(paths, destRel, mode = 'move') {
     const cleanDest = String(destRel || '').replace(/^\/+|\/+$/g, '');
+    if (mode === 'move') {
+      // Moving an item into the folder it already lives in changes nothing.
+      const already = (paths || []).filter(p => parentRel(p) === cleanDest);
+      if (already.length) {
+        paths = paths.filter(p => !already.includes(p));
+        if (!paths.length) {
+          toast(`\u201c${baseOf(already[0])}\u201d is already in ${folderText(cleanDest)}`);
+          return null;
+        }
+      }
+    }
     const prepared = window.LanternDragDrop?.prepareTransfer?.(
       dragEntriesForPaths(paths),
       cleanDest,
@@ -2754,8 +2786,8 @@
     updateSelectionUI();
     void softRefresh();
     if (window.LanternTree?.refresh) void window.LanternTree.refresh();
-    const label = operation.command.kind === 'copy' ? t('copy') : t('move');
-    toast(`${label}: completed`);
+    const sources = operation.command.sources || [];
+    toast(`${operation.command.kind === 'copy' ? 'Copied' : 'Moved'} ${sources.length ? itemsText(sources) : 'items'} to ${folderText(operation.command.destination)}`);
   });
 
   window.addEventListener('lantern:operation-failed', (event) => {
@@ -2785,6 +2817,7 @@
     if (mq && document.activeElement !== mq) mq.value = q?.value || '';
     syncViewButtons();
     syncControls();
+    syncPasteButton();
     applyAppMode();
     updateSelectionBar();
     updateSearchModeUI();

@@ -416,11 +416,11 @@ class PanelRegressionsE2E(unittest.TestCase):
         p.evaluate("() => window.navigateToFolder('sub-b')")
         p.wait_for_function("() => window.currentPath() === 'sub-b'")
         for sel in ["#paneABackBtn", "#paneAForwardBtn", "#paneAUpBtn",
-                    "#paneAAddress", "#paneAParentBtn",
+                    "#paneAAddress", "#paneASort",
                     "#splitPaneBackBtn", "#splitPaneUpBtn"]:
             self.assertTrue(p.locator(sel).is_visible(), sel)
-        self.assertTrue(p.locator("#paneAParentBtn").is_enabled())
-        p.locator("#paneAParentBtn").click()
+        self.assertTrue(p.locator("#paneAUpBtn").is_enabled())
+        p.locator("#paneAUpBtn").click()
         p.wait_for_function("() => window.currentPath() === ''")
         p.locator("#paneABackBtn").click()
         p.wait_for_function("() => window.currentPath() === 'sub-b'")

@@ -507,8 +507,76 @@
     return false;
   }
 
+  /* In-pane viewer: floating prev/next, counter, swipe and wheel/dblclick/drag zoom for the image or
+   * video a pane shows. The pane owns the sequence; this only draws and reports intent. */
+  function createPaneViewer(host, { onStep }) {
+    const img = host.querySelector('img');
+    const ui = document.createElement('div');
+    ui.className = 'pane-media-nav';
+    ui.hidden = true;
+    ui.innerHTML = '<button type="button" class="pane-media-btn pane-media-prev" title="Previous (Left)" aria-label="Previous in this panel">\u2039</button>'
+      + '<button type="button" class="pane-media-btn pane-media-next" title="Next (Right)" aria-label="Next in this panel">\u203a</button>'
+      + '<span class="pane-media-count" role="status" aria-live="polite"></span>';
+    host.appendChild(ui);
+    const prev = ui.querySelector('.pane-media-prev'), next = ui.querySelector('.pane-media-next');
+    const count = ui.querySelector('.pane-media-count');
+    prev.addEventListener('click', ev => { ev.stopPropagation(); onStep(-1); });
+    next.addEventListener('click', ev => { ev.stopPropagation(); onStep(1); });
+
+    let zoom = 1, panX = 0, panY = 0, drag = null, swipe = null;
+    const apply = () => {
+      if (!img) return;
+      img.style.transform = zoom === 1 ? '' : `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`;
+      img.style.cursor = zoom > 1 ? 'grab' : '';
+    };
+    const reset = () => { zoom = 1; panX = 0; panY = 0; drag = null; apply(); };
+    const zoomTo = z => { zoom = Math.max(1, Math.min(6, Number(z.toFixed(2)))); if (zoom === 1) { panX = 0; panY = 0; } apply(); };
+    host.addEventListener('wheel', ev => {
+      if (img?.hidden) return;
+      ev.preventDefault();
+      zoomTo(zoom + (ev.deltaY < 0 ? 0.25 : -0.25));
+    }, { passive: false });
+    img?.addEventListener('dblclick', () => zoomTo(zoom > 1.05 ? 1 : 2));
+    host.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0 || ev.target.closest('.pane-media-nav')) return;
+      if (img && !img.hidden && zoom > 1) {
+        drag = { x: ev.clientX, y: ev.clientY, px: panX, py: panY };
+        img.setPointerCapture?.(ev.pointerId);
+      } else if (ev.pointerType === 'touch' || ev.pointerType === 'pen') {
+        swipe = { x: ev.clientX, y: ev.clientY };
+      }
+    });
+    host.addEventListener('pointermove', ev => {
+      if (!drag) return;
+      panX = drag.px + ev.clientX - drag.x; panY = drag.py + ev.clientY - drag.y; apply();
+    });
+    const end = ev => {
+      drag = null;
+      if (!swipe) return;
+      const dx = ev.clientX - swipe.x, dy = ev.clientY - swipe.y;
+      swipe = null;
+      if (Math.abs(dx) > 50 && Math.abs(dy) < Math.abs(dx) * 0.6) onStep(dx < 0 ? 1 : -1);
+    };
+    host.addEventListener('pointerup', end);
+    host.addEventListener('pointercancel', () => { drag = null; swipe = null; });
+
+    return {
+      reset,
+      // seq: { index, total, hasMore } or null when the file is not in the pane's listing
+      update(seq) {
+        ui.hidden = !seq;
+        if (!seq) return;
+        prev.disabled = seq.index <= 0;
+        next.disabled = seq.index >= seq.total - 1 && !seq.hasMore;
+        count.textContent = (seq.index + 1) + ' / ' + seq.total + (seq.hasMore ? '+' : '');
+      },
+      preload(urls) { for (const url of urls) { const im = new Image(); im.decoding = 'async'; im.src = url; } },
+    };
+  }
+
   window.LanternMedia = {
     state: mediaState,
+    createPaneViewer,
     isMediaKind,
     openPreview,
     closeModal,

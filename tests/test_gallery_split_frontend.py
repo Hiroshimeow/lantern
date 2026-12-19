@@ -29,7 +29,6 @@ class GallerySplitPaneContracts(unittest.TestCase):
             'id="splitPaneCopyBtn"',
             'id="splitPaneMoveBtn"',
             'id="splitPaneSwapBtn"',
-            'id="splitPaneCloseBtn"',
             'id="splitPaneB"',
             'id="splitPaneGrid"',
             'data-act="openOtherPane"',

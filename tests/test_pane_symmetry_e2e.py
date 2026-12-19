@@ -12,8 +12,8 @@ GEO="""() => {const r=e=>{if(!e)return null;const b=e.getBoundingClientRect();re
 const nav=(ids)=>ids.map(id=>r(document.getElementById(id)));
 return{innerWidth,innerHeight,body:document.body.innerText,
 a:r(document.getElementById('paneAContainer')),b:r(document.getElementById('splitPaneB')),
-navA:nav(['paneABackBtn','paneAForwardBtn','paneAUpBtn','paneAAddress','paneAParentBtn']),
-navB:nav(['splitPaneBackBtn','splitPaneForwardBtn','splitPaneUpBtn','splitPaneAddress','splitPaneParentBtn']),
+navA:nav(['paneABackBtn','paneAForwardBtn','paneAUpBtn','paneAAddress','paneASort']),
+navB:nav(['splitPaneBackBtn','splitPaneForwardBtn','splitPaneUpBtn','splitPaneAddress','splitPaneSort']),
 labels:[...document.querySelectorAll('.lantern-pane-label')].filter(e=>e.offsetParent).length,
 views:[...document.querySelectorAll('[data-view]')].map(e=>e.dataset.view),
 icon:(()=>{const e=document.querySelector('.fileicon,.split-fileicon');return e?parseFloat(getComputedStyle(e).fontSize):null})(),

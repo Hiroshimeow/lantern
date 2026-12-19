@@ -236,6 +236,7 @@
       close.textContent = '\u2715'; close.title = 'Close tab';
       close.setAttribute('aria-label', 'Close ' + label);
       close.addEventListener('click', () => closeBTab(tab));
+      item.addEventListener('auxclick', ev => { if (ev.button === 1) { ev.preventDefault(); closeBTab(tab); } });
       item.append(main, close);
       list.appendChild(item);
       if (select) select.add(new Option(label, tab.id, active, active));
@@ -243,7 +244,7 @@
     }
   }
 
-  // Same strip as pane A's #explorerTabsBar: tabs, then duplicate / + / close.
+  // Same strip as pane A's #explorerTabsBar: tabs, the open file's tab, then duplicate / + (and close-current, phones only).
   function buildBTabStrip() {
     const strip = document.createElement('div');
     strip.id = 'paneBTabStrip'; strip.className = 'pane-tab-strip explorer-tabs-bar';
@@ -271,7 +272,7 @@
     action('paneBTabDuplicateBtn', '\u29C9', 'Duplicate tab', '').addEventListener('click', duplicateBTab);
     const add = action('paneBTabNewBtn', '+', 'New tab', ' pane-tab-add');
     add.addEventListener('click', () => newBTab());
-    action('paneBTabCloseBtn', '\u2715', 'Close tab', '').addEventListener('click', () => {
+    action('paneBTabCloseBtn', '\u2715', 'Close current tab', ' explorer-tab-close-current').addEventListener('click', () => {
       const tab = activeBTab(); if (tab) closeBTab(tab);
     });
     strip.append(list, select, actions);
@@ -279,6 +280,9 @@
   }
 
   /* ---------- pane containers ---------- */
+  const SORT_OPTIONS = [['name-asc', 'Name A\u2192Z'], ['name-desc', 'Name Z\u2192A'], ['mtime-desc', 'Newest'],
+    ['mtime-asc', 'Oldest'], ['size-desc', 'Largest'], ['size-asc', 'Smallest'], ['type-asc', 'Type A\u2192Z'],
+    ['ext-asc', 'Extension A\u2192Z']].map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('');
   function buildPaneContainers() {
     const browserArea = $('browserArea');
     const grid = $('grid');
@@ -312,7 +316,7 @@
     const tabsBar = $('explorerTabsBar');
     if (tabsBar) headA.appendChild(tabsBar); // A's own tab strip lives in pane A
     // Panel A is an independent browser like Panel B: in split mode it gets
-    // its own compact nav row (back/forward/up + address + Parent folder),
+    // its own compact nav row (back/forward/up, address, sort, view),
     // mirroring Panel B's head. Hidden in single mode (topbar owns nav),
     // so no row is wasted there (Duong bug 2026-12-16).
     const navA = document.createElement('div');
@@ -323,7 +327,8 @@
       + '<button id="paneAUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Parent folder">&#8593;</button>'
       + '</div>'
       + '<input id="paneAAddress" class="split-pane-address pane-a-address" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path" placeholder="Folder path">'
-      + '<button id="paneAParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder">&#8593; Parent folder</button>';
+      + '<select id="paneASort" class="select split-pane-sort" title="Sort this panel" aria-label="Sort this panel">' + SORT_OPTIONS + '</select>'
+      + '<div id="paneAView" class="view-toggle pane-a-view" role="group" aria-label="View layout for this panel"><button type="button" data-view="grid" title="Grid" aria-label="Grid">Grid</button><button type="button" data-view="details" title="Details" aria-label="Details">Details</button></div>';
     grid.parentNode.insertBefore(paneA, grid);
     paneA.append(headA, navA, grid);
     bindPaneANav();
@@ -354,7 +359,9 @@
     mirror('paneABackBtn', 'navBackBtn'); mirror('paneAHeadBackBtn', 'navBackBtn');
     mirror('paneAForwardBtn', 'navFwdBtn'); mirror('paneAHeadForwardBtn', 'navFwdBtn');
     const upOff = !panePath('A');
-    for (const id of ['paneAUpBtn', 'paneAParentBtn', 'paneAHeadUpBtn']) {
+    const sort = $('paneASort'), top = $('sortSelect');
+    if (sort && top && sort.value !== top.value) sort.value = top.value;
+    for (const id of ['paneAUpBtn', 'paneAHeadUpBtn']) {
       if ($(id)) $(id).disabled = upOff;
     }
   }
@@ -364,7 +371,11 @@
     $('paneABackBtn')?.addEventListener('click', go(() => window.navHistoryBack?.()));
     $('paneAForwardBtn')?.addEventListener('click', go(() => window.navHistoryForward?.()));
     $('paneAUpBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
-    $('paneAParentBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
+    $('paneASort')?.addEventListener('change', ev => { window.changeSort?.(ev.target); syncPaneANav(); });
+    $('paneAView')?.addEventListener('click', ev => {
+      const btn = ev.target.closest?.('[data-view]');
+      if (btn) window.setView?.(btn.dataset.view);
+    });
     const addr = $('paneAAddress');
     addr?.addEventListener('keydown', ev => {
       if (ev.key === 'Enter') {
@@ -630,7 +641,7 @@
     for (const el of [...header.querySelectorAll('button, a.btn')]) {
       if (el.closest('#explorerTabsBar')) continue;
       if (el.closest('#splitPaneControls') &&
-          ['splitPaneAButton', 'splitPaneBButton', 'splitPaneCloseBtn'].includes(el.id)) continue;
+          ['splitPaneAButton', 'splitPaneBButton'].includes(el.id)) continue;
       if (!el.id || KEEP_TOP.has(el.id) || /upload|terminal/i.test(el.id)) continue;
       overflow.appendChild(el); moved++;
     }
@@ -689,14 +700,17 @@
         + '<audio class="panel-content-audio" controls hidden></audio>'
         + '<div class="panel-content-empty" hidden></div>';
       box.appendChild(host);
-      const head = box.querySelector('.lantern-pane-head');
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'pane-tab panel-file-tab';
+      // The open file is a tab in the pane's own strip, right after the folder tabs.
+      const strip = box.querySelector('.explorer-tabs-bar');
+      const chip = document.createElement('div');
+      chip.className = 'explorer-tab panel-file-tab';
       chip.hidden = true;
-      chip.addEventListener('click', () => showPanelContent(panel, true));
+      chip.innerHTML = '<button type="button" class="explorer-tab-main panel-file-tab-main" role="tab"><span class="explorer-tab-icon" aria-hidden="true"></span><span class="explorer-tab-label"></span></button>'
+        + '<button type="button" class="explorer-tab-inline-close panel-file-tab-close">\u2715</button>';
+      chip.querySelector('.panel-file-tab-main').addEventListener('click', () => showPanelContent(panel, true));
+      chip.querySelector('.panel-file-tab-close').addEventListener('click', () => closePanelContent(panel));
+      chip.addEventListener('auxclick', ev => { if (ev.button === 1) { ev.preventDefault(); closePanelContent(panel); } });
       chip.draggable = true;
-      chip.title = 'Drag to other panel to open there';
       chip.addEventListener('dragstart', ev => {
         const cur = panelContent[panel];
         if (!cur) return;
@@ -704,7 +718,8 @@
           JSON.stringify({ path: cur.path, kind: cur.kind, mode: cur.mode, from: panel }));
         if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copyMove';
       });
-      head?.appendChild(chip);
+      const anchor = strip?.querySelector('.explorer-tab-select');
+      if (strip) strip.insertBefore(chip, anchor || null);
       panelHosts[panel] = {
         host, chip,
         frame: host.querySelector('iframe'),
@@ -713,6 +728,7 @@
         audio: host.querySelector('audio'),
         empty: host.querySelector('.panel-content-empty'),
       };
+      panelHosts[panel].viewer = window.LanternMedia?.createPaneViewer?.(host, { onStep: d => { void stepPaneMedia(panel, d); } }) || null;
       const frame = panelHosts[panel].frame;
       frame.addEventListener('load', () => {
         try {
@@ -770,8 +786,14 @@
       return;
     }
     rec.chip.hidden = false;
-    rec.chip.textContent = '📄 ' + titleOf(cur.path);
-    rec.chip.title = cur.path;
+    const name = titleOf(cur.path);
+    rec.chip.querySelector('.explorer-tab-icon').textContent = cur.kind === 'image' ? '\u{1F5BC}' : cur.kind === 'video' ? '\u{1F3AC}' : '\u{1F4C4}';
+    rec.chip.querySelector('.explorer-tab-label').textContent = name;
+    rec.chip.title = '/' + cur.path + ' (drag to the other panel to open it there)';
+    rec.chip.querySelector('.panel-file-tab-main').setAttribute('aria-selected', String(cur.showing !== false));
+    rec.chip.querySelector('.panel-file-tab-main').setAttribute('aria-label', 'File ' + name);
+    const closeBtn = rec.chip.querySelector('.panel-file-tab-close');
+    closeBtn.title = 'Close ' + name; closeBtn.setAttribute('aria-label', 'Close ' + name);
     rec.chip.classList.toggle('active', cur.showing !== false);
     if (cur.showing === false) {
       rec.host.hidden = true;
@@ -785,7 +807,7 @@
       .forEach(x => { x.hidden = x !== el; });
     if (cur.kind === 'image') {
       showOnly(rec.img);
-      if (rec.img.dataset.path !== cur.path) { rec.img.src = url + '?v=' + Date.now(); rec.img.dataset.path = cur.path; }
+      if (rec.img.dataset.path !== cur.path) { rec.img.src = url + (cur.stepped ? '' : '?v=' + Date.now()); rec.img.dataset.path = cur.path; }
     } else if (cur.kind === 'video') {
       showOnly(rec.video);
       if (rec.video.dataset.path !== cur.path) { rec.video.src = url; rec.video.dataset.path = cur.path; }
@@ -818,6 +840,76 @@
       dl.href = url + '?download=1'; dl.textContent = 'Download'; dl.className = 'btn';
       rec.empty.append(msg, dl);
     }
+    syncPaneViewer(panel);
+  }
+
+  /* ---------- previous / next for an image or video shown in a pane ----------
+   * The sequence is the pane's own loaded listing, in its current sort, same kind.
+   * Stepping swaps the file inside the same tab and replaces (never pushes) the
+   * history entry, so Back still returns to the folder. */
+  function mediaSequence(panel) {
+    const cur = panelContent[panel];
+    if (!cur || cur.showing === false || (cur.kind !== 'image' && cur.kind !== 'video')) return null;
+    const b = panel === 'B';
+    const all = b ? (split()?.secondaryItems?.() || []) : (window.LanternAppState?.items || []);
+    const items = all.filter(it => !it.special && !it.is_dir && panelFileKind(it.rel, it.kind) === cur.kind);
+    const index = items.findIndex(it => cleanPath(it.rel) === cur.path);
+    if (index < 0) return null;
+    const hasMore = b ? Boolean(split()?.secondaryShown?.().hasMore) : Boolean(window.LanternAppState?.hasMore);
+    return { items, index, total: items.length, hasMore };
+  }
+  function syncPaneViewer(panel) {
+    const rec = panelHosts[panel], viewer = rec?.viewer;
+    if (!viewer) return;
+    const seq = mediaSequence(panel);
+    if (rec.viewerPath !== panelContent[panel]?.path) { viewer.reset(); rec.viewerPath = panelContent[panel]?.path; }
+    viewer.update(seq);
+    if (seq && panelContent[panel].kind === 'image') {
+      viewer.preload([-2, -1, 1, 2].map(d => seq.items[seq.index + d]).filter(Boolean).map(it => fileUrlFor(it.rel)));
+    }
+  }
+  function replaceFile(panel, path) {
+    const cur = panelContent[panel];
+    if (!cur) return;
+    cur.path = path; cur.stepped = true;
+    savePanelContent();
+    const state = window.history.state;
+    if (state?.lanternFile?.panel === panel) {
+      const entry = { panel, path, kind: cur.kind };
+      try { window.history.replaceState({ ...state, lanternFile: entry }, '', window.location.href); fileEntry = entry; } catch (_) {}
+    }
+    renderPanelContent(panel);
+    syncSharedToolbar();
+  }
+  let stepping = false;
+  async function stepPaneMedia(panel, delta) {
+    if (stepping) return false;
+    stepping = true;
+    try {
+      let seq = mediaSequence(panel);
+      if (!seq) return false;
+      for (let n = 0; delta > 0 && seq.index + delta >= seq.total && seq.hasMore && n < 5; n++) {
+        await (panel === 'B' ? split()?.secondaryLoadMore?.() : window.loadMore?.(false));
+        seq = mediaSequence(panel) || seq;
+      }
+      const target = seq.items[seq.index + delta];
+      if (!target) return false;
+      replaceFile(panel, cleanPath(target.rel));
+      return true;
+    } finally { stepping = false; }
+  }
+  const isTyping = el => Boolean(el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '')));
+  function bindMediaKeys() {
+    document.addEventListener('keydown', ev => {
+      if ((ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') || ev.defaultPrevented
+          || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      if (isTyping(ev.target) || isTyping(document.activeElement) || document.activeElement?.tagName === 'VIDEO') return;
+      if ($('modal')?.classList.contains('show')) return;
+      const f = focusedPanelContent();
+      if (!f || !mediaSequence(f.panel)) return;
+      ev.preventDefault(); ev.stopPropagation();
+      void stepPaneMedia(f.panel, ev.key === 'ArrowLeft' ? -1 : 1);
+    }, true);
   }
   function showPanelContent(panel, showing, { activate = true } = {}) {
     const cur = panelContent[panel];
@@ -1075,9 +1167,6 @@
         const f = focusedPanelContent(); if (!f) return;
         location.href = (window.LanternBase || { url: x => x }).url(fileUrlFor(f.cur.path) + '?download=1');
       }),
-      mk('✕ Close file', 'Close file tab in focused panel', () => {
-        const f = focusedPanelContent(); if (f) closePanelContent(f.panel);
-      }),
     ]);
     const imageOps = group('Image (focused panel)', [
       mk('✂ Crop', 'Open image viewer / crop for focused panel', () => {
@@ -1220,6 +1309,7 @@
     // No ⋯ overflow row: top bar stays one compact row (labels hide
     // on small screens via CSS); nothing is moved into a second row.
     bindMarkdownSelector();
+    bindMediaKeys();
     // Panel-file exit: Esc returns focused panel to its folder (clear exit,
     // never a trap). Typing targets and open menus keep their own Esc.
     document.addEventListener('keydown', ev => {
@@ -1253,7 +1343,7 @@
   window.LanternPanes = {
     activePane: activePaneId, activePath: () => panePath(activePaneId()),
     activatePane, toggleTreeDrawer, openMarkdown, invalidateFsCaches,
-    openInPanel, closePanelContent, showFolderInPanel, newBTab, syncPaneANav,
+    openInPanel, closePanelContent, showFolderInPanel, newBTab, syncPaneANav, stepPaneMedia, mediaSequence,
     fileShowing, canReopenFile, fileBack, fileForward, hideFile, handleHistory, whenReleased,
     panelContent: () => JSON.parse(JSON.stringify(panelContent)),
     caches: { treeDomCache, listingDomCache, tabStateCache, mdStateCache },

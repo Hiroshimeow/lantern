@@ -17,7 +17,7 @@ class PanelBugfix20261216Tests(unittest.TestCase):
         # AGENTS.md: both panes have identical Back/Forward/Up + address +
         # Parent folder, same labels (no 'Pane A'/'Pane B' wording).
         for token in ['paneANav', 'paneABackBtn', 'paneAForwardBtn', 'paneAUpBtn',
-                      'paneAAddress', 'paneAParentBtn', 'Parent folder',
+                      'paneAAddress', 'paneASort', 'Parent folder',
                       'title="Back"', 'title="Forward"', 'bindPaneANav', 'syncPaneANav']:
             assert token in PANES, token
         for stale in ['Pane A back', 'Pane A forward']:

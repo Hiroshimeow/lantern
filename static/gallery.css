@@ -119,7 +119,6 @@ button, input, textarea, select { font: inherit; }
   background: linear-gradient(135deg, #61ff75, #8bb6ff);
   display: grid; place-items: center; color: #061007; font-weight: 900; font-size: 12px; flex-shrink: 0;
 }
-.brand-title { font-weight: 800; font-size: 13.5px; white-space: nowrap; }
 .brand-sub {
   color: var(--muted); font-size: 11px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; max-width: 140px;
@@ -2004,3 +2003,115 @@ body:has(#mobileSearchBar:not(.hidden)) #mobileSearchBtn{display:none!important}
 /* Larger status text must never wrap or grow the bar (owner: +2 sizes). */
 .status-bar #statusItems, .status-bar #statusSel, .status-bar #statusClip { white-space: nowrap; flex: 0 0 auto; }
 .status-bar #statusItems { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== 006 Explorer repair (owner feedback 2026-12-19) ===== */
+/* E1/E2: machine name is plain text; search is half as wide and grows while focused;
+   every header control shares one compact height. */
+@media (min-width: 901px) {
+  .top-inner .btn, .top-inner .search input, .top-inner .search-depth { height: 32px; min-height: 32px; }
+  .top-inner .btn { font-size: 12px; padding: 0 10px; }
+  .top-inner .btn.icon-only { width: 32px; padding: 0; }
+}
+.top-inner .search { flex: 0 1 125px; min-width: 100px; transition: flex-basis .15s; }
+.top-inner .search:focus-within, .top-inner .search.search-active, #searchCluster.search-active { flex-basis: 260px; }
+.top-inner .search-depth { width: 46px; padding: 0 2px; font-size: 11px; }
+#favoritesBtn { position: relative; font-size: 15px; }
+#favoritesBadge { position: absolute; top: -4px; right: -4px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--accent, #54ee69); color: #061007; font-size: 10px; line-height: 15px; font-weight: 800; text-align: center; }
+#favoritesBadge[hidden] { display: none; }
+#optionsBtn { font-size: 15px; }
+.tree-head-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-head-actions { align-items: center; flex: 0 0 auto; }
+#dashboardOpenBtn { font-size: 11px; padding: 0 8px; }
+
+/* E4: in split mode each pane owns Grid/Details and sort; the toolbar copies would only
+   look like they act on the left pane. */
+body.split-panes-open #subToolbar > .view-toggle, body.split-panes-open #subToolbar > #sortSelect,
+body.split-panes-open #optionsMenu .opt-row:has(#optSortSelect), body.split-panes-open #optionsMenu .opt-row:has(.view-toggle) { display: none !important; }
+body.split-panes-open #paneANav, body.split-panes-open #splitPaneB .split-pane-head {
+  display: flex !important; align-items: center; gap: 6px; padding: 2px 6px; flex: 0 0 auto;
+  min-height: 36px; box-sizing: border-box; grid-template-columns: none;
+}
+#paneANav .split-pane-address, #splitPaneB .split-pane-head .split-pane-address { flex: 1 1 140px; min-width: 0; height: 30px; }
+#paneANav .split-pane-sort, #splitPaneB .split-pane-head .split-pane-sort { flex: 0 0 auto; width: 118px; min-width: 118px; max-width: none; height: 30px; }
+#paneANav .view-toggle, #splitPaneB .split-pane-head .view-toggle { flex: 0 0 auto; }
+#paneANav .view-toggle button, #splitPaneB .split-pane-head .view-toggle button { height: 30px; min-height: 30px; padding: 0 10px; }
+#paneANav .btn, #splitPaneB .split-pane-head .btn { width: 30px; min-width: 30px; height: 30px; min-height: 30px; padding: 0; }
+@media (max-width: 900px) {
+  body.split-panes-open #paneANav, body.split-panes-open #splitPaneB .split-pane-head { flex-wrap: wrap; }
+  #paneANav .split-pane-address, #splitPaneB .split-pane-head .split-pane-address { flex: 1 1 60px; }
+  #paneANav .split-pane-sort, #splitPaneB .split-pane-head .split-pane-sort { flex: 1 1 90px; width: auto; min-width: 0; }
+}
+@media (max-width: 640px) {
+  #paneANav .btn, #splitPaneB .split-pane-head .btn { width: 44px; min-width: 40px; height: 44px; min-height: 44px; }
+  #paneANav .split-pane-sort, #splitPaneB .split-pane-head .split-pane-sort, #paneANav .split-pane-address, #splitPaneB .split-pane-head .split-pane-address { height: 44px; }
+  #paneANav .view-toggle button, #splitPaneB .split-pane-head .view-toggle button { height: 44px; min-height: 44px; }
+}
+/* the focused pane is marked on its own head */
+body.split-panes-open[data-active-pane="A"] #paneAContainer > .lantern-pane-head,
+body.split-panes-open[data-active-pane="B"] #splitPaneB > .lantern-pane-head { box-shadow: inset 0 2px 0 var(--accent, #54ee69); }
+
+/* E5: tab actions are small squares on desktop; touch keeps big targets (rules above). */
+@media (pointer: fine) and (min-width: 901px) {
+  .explorer-tab-actions { gap: 4px; margin-left: auto; }
+  .explorer-tab-action, .lantern-pane-head .explorer-tab-action {
+    width: 24px !important; min-width: 24px !important; height: 24px !important; min-height: 24px !important;
+    padding: 0 !important; border-radius: 6px; font-size: 13px; line-height: 1;
+  }
+}
+@media (pointer: coarse) { .explorer-tab-action { min-width: 36px; min-height: 36px; } }
+
+/* E6: the open file is a tab right after the folder tabs, with its own close. */
+.explorer-tabs-bar .explorer-tabs-list { flex: 0 1 auto; }
+.explorer-tabs-bar .explorer-tab-actions { margin-left: auto; }
+.explorer-tab.panel-file-tab { display: flex; flex: 0 1 220px; min-width: 96px; max-width: 240px; height: 34px; padding: 0; }
+.lantern-pane-head .explorer-tab.panel-file-tab { height: 26px; }
+.explorer-tab.panel-file-tab[hidden] { display: none !important; }
+.explorer-tab.panel-file-tab .explorer-tab-main { padding: 0 4px 0 9px; }
+.lantern-pane-head .explorer-tab-inline-close { flex: 0 0 22px; width: 22px; height: 22px; }
+.panel-showing-file .explorer-tab.active:not(.panel-file-tab) { box-shadow: none; background: rgba(255, 255, 255, 0.05); border-color: var(--line); }
+.panel-showing-file .explorer-tab.active:not(.panel-file-tab) .explorer-tab-main { color: var(--muted); }
+body.split-panes-open #subToolbar #panelSharedLabel { display: none; }
+
+/* E7: previous / next over an image or video shown in a pane. */
+.pane-media-nav { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.pane-media-nav[hidden] { display: none; }
+.pane-media-btn { position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 64px; border: 1px solid rgba(255,255,255,.18); border-radius: 12px; background: rgba(0,0,0,.5); color: #fff; font-size: 28px; line-height: 1; cursor: pointer; pointer-events: auto; padding: 0; }
+.pane-media-btn:hover:not(:disabled) { background: rgba(0,0,0,.72); }
+.pane-media-btn:disabled { opacity: .25; cursor: default; }
+.pane-media-prev { left: 8px; } .pane-media-next { right: 8px; }
+.pane-media-count { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); padding: 2px 10px; border-radius: 10px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; font-weight: 700; }
+.panel-content-media { touch-action: pan-y; }
+.panel-content-media[hidden] { display: none !important; }
+@media (pointer: coarse) { .pane-media-btn { width: 44px; height: 72px; } }
+
+/* E8: operation rows say what, from where, to where. */
+.operation-route { display: flex; flex-direction: column; gap: 1px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.operations-head-actions { display: flex; align-items: center; gap: 4px; }
+.operations-head-actions .btn.hidden { display: none; }
+.tree-head { gap: 4px; }
+.tree-head-title { flex: 0 0 auto; }
+.tree-head-actions { gap: 2px; min-width: 0; }
+.tree-head-actions .btn.small.icon-only { width: 26px; min-width: 26px; }
+#dashboardOpenBtn { padding: 0 6px; margin-right: auto; }
+.operations-panel { bottom: var(--lantern-status-bar-height, 28px); }
+/* E6: desktop tabs close with their own x (and middle click); the strip-level close is only
+   for phones, where the tab list is a select and has no per-tab x. */
+@media (min-width: 901px) { .explorer-tab-close-current { display: none !important; } }
+@media (max-width: 900px) {
+  .lantern-pane-head .explorer-tab.panel-file-tab { height: 44px; flex: 0 1 150px; min-width: 88px; }
+  .lantern-pane-head .panel-file-tab .explorer-tab-main { height: 100%; min-height: 0 !important; }
+  .lantern-pane-head .panel-file-tab .explorer-tab-inline-close { flex: 0 0 36px; width: 36px; height: 36px; }
+}
+@media (max-width: 900px) {
+  .lantern-pane-head .explorer-tab.panel-file-tab { flex: 1 1 150px; max-width: none; }
+  .lantern-pane-head .panel-file-tab:not([hidden]) ~ .explorer-tab-select { flex: 0 1 96px; min-width: 56px; }
+}
+/* The strip-level close would be mistaken for closing the open file; the file tab has its own x. */
+.lantern-pane-head:has(.panel-file-tab:not([hidden])) .explorer-tab-close-current { display: none !important; }
+@media (max-width: 560px) {
+  body.split-panes-open .panel-file-tab .explorer-tab-label { display: none; }
+  body.split-panes-open .lantern-pane-head .explorer-tab.panel-file-tab { flex: 0 0 auto; min-width: 0; }
+  body.split-panes-open .lantern-pane-head .panel-file-tab:not([hidden]) ~ .explorer-tab-select { flex: 1 1 40px; min-width: 40px; }
+}
+.top-inner .search { flex-basis: 135px; min-width: 110px; }
+.top-inner .search-depth { width: 54px; padding: 0 0 0 4px; }

@@ -163,19 +163,6 @@ class FilesRoutes:
                 listing_page.as_legacy_tuple()
             )
 
-        if offset == 0 and not media_filter:
-            rel_norm = target.resolve().relative_to(
-                self.app.config.root.resolve()
-            ).as_posix()
-            if rel_norm != ".":
-                parent = Path(rel_norm).parent.as_posix()
-                href = (
-                    "/"
-                    if parent == "."
-                    else "/" + self.app.files.quote_path(parent) + "/"
-                )
-                items.insert(0, {"special": "back", "href": href})
-
         payload = {
             "items": items,
             "nextOffset": next_offset,
@@ -259,6 +246,17 @@ class FilesRoutes:
             raise BadRequest("operation id is required")
         return operation_id
 
+    def _sources_already_in(self, sources: List[str], destination: str) -> List[str]:
+        """Logical paths of the sources whose parent folder is the destination."""
+        files = self.app.files
+        dest = files.rel_path_for_path(files.safe_join_rel(str(destination or "")))
+        found = []
+        for logical in sources:
+            rel = files.rel_path_for_entry(files.resolve_entry(str(logical)))
+            if rel.rpartition("/")[0] == dest:
+                found.append(rel)
+        return found
+
     def api_operation_copy(self) -> None:
         data = self.read_json()
         sources = self.app.files.payload_paths(data)
@@ -267,10 +265,14 @@ class FilesRoutes:
             if data.get("dest") is not None
             else data.get("dest_dir", "")
         )
+        conflict = str(data.get("conflict") or "ask")
+        if conflict == "ask" and self._sources_already_in(sources, destination):
+            # Copying next to the original can only mean "make another one".
+            conflict = "rename"
         record = self.app.files.submit_copy_operation(
             sources,
             destination,
-            conflict=str(data.get("conflict") or "ask"),
+            conflict=conflict,
         )
         self.send_json(202, {"ok": True, "operation": record.to_dict()})
 
@@ -282,6 +284,13 @@ class FilesRoutes:
             if data.get("dest") is not None
             else data.get("dest_dir", "")
         )
+        already = self._sources_already_in(sources, destination)
+        if already:
+            where = "/" + str(destination).strip("/")
+            raise BadRequest(
+                f"\u201c{already[0].rsplit('/', 1)[-1]}\u201d is already in {where}; "
+                "choose a different destination folder"
+            )
         record = self.app.files.submit_move_operation(
             sources,
             destination,
@@ -1259,9 +1268,6 @@ class FilesRoutes:
     def serve_directory(self, path: Path) -> None:
         rel = path.resolve().relative_to(self.app.config.root.resolve()).as_posix()
         if rel == ".": rel = ""
-        ctrl = getattr(self.app, "access", None)
-        machine_name = (ctrl.config.device_name if ctrl else "") or self.app.config.title
-        esc_machine_name = self.app.files.html_escape(machine_name)
         esc_root = self.app.files.html_escape(str(self.app.config.root))
         esc_rel = self.app.files.html_escape(rel)
         build_stamp = _build_stamp()
@@ -1271,9 +1277,6 @@ class FilesRoutes:
     <div class="top-inner">
       <div class="brand">
         <button id="treeToggleBtn" class="btn icon-only" onclick="toggleTreePane()" title="Toggle folder tree (Ctrl+B)" aria-label="Toggle folder tree" aria-expanded="false" aria-controls="treePane">☰</button>
-        <button id="dashboardOpenBtn" class="btn" type="button" onclick="window.LanternDashboard?.open()" title="Open Dashboard">Dashboard</button>
-        <div class="logo" aria-hidden="true">LD</div>
-        <button id="machinePill" class="btn brand-title" type="button" onclick="window.LanternDashboard?.open()" title="Open Dashboard">{esc_machine_name}</button>
         <div class="brand-meta"><div class="brand-sub" title="{esc_root}">{esc_root}</div></div>
       </div>
       <div class="nav-cluster" role="group" aria-label="Folder history">
@@ -1299,12 +1302,12 @@ class FilesRoutes:
       </div>
       <div class="actions">
         <button id="mobileSearchBtn" class="btn icon-only mobile-only" onclick="toggleMobileSearch()" title="Search files" aria-label="Search" aria-expanded="false" aria-controls="mobileSearchBar">🔍</button>
-        <button class="btn primary" onclick="openUploadDialog()" title="Upload files or folders" aria-label="Upload">⬆️ <span class="label" data-i18n="upload">Upload</span></button>
-        <button id="favoritesBtn" class="btn" type="button" title="Favorites" aria-label="Favorites" aria-expanded="false" aria-controls="favoritesPanel">Favorites <span id="favoritesBadge" hidden>0</span></button>
+        <button id="uploadBtn" class="btn" onclick="openUploadDialog()" title="Upload files or folders" aria-label="Upload">⬆️ <span class="label" data-i18n="upload">Upload</span></button>
         <button id="operationsBtn" class="btn operations-center-btn topbar-overflow" type="button" title="File operations" aria-label="Operations" aria-haspopup="dialog" aria-expanded="false" aria-controls="operationsPanel"><span aria-hidden="true">&#8644;</span><span class="label">Operations</span><span id="operationsBadge" class="operations-badge hidden" aria-hidden="true">0</span></button>
         <button id="newFolderTopBtn" class="btn desktop-only topbar-overflow" onclick="mkdir()" title="Create new folder" aria-label="New folder">➕ <span class="label" data-i18n="newFolder">New</span></button>
-        <button id="optionsBtn" class="btn" onclick="toggleOptionsMenu(event)" title="View, sort &amp; settings" aria-label="Options" aria-haspopup="dialog" aria-expanded="false" aria-controls="optionsMenu">⚙ <span class="label" data-i18n="options">Options</span></button>
         <button class="btn terminal-btn desktop-only" onclick="toggleTerminal()" title="Open Terminal &amp; Git" aria-label="Terminal">⌨️ <span class="label">Terminal</span></button>
+        <button id="favoritesBtn" class="btn icon-only" type="button" title="Favorites" aria-label="Favorites" aria-expanded="false" aria-controls="favoritesPanel"><span aria-hidden="true">&#9825;</span><span id="favoritesBadge" hidden>0</span></button>
+        <button id="optionsBtn" class="btn icon-only" onclick="toggleOptionsMenu(event)" title="View, sort &amp; settings" aria-label="Options" aria-haspopup="dialog" aria-expanded="false" aria-controls="optionsMenu"><span aria-hidden="true">⚙</span></button>
       </div>
     </div>
     <div id="explorerTabsBar" class="explorer-tabs-bar" aria-label="Explorer tabs">
@@ -1314,7 +1317,7 @@ class FilesRoutes:
       <div class="explorer-tab-actions" role="group" aria-label="Explorer tab actions">
         <button id="explorerTabDuplicateBtn" class="btn small icon-only explorer-tab-action" type="button" title="Duplicate tab" aria-label="Duplicate Explorer tab">&#10697;</button>
         <button id="explorerTabNewBtn" class="btn small icon-only explorer-tab-action" type="button" title="New tab" aria-label="New Explorer tab">&#43;</button>
-        <button id="explorerTabCloseBtn" class="btn small icon-only explorer-tab-action" type="button" title="Close current tab" aria-label="Close current Explorer tab">&#10005;</button>
+        <button id="explorerTabCloseBtn" class="btn small icon-only explorer-tab-action explorer-tab-close-current" type="button" title="Close current tab" aria-label="Close current Explorer tab">&#10005;</button>
       </div>
     </div>
     <div id="mobileSearchBar" class="mobile-search-bar hidden" role="search" aria-label="Mobile file search">
@@ -1353,11 +1356,10 @@ class FilesRoutes:
       <button id="splitPaneCopyBtn" class="btn small split-only hidden" type="button" title="Copy selected to other panel" aria-label="Copy to other panel">⧉→</button>
       <button id="splitPaneMoveBtn" class="btn small split-only hidden" type="button" title="Move selected to other panel" aria-label="Move to other panel">→</button>
       <button id="splitPaneSwapBtn" class="btn small split-only hidden" type="button" title="Swap panel locations" aria-label="Swap panels">⇄</button>
-      <button id="splitPaneCloseBtn" class="btn small ghost split-only hidden" type="button" title="Close split panels" aria-label="Close split panels">✕ Split</button>
       <button id="refreshBtn" class="btn small icon-only desktop-only" onclick="refreshFolder()" title="Refresh folder (F5)" aria-label="↻ Refresh">↻</button>
       <span id="selCount" class="sub desktop-only"></span>
       <div class="grow"></div>
-      <button id="pasteBtn" class="btn small primary hidden" onclick="pasteClipboard()" title="Paste here (Ctrl+V)">📋 <span data-i18n="paste">Paste</span></button>
+      <button id="pasteBtn" class="btn small primary hidden" onclick="pasteClipboard()" title="Paste here (Ctrl+V)" aria-label="Paste">📋 <span data-i18n="paste">Paste</span></button>
     </div>
   </header>
   <!-- REG-HEADER-STACK: outside .top (backdrop-filter makes a fixed child anchor to the header) -->
@@ -1417,6 +1419,7 @@ class FilesRoutes:
       <button class="btn small" onclick="toggleTerminal(); closeOptionsMenu()">⌨️ Terminal</button>
       <button id="optionsOperationsBtn" class="btn small" onclick="closeOptionsMenu(); document.getElementById('operationsBtn')?.click()">&#8644; Operations</button>
       <button class="btn small" onclick="addPreviewExtension(); closeOptionsMenu()">＋ Ext</button>
+      <button id="optionsDashboardBtn" class="btn small" onclick="closeOptionsMenu(); window.LanternDashboard?.open?.()">Dashboard</button>
       <button id="optionsAccessBtn" class="btn small" onclick="closeOptionsMenu(); window.LanternWorkspace?.openAccess?.()">🔑 Devices &amp; access</button>
     </div>
   </div>
@@ -1428,6 +1431,7 @@ class FilesRoutes:
       <div class="tree-head">
         <span id="treeHeadTitle" class="tree-head-title" data-i18n="folders">Folders</span>
         <div class="tree-head-actions">
+          <button id="dashboardOpenBtn" class="btn small ghost" type="button" onclick="window.LanternDashboard?.open()" title="Open Dashboard" aria-label="Open Dashboard">Dashboard</button>
           <button class="btn small icon-only ghost" onclick="window.LanternTree?.refresh()" title="Refresh folder tree" aria-label="Refresh folder tree">↻</button>
           <button class="btn small icon-only ghost" onclick="window.LanternTree?.collapseAll()" title="Collapse all branches" aria-label="Collapse all folders">⊟</button>
           <button id="treeCloseBtn" class="btn small icon-only ghost" onclick="toggleTreePane()" title="Close folder tree" aria-label="Close folder tree">✕</button>
@@ -1448,7 +1452,6 @@ class FilesRoutes:
             <button id="splitPaneUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Parent folder">&#8593;</button>
           </div>
           <input id="splitPaneAddress" class="split-pane-address" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path" placeholder="Folder path">
-          <button id="splitPaneParentBtn" class="btn small pane-a-parent" type="button" title="Parent folder" aria-label="Parent folder">&#8593; Parent folder</button>
           <select id="splitPaneSort" class="select split-pane-sort" title="Sort this panel" aria-label="Sort this panel">
             <option value="name-asc">Name A→Z</option><option value="name-desc">Name Z→A</option><option value="mtime-desc">Newest</option><option value="mtime-asc">Oldest</option><option value="size-desc">Largest</option><option value="size-asc">Smallest</option><option value="type-asc">Type A→Z</option><option value="ext-asc">Extension A→Z</option>
           </select>
@@ -1478,7 +1481,7 @@ class FilesRoutes:
     <span class="status-grow"></span>
     <span id="buildStamp" class="status-hint" title="Lantern build (git HEAD)">build {build_stamp}</span>
     <span id="statusHint" class="status-hint">F2 Rename · Ctrl+C/X/V · Ctrl+L Address · Space Preview</span>
-    <button type="button" id="sysTelemetryPill" class="sys-telemetry-pill" onclick="refreshSysTelemetry()" title="System GPU / VRAM / CPU / RAM" aria-label="Refresh system telemetry">💻 <span>System</span></button>
+    <button type="button" id="sysTelemetryPill" class="sys-telemetry-pill" onclick="window.LanternDashboard?.togglePopover?.(this)" title="Machines" aria-label="Machines">💻 <span>System</span></button>
   </footer>
   <div id="a11yLive" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 </div>
@@ -1496,6 +1499,7 @@ class FilesRoutes:
       <div id="operationsStatus" class="operations-status" aria-live="polite">0 recent operations</div>
     </div>
     <div class="operations-head-actions">
+      <button id="operationsClearBtn" class="btn small ghost hidden" type="button" title="Hide finished operations from this list" aria-label="Clear finished operations">Clear finished</button>
       <button id="operationsRefreshBtn" class="btn small icon-only ghost" type="button" title="Refresh operations" aria-label="Refresh operations">&#8635;</button>
       <button id="operationsCloseBtn" class="btn small icon-only" type="button" title="Close operations" aria-label="Close operations">&#10005;</button>
     </div>

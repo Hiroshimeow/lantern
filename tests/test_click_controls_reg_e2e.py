@@ -297,7 +297,8 @@ class ClickControlsRegE2E(unittest.TestCase):
         p.locator("#explorerTabNewBtn").click()
         p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"
                             ".dataset.tabCount) === n", arg=start + 2)
-        p.locator("#explorerTabCloseBtn").click()
+        # Desktop closes a tab with its own x (the strip-level close is phone-only now).
+        p.locator("#explorerTabCloseBtn" if phone else ".explorer-tab.active .explorer-tab-inline-close").click()
         p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"
                             ".dataset.tabCount) === n", arg=start + 1)
         # Pane-A Root tab close: inline x on desktop; on phone the tab

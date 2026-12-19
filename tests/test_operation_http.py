@@ -168,6 +168,28 @@ class OperationHTTPTests(unittest.TestCase):
         self.assertIsInstance(operation, dict)
         return str(operation["id"])
 
+    def test_move_into_the_folder_it_already_lives_in_is_refused_up_front(self) -> None:
+        # REG-OP-SAMEFOLDER: nothing is queued, the message names the item and the folder.
+        (self.root / "zip-review-vi").mkdir()
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / "a.txt").write_text("a", encoding="utf-8")
+        for source, dest, where in (("zip-review-vi", "", "/"), ("sub/a.txt", "sub", "/sub")):
+            status, body = self.post_json(
+                "/api/operations/move", {"paths": [source], "dest": dest, "conflict": "ask"}
+            )
+            self.assertEqual(status, 400, body)
+            self.assertIn(source.rsplit("/", 1)[-1], str(body["error"]))
+            self.assertIn("already in " + where, str(body["error"]))
+        self.assertEqual(self.get_json("/api/operations?limit=10")[1]["operations"], [])
+        self.assertTrue((self.root / "zip-review-vi").is_dir())
+
+    def test_copy_into_the_same_folder_keeps_both_by_default(self) -> None:
+        (self.root / "a.txt").write_text("a", encoding="utf-8")
+        operation_id = self.submit_copy("a.txt", "", conflict="ask")
+        done = self.wait_state(operation_id, {OperationState.COMPLETED.value})
+        self.assertEqual(done["state"], OperationState.COMPLETED.value)
+        self.assertEqual((self.root / "a (1).txt").read_text(encoding="utf-8"), "a")
+
     def test_move_operation_commits_then_notifies_and_resolves_conflict(self) -> None:
         source = self.root / "\u0110\u1eb7c bi\u1ec7t \u65e5\u672c.txt"
         source.write_text("new", encoding="utf-8")

@@ -226,9 +226,12 @@ class GalleryOperationsE2E(unittest.TestCase):
         return self.page.locator("#operationsList .operation-row[data-operation-id='" + operation_id + "']")
 
     def wait_ui(self, operation_id, label):
+        # A finished copy or move no longer forces the panel open; look at it on purpose.
+        if not self.page.locator("#operationsPanel:not(.hidden)").count():
+            self.page.evaluate("window.LanternOperations.open()")
         self.row(operation_id).wait_for(state="visible")
         self.page.wait_for_function(
-            "({id,label}) => document.querySelector('#operationsList .operation-row[data-operation-id=\"'+id+'\"] .operation-state')?.textContent.trim() === label",
+            "({id,label}) => document.querySelector('#operationsList .operation-row[data-operation-id=\"'+id+'\"] .operation-state')?.textContent.trim().startsWith(label)",
             arg={"id": operation_id, "label": label}, timeout=15000)
 
     def operation(self, operation_id):

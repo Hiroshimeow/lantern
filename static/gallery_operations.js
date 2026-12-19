@@ -31,7 +31,13 @@
     listeners: [],
     terminalVersions: new Map(),
     seeded: false,
+    cleared: new Set(),
   };
+  const CLEARED_KEY = 'lantern:operations-cleared:v1';
+  try { JSON.parse(localStorage.getItem(CLEARED_KEY) || '[]').forEach(id => model.cleared.add(String(id))); } catch (_) {}
+  // A quick copy or move finishes before anyone needs the panel; it opens by itself
+  // only for a decision, a failure, or work that is still running after this long.
+  const ATTENTION_DELAY_MS = 1000;
 
   const byId = id => document.getElementById(id);
   const panel = () => byId('operationsPanel');
@@ -83,11 +89,24 @@
     };
   }
 
+  // Decisions first, then newest. Finished operations the user cleared stay out of view.
   function sortedOperations() {
-    return Array.from(model.operations.values()).sort((a, b) => {
-      if (a.sequence !== b.sequence) return b.sequence - a.sequence;
-      return b.updatedAt - a.updatedAt;
-    });
+    const rank = operation => (operation.state === 'waiting_conflict' ? 0 : 1);
+    return Array.from(model.operations.values())
+      .filter(operation => !model.cleared.has(operation.id) || !TERMINAL_STATES.has(operation.state))
+      .sort((a, b) => {
+        if (rank(a) !== rank(b)) return rank(a) - rank(b);
+        if (a.sequence !== b.sequence) return b.sequence - a.sequence;
+        return b.updatedAt - a.updatedAt;
+      });
+  }
+
+  function clearFinished() {
+    for (const operation of model.operations.values()) {
+      if (TERMINAL_STATES.has(operation.state)) model.cleared.add(operation.id);
+    }
+    try { localStorage.setItem(CLEARED_KEY, JSON.stringify(Array.from(model.cleared).slice(-300))); } catch (_) {}
+    render();
   }
 
   function isPanelOpen() {
@@ -132,11 +151,26 @@
     return labels[state] || state || 'Unknown';
   }
 
+  const baseName = path => String(path || '').replace(/\/+$/, '').split('/').pop() || '/';
+  const parentOf = path => String(path || '').replace(/^\/+|\/+$/g, '').split('/').slice(0, -1).join('/');
+  // The root is "/", never "//".
+  const folderLabel = path => '/' + String(path || '').replace(/^\/+|\/+$/g, '');
+
   function operationTitle(operation) {
     const kind = operation.command.kind === 'move' ? 'Move' : 'Copy';
-    const count = operation.command.sources.length;
-    const destination = operation.command.destination || '/';
-    return `${kind} ${count} item${count === 1 ? '' : 's'} to /${destination}`;
+    const sources = operation.command.sources;
+    return sources.length === 1 ? `${kind} ${baseName(sources[0])}` : `${kind} ${sources.length} items`;
+  }
+
+  function operationFrom(operation) {
+    const parents = new Set(operation.command.sources.map(parentOf));
+    return parents.size === 1 ? folderLabel(Array.from(parents)[0]) : `${parents.size} folders`;
+  }
+
+  function finishedTime(operation) {
+    const stamp = operation.finishedAt || operation.updatedAt;
+    if (!stamp) return '';
+    return new Date(stamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
   function renderActions(operation) {
@@ -146,7 +180,7 @@
     );
     if (operation.state === 'waiting_conflict') {
       return [
-        `<button type="button" class="btn small danger" data-operation-decision="overwrite" data-operation-id="${id}">Overwrite</button>`,
+        `<button type="button" class="btn small danger" data-operation-decision="overwrite" data-operation-id="${id}">Replace</button>`,
         `<button type="button" class="btn small" data-operation-decision="rename" data-operation-id="${id}">Keep both</button>`,
         `<button type="button" class="btn small ghost" data-operation-decision="skip" data-operation-id="${id}">Skip</button>`,
         button('cancel', 'Cancel', 'ghost'),
@@ -174,8 +208,10 @@
       ? `<div class="operation-current" title="${escapeHtml(progress.currentItem)}">${escapeHtml(progress.currentItem)}</div>`
       : '';
     const conflict = operation.state === 'waiting_conflict'
-      ? `<div class="operation-conflict">Existing target: ${escapeHtml(operation.conflict.target || 'unknown')}</div>`
+      ? `<div class="operation-conflict">\u201c${escapeHtml(baseName(operation.conflict.target || ''))}\u201d already exists in ${escapeHtml(folderLabel(parentOf(operation.conflict.target || '')))}</div>`
       : '';
+    const done = TERMINAL_STATES.has(operation.state) ? ` ${escapeHtml(finishedTime(operation))}` : '';
+    const names = operation.command.sources.map(baseName).join(', ');
     const error = operation.error
       ? `<div class="operation-error">${escapeHtml(operation.error)}</div>`
       : '';
@@ -184,9 +220,10 @@
       : `${progress.itemsDone} / ${progress.itemsTotal || operation.command.sources.length} items`;
     return `<article class="operation-row state-${escapeHtml(operation.state)}" data-operation-id="${escapeHtml(operation.id)}">
       <div class="operation-row-head">
-        <div class="operation-title">${escapeHtml(operationTitle(operation))}</div>
-        <span class="operation-state">${escapeHtml(stateLabel(operation.state))}</span>
+        <div class="operation-title" title="${escapeHtml(names)}">${escapeHtml(operationTitle(operation))}</div>
+        <span class="operation-state">${escapeHtml(stateLabel(operation.state))}${done}</span>
       </div>
+      <div class="operation-route"><span>From: ${escapeHtml(operationFrom(operation))}</span><span>To: ${escapeHtml(folderLabel(operation.command.destination))}</span></div>
       ${current}${conflict}${error}
       <div class="operation-progress" role="progressbar" aria-label="Operation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">
         <span style="width:${percent}%"></span>
@@ -207,6 +244,7 @@
 
     if (listEl) listEl.innerHTML = operations.map(renderOperation).join('');
     if (emptyEl) emptyEl.classList.toggle('hidden', operations.length > 0);
+    byId('operationsClearBtn')?.classList.toggle('hidden', !operations.some(operation => TERMINAL_STATES.has(operation.state)));
     if (badge) {
       badge.textContent = String(activeCount);
       badge.classList.toggle('hidden', activeCount === 0);
@@ -245,6 +283,7 @@
     model.terminalVersions.set(operation.id, version);
     if (silent && !previous) return;
     dispatch('lantern:operation-terminal', operation);
+    if (['failed', 'interrupted'].includes(operation.state)) needAttention();
     if (operation.state === 'completed') {
       dispatch('lantern:operation-completed', operation);
     } else if (!previous || previous.state !== operation.state) {
@@ -258,6 +297,7 @@
     const previous = model.operations.get(operation.id) || null;
     if (!previous || operation.updatedAt >= previous.updatedAt || operation.state !== previous.state) {
       model.operations.set(operation.id, operation);
+      if (operation.state === 'waiting_conflict' && !silent && previous?.state !== operation.state) needAttention();
       notifyTerminal(operation, previous, silent);
     }
     return model.operations.get(operation.id);
@@ -333,6 +373,10 @@
     }
   }
 
+  function needAttention() {
+    if (!isPanelOpen()) open();
+  }
+
   function open() {
     const panelEl = panel();
     const backdrop = byId('operationsBackdrop');
@@ -384,7 +428,13 @@
     model.stale = false;
     model.error = '';
     render();
-    if (options.open !== false) open();
+    // Not opened here: see ATTENTION_DELAY_MS.
+    if (options.open !== false && operation) {
+      window.setTimeout(() => {
+        const current = model.operations.get(operation.id);
+        if (current && ACTIVE_STATES.has(current.state)) needAttention();
+      }, ATTENTION_DELAY_MS);
+    }
     schedulePoll(250);
     dispatch('lantern:operation-submitted', operation);
     return operation;
@@ -474,6 +524,7 @@
     addListener(byId('operationsCloseBtn'), 'click', () => close());
     addListener(byId('operationsBackdrop'), 'click', () => close());
     addListener(byId('operationsRefreshBtn'), 'click', () => refresh({ throwOnError: false }));
+    addListener(byId('operationsClearBtn'), 'click', clearFinished);
     addListener(list(), 'click', onListClick);
     addListener(document, 'visibilitychange', () => {
       if (!document.hidden) void refresh({ throwOnError: false });

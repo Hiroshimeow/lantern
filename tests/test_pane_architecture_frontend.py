@@ -20,7 +20,7 @@ def test_drag_drop_modes_and_undo():
     assert 'pointerdown' in JS  # touch fallback
 def test_topbar_declutter():
     assert 'topOverflowMenu' in JS and 'KEEP_TOP' in JS
-    assert "['splitPaneAButton', 'splitPaneBButton', 'splitPaneCloseBtn']" in JS
+    assert "['splitPaneAButton', 'splitPaneBButton']" in JS
 def test_markdown_selector_no_duplicate():
     assert 'mdPairPlan' in JS and 'editor-preview' in JS and 'md-open-selector' in JS
 def test_views_loads_panes_after_split():
