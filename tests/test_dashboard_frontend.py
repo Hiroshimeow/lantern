@@ -254,6 +254,35 @@ class DashboardBrowserTest(unittest.TestCase):
                 popover.get_by_text('Quad box').click()
                 page.wait_for_url(self.base + '/m/quad/', timeout=5000)
 
+    def test_reg_dashboard_opens_with_the_last_answers_after_a_page_change(self):
+        """Owner 2026-12-19: opening the dashboard must not look like it loads again."""
+        hub = FakeHub([peer('quad', 'Quad box')], health={'quad': online('quad', gpus=FOUR_GPUS)})
+        page = self.open_dashboard(hub)
+        self.card(page, 'Quad box').locator('.mc-gpu').first.wait_for()
+        page.unroute_all()
+        held = []
+        page.route(lambda url: '/api/machines' in url, held.append)  # the network never answers
+        page.goto(self.base + '/')
+        page.evaluate('window.LanternDashboard.open()')
+        card = self.card(page, 'Quad box')
+        self.assertEqual(card.count(), 1)
+        self.assertEqual(card.locator('.mc-gpu').count(), 4)
+        self.assertNotIn('Checking', page.locator('.dashboard-tiles').inner_text())
+        page.wait_for_timeout(300)
+        self.assertTrue(held, 'the answers are still refreshed')
+
+    def test_reg_dashboard_reopening_keeps_the_same_cards(self):
+        hub = FakeHub([peer('quad', 'Quad box')], health={'quad': online('quad', gpus=FOUR_GPUS)})
+        page = self.new_page(hub)
+        page.locator('#sysTelemetryPill').click()
+        page.locator('#trayPopover').get_by_text('GPU3', exact=False).wait_for()
+        page.locator('.tray-all').click()
+        self.assertEqual(self.card(page, 'Quad box').locator('.mc-gpu').count(), 4)
+        page.evaluate("document.querySelectorAll('.mc').forEach(el => { el.dataset.kept = '1'; })")
+        page.get_by_role('button', name='Close', exact=True).click()
+        page.evaluate('window.LanternDashboard.open()')
+        self.assertEqual(page.locator('.mc[data-kept="1"]').count(), 2)
+
     def test_reg_machine_chip_inside_a_proxied_page(self):
         for width in (1280, 390):
             with self.subTest(width=width):

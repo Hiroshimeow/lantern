@@ -328,7 +328,7 @@
       + '</div>'
       + '<input id="paneAAddress" class="split-pane-address pane-a-address" type="text" spellcheck="false" autocomplete="off" aria-label="Folder path" placeholder="Folder path">'
       + '<select id="paneASort" class="select split-pane-sort" title="Sort this panel" aria-label="Sort this panel">' + SORT_OPTIONS + '</select>'
-      + '<div id="paneAView" class="view-toggle pane-a-view" role="group" aria-label="View layout for this panel"><button type="button" data-view="grid" title="Grid" aria-label="Grid">Grid</button><button type="button" data-view="details" title="Details" aria-label="Details">Details</button></div>';
+      + '<div id="paneAView" class="view-toggle pane-a-view" role="group" aria-label="View layout for this panel">' + (document.querySelector('.split-pane-view')?.innerHTML || '') + '</div>';
     grid.parentNode.insertBefore(paneA, grid);
     paneA.append(headA, navA, grid);
     bindPaneANav();

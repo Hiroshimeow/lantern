@@ -16,7 +16,7 @@ navA:nav(['paneABackBtn','paneAForwardBtn','paneAUpBtn','paneAAddress','paneASor
 navB:nav(['splitPaneBackBtn','splitPaneForwardBtn','splitPaneUpBtn','splitPaneAddress','splitPaneSort']),
 labels:[...document.querySelectorAll('.lantern-pane-label')].filter(e=>e.offsetParent).length,
 views:[...document.querySelectorAll('[data-view]')].map(e=>e.dataset.view),
-icon:(()=>{const e=document.querySelector('.fileicon,.split-fileicon');return e?parseFloat(getComputedStyle(e).fontSize):null})(),
+icon:(()=>{const e=document.querySelector('.fileicon,.split-fileicon');return e?e.getBoundingClientRect().width:null})(),
 status:r(document.getElementById('statusBar')),telemetry:document.getElementById('sysTelemetryPill')?.textContent||''}}"""
 @unittest.skipUnless(os.environ.get("LANTERN_E2E")=="1","set LANTERN_E2E=1")
 class PaneSymmetryE2E(unittest.TestCase):
@@ -58,8 +58,8 @@ class PaneSymmetryE2E(unittest.TestCase):
   out.parent.mkdir(parents=True,exist_ok=True);p.screenshot(path=str(out))
   g=p.evaluate(GEO)
   self.assertEqual(g["labels"],0,g);self.assertNotIn("Pane A",g["body"]);self.assertNotIn("Pane B",g["body"])
-  self.assertTrue(set(g["views"])<= {"grid","details"},g)
-  if g["icon"] is not None:self.assertLessEqual(g["icon"],14.5,g)
+  self.assertTrue(set(g["views"])<= {"details","grid","large"},g)
+  if g["icon"] is not None:self.assertIn(round(g["icon"]),(22,48,104,120),g)
   for i,(a,b) in enumerate(zip(g["navA"],g["navB"])):
    self.assertIsNotNone(a,(label,i,g));self.assertIsNotNone(b,(label,i,g))
    self.assertAlmostEqual(a["height"],b["height"],delta=1.5,msg=(label,i,g))

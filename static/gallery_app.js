@@ -6,6 +6,7 @@
   const $$ = s => Array.from(document.querySelectorAll(s));
   const defaults = window.APP?.defaults || {};
   const t = (k, fb = '') => window.LanternI18n?.t?.(k, fb) || fb || k;
+  const ask = window.LanternDialog;
   const isMobileViewport = () => Number(window.innerWidth || 1200) <= 900;
 
   function prefKey(k) { return 'lanDrive:' + k; }
@@ -19,8 +20,8 @@
     try { localStorage.setItem(prefKey(k), String(value)); } catch (_) {}
   }
 
-  // Grid and Details are the only layouts; older saved values map onto them.
-  const listingView = v => (v === 'details' || v === 'list' ? 'details' : 'grid');
+  // REG-VIEW-THREE: Details, Medium icons ('grid') and Large icons; older saved values map onto them.
+  const listingView = v => (v === 'details' || v === 'list' ? 'details' : v === 'large' ? 'large' : 'grid');
 
   const state = {
     view: listingView(pref('view', defaults.default_view || 'grid')),
@@ -29,7 +30,6 @@
     foldersFirst: pref('folders_first', String(defaults.folders_first ?? true)) !== 'false',
     recursiveDepth: pref('recursive_depth', '0'),
     thumbFit: pref('thumb_fit', 'contain'),
-    density: pref('density', 'compact'),
     folderPreview: pref('folder_preview', String(defaults.folder_preview_enabled ?? true)) !== 'false',
     previewAnimation: pref('preview_animation', defaults.folder_preview_animation || 'fade'),
     previewPane: !isMobileViewport() && pref('preview_pane_enabled', 'false') === 'true',
@@ -49,8 +49,6 @@
     listingQuery: '', // query the current DOM listing was fetched with
     navHistory: [String(window.APP?.currentPath || '').replace(/^\/+|\/+$/g, '')],
     navIndex: 0,
-    appMode: pref('app_mode', 'explorer'),
-    mediaFilter: 'all',
     showHidden: Boolean(window.LanternTabState?.getShowHidden?.()),
     lang: pref('lang', 'en'),
     lastError: null,
@@ -173,8 +171,6 @@
       query: primaryQuery(),
       recursiveDepth: String(state.recursiveDepth || '0'),
       foldersFirst: Boolean(state.foldersFirst),
-      mediaFilter: state.mediaFilter || 'all',
-      appMode: state.appMode || 'explorer',
       showHidden: Boolean(state.showHidden),
       ...captureExplorerScroll(),
     };
@@ -195,8 +191,6 @@
       state.view = listingView(snapshot.view || state.view);
       state.recursiveDepth = String(snapshot.recursiveDepth || '0');
       state.foldersFirst = snapshot.foldersFirst !== false;
-      state.mediaFilter = String(snapshot.mediaFilter || 'all');
-      state.appMode = snapshot.appMode === 'gallery' ? 'gallery' : 'explorer';
       state.showHidden = Boolean(snapshot.showHidden);
       setPrimaryQuery(snapshot.query);
       const mobileQ = $('#mobileQ');
@@ -206,7 +200,6 @@
       $('#searchClearBtn')?.classList.toggle('hidden', !(q?.value || ''));
       window.LanternTabState?.setShowHidden?.(state.showHidden);
       syncControls();
-      applyAppMode();
       applyView();
       updateNavButtons();
       // REG-URL-SESSION-OVERRIDE: a deep link / edited URL wins over the
@@ -393,9 +386,8 @@
   function cachePrefixForPath(path) { return 'lanDrive:list:' + pathHref(path) + ':'; }
   function cachePrefix() { return cachePrefixForPath(currentPath()); }
   function cacheKeyForPath(path, queryOverride = null) {
-    const mf = activeMediaFilterParam();
     const query = queryOverride === null ? primaryQuery() : String(queryOverride);
-    return cachePrefixForPath(path) + state.sort + ':' + state.limit + ':' + state.recursiveDepth + ':' + String(state.foldersFirst) + ':' + String(state.showHidden) + ':' + query + (mf ? ':' + mf : '');
+    return cachePrefixForPath(path) + state.sort + ':' + state.limit + ':' + state.recursiveDepth + ':' + String(state.foldersFirst) + ':' + String(state.showHidden) + ':' + query;
   }
   function cacheKey() { return cacheKeyForPath(currentPath()); }
   function readListCacheForPath(path, queryOverride = null) {
@@ -514,8 +506,6 @@
       show_system: state.showHidden ? '1' : '0',
       listing_meta: '1',
     });
-    const mf = activeMediaFilterParam();
-    if (mf) params.set('media_filter', mf);
 
     let data;
     try {
@@ -735,11 +725,10 @@
   // ---------------- View Modes, Selection & Status Bar ----------------
   function applyView() {
     if (!grid) return;
-    const v = state.view === 'large' ? 'grid' : (state.view || 'grid'); // REG-VIEW-TWO-ONLY
-    grid.classList.toggle('list', v === 'list');
+    const v = state.view;
     grid.classList.toggle('view-details', v === 'details');
-    grid.classList.toggle('pane-gallery', state.appMode === 'gallery');
-    document.body.classList.toggle('view-list', v === 'list' || v === 'details');
+    grid.classList.toggle('view-large', v === 'large');
+    document.body.classList.toggle('view-list', v === 'details');
     document.body.classList.toggle('preview-pane', Boolean(state.previewPane));
     document.body.classList.remove('thumb-cover', 'thumb-contain');
     document.body.classList.add('thumb-' + (state.thumbFit === 'cover' ? 'cover' : 'contain'));
@@ -760,14 +749,8 @@
     $$('.view-toggle:not(.split-pane-view) button').forEach(b => { const on = b.dataset.view === v; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   }
   function setView(v) {
-    state.view = v; applyView(); savePrefs({ default_view: v }); syncExplorerTab({ render: false });
+    state.view = listingView(v); applyView(); savePrefs({ default_view: state.view }); syncExplorerTab({ render: false });
   }
-  function applyDensity() {
-    document.body.classList.toggle('density-comfortable', state.density === 'comfortable');
-    document.body.classList.toggle('density-compact', state.density !== 'comfortable');
-    const sel = $('#densitySelect'); if (sel) sel.value = state.density;
-  }
-  window.changeDensity = (el) => { state.density = el.value === 'comfortable' ? 'comfortable' : 'compact'; setPref('density', state.density); applyDensity(); };
   function togglePreviewPane() {
     state.previewPane = !state.previewPane;
     setPref('preview_pane_enabled', state.previewPane);
@@ -995,7 +978,7 @@
 
   function cardHTML(it) {
     if (it.special === 'back') {
-      return `<article class="card special-back" data-name=".."><div class="card-main" onclick="navParentFolder()"><div class="thumbwrap"><span class="fileicon">↩️</span></div><div class="meta"><div class="name">.. (Parent folder)</div><div class="sub">Up</div></div><div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>`;
+      return `<article class="card special-back" data-name=".."><div class="card-main" onclick="navParentFolder()"><div class="thumbwrap"><span class="fileicon">${window.LanternIcons.html(it)}</span></div><div class="meta"><div class="name">.. (Parent folder)</div><div class="sub">Up</div></div><div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>`;
     }
     const rel = it.rel || '';
     const isDir = it.is_dir ? '1' : '0';
@@ -1005,16 +988,20 @@
     const mtimeText = it.mtimeText || it.mtime_text || '';
     const canPreview = Boolean(it.preview || it.can_preview);
     const badge = it.is_dir ? 'DIR' : (ext ? ext.replace('.', '').toUpperCase() : kind.toUpperCase());
-    let thumbHtml = `<span class="fileicon" aria-hidden="true">${escHtml(it.icon || (it.is_dir ? '📁' : '📄'))}</span>`;
+    const icon = `<span class="fileicon">${window.LanternIcons.html(it)}</span>`;
+    let thumbHtml = icon;
     if (it.is_dir && state.folderPreview) {
-      thumbHtml = `<div class="folder-mosaic" data-folder-preview="${escHtml(rel)}"><span class="fileicon" aria-hidden="true">📁</span></div>`;
+      thumbHtml = `<div class="folder-mosaic" data-folder-preview="${escHtml(rel)}">${icon}</div>`;
     } else if (it.thumb) {
       const fallbackUrl = it.kind === 'image' ? escHtml(it.url || fileUrl(rel)) : '';
-      thumbHtml = `<img class="thumb lazy-thumb-pending" loading="lazy" decoding="async" data-thumb-src="${escHtml(it.thumb)}" data-fallback="${fallbackUrl}" alt="${escHtml(it.name)}" onerror="if(this.dataset.fallback&&this.src.indexOf(this.dataset.fallback)<0){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'fileicon',textContent:'${it.kind === 'video' ? '🎬' : '🖼️'}'}));}">`;
+      thumbHtml = `<img class="thumb lazy-thumb-pending" loading="lazy" decoding="async" data-thumb-src="${escHtml(it.thumb)}" data-fallback="${fallbackUrl}" alt="${escHtml(it.name)}" onerror="if(this.dataset.fallback&&this.src.indexOf(this.dataset.fallback)<0){this.src=this.dataset.fallback;this.dataset.fallback='';}else{this.replaceWith(Object.assign(document.createElement('span'),{className:'fileicon',innerHTML:LanternIcons.html({kind:'${it.kind === 'video' ? 'video' : 'image'}'})}));}">`;
     }
     const subText = it.is_dir ? (mtimeText || 'Folder') : [sizeText, mtimeText].filter(Boolean).join(' · ');
-    return `<article class="card" role="option" aria-selected="false" tabindex="-1" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${searchHighlight(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(it.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
+    return `<article class="card" role="option" aria-selected="false" tabindex="-1" draggable="true" data-rel="${escHtml(rel)}" data-isdir="${isDir}" data-kind="${escHtml(kind)}" data-rawname="${escHtml(it.name)}" data-preview="${canPreview ? '1' : '0'}"><button type="button" class="check" aria-pressed="false" aria-label="Select ${escHtml(it.name)}"></button><div class="card-main"><div class="thumbwrap">${thumbHtml}<span class="badge">${escHtml(badge)}</span></div><div class="meta"><div class="name" title="${escHtml(it.name)}">${searchHighlight(it.name)}</div><div class="sub">${escHtml(subText)}</div></div><div class="detail-col col-mtime">${escHtml(mtimeText)}</div><div class="detail-col col-type">${escHtml(window.LanternIcons.typeName(it))}</div><div class="detail-col col-size">${escHtml(it.is_dir ? '' : sizeText)}</div></div></article>`;
   }
+
+  const rowsHTML = (items, after = '') => window.LanternIcons.rows(items, cardHTML, { sort: state.sort, foldersFirst: state.foldersFirst, after });
+  const lastGroup = () => Array.from(grid.querySelectorAll('.group-head')).pop()?.dataset.group || '';
 
   let loaderIO = null;
   function observeLoader() {
@@ -1039,7 +1026,7 @@
   let lastRenderSignature = '';
   let renderChunkToken = 0;
   function renderSignature(visibleList) {
-    return [state.view, state.appMode, state.mediaFilter, state.folderPreview ? 1 : 0,
+    return [state.sort, state.folderPreview ? 1 : 0,
       visibleList.map(it => [it.rel || '', it.mtimeText || it.mtime_text || '',
         it.sizeText || it.size_text || '', it.thumb || ''].join(':')).join('|')].join('#');
   }
@@ -1057,11 +1044,7 @@
         updateSelectionUI();
         return;
       }
-      if (state.appMode === 'gallery') {
-        grid.innerHTML = `<div class="empty"><div><div style="font-size:38px;margin-bottom:8px">🖼️</div><b>${escHtml(t('noMatchingMedia'))}</b><div style="margin-top:10px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button type="button" class="btn small" onclick="setMediaFilter('all')">${escHtml(t('clearFilter'))}</button><button type="button" class="btn small primary" onclick="setAppMode('explorer')">${escHtml(t('switchExplorer'))}</button></div></div></div>`;
-      } else {
-        grid.innerHTML = `<div class="empty"><div><div style="font-size:38px;margin-bottom:8px">📂</div><b>${escHtml(t('emptyFolder'))}</b><div class="sub" style="margin-top:4px">${escHtml(t('emptyDropHint'))}</div></div></div>`;
-      }
+      grid.innerHTML = `<div class="empty"><div><div style="font-size:38px;margin-bottom:8px">📂</div><b>${escHtml(t('emptyFolder'))}</b><div class="sub" style="margin-top:4px">${escHtml(t('emptyDropHint'))}</div></div></div>`;
       ensureLoader();
       updateSelectionUI();
       return;
@@ -1073,7 +1056,7 @@
       // Sync render up to 1000 cards (scroll-restore/selection read the
       // DOM immediately); chunk only huge restores to avoid one long task.
       const CHUNK = visibleList.length;
-      grid.innerHTML = listHeaderHTML() + visibleList.slice(0, CHUNK).map(cardHTML).join('');
+      grid.innerHTML = listHeaderHTML() + rowsHTML(visibleList.slice(0, CHUNK));
       if (visibleList.length > CHUNK) {
         let at = CHUNK;
         const step = () => {
@@ -1081,7 +1064,7 @@
           const slice = visibleList.slice(at, at + CHUNK);
           at += CHUNK;
           const loader = $('#loader');
-          const html = slice.map(cardHTML).join('');
+          const html = rowsHTML(slice, lastGroup());
           if (loader) loader.insertAdjacentHTML('beforebegin', html);
           else grid.insertAdjacentHTML('beforeend', html);
           wireGridCardDropTargets();
@@ -1102,9 +1085,9 @@
     if (!grid) return;
     const old = $('#loader');
     if (old) old.remove();
-    const filtered = (newItems || []).filter(isItemVisible);
+    const added = newItems || [];
     if (!grid.querySelector('.list-head')) grid.innerHTML = listHeaderHTML();
-    if (filtered.length) grid.insertAdjacentHTML('beforeend', filtered.map(cardHTML).join(''));
+    if (added.length) grid.insertAdjacentHTML('beforeend', rowsHTML(added, lastGroup()));
     lastRenderSignature = renderSignature(getVisibleItems());
     ensureLoader();
     applyView();
@@ -1122,13 +1105,6 @@
   let lastListFetchAt = 0;
   const MAX_AUTO_MEDIA_PAGES = 25;
 
-  function activeMediaFilterParam() {
-    if (state.appMode !== 'gallery') return '';
-    if (state.mediaFilter === 'image') return 'image';
-    if (state.mediaFilter === 'video') return 'video';
-    return 'media';
-  }
-
   function listQuery() {
     const query = {
       path: currentPath(),
@@ -1139,8 +1115,6 @@
       show_hidden: state.showHidden ? '1' : '0',
       show_system: state.showHidden ? '1' : '0',
     };
-    const mf = activeMediaFilterParam();
-    if (mf) query.media_filter = mf;
     return query;
   }
 
@@ -1575,7 +1549,7 @@
 
   // ---------------- File Operations & Properties ----------------
   async function mkdir(parentRel = null) {
-    const name = prompt(t('promptNewFolder'));
+    const name = await ask.prompt(t('promptNewFolder'), '', { ok: t('create', 'Create') });
     if (!name) return;
     const base = parentRel == null ? focusedPath() : parentRel;
     try {
@@ -1586,7 +1560,7 @@
   }
 
   async function newFile() {
-    const name = prompt(t('promptNewFile'));
+    const name = await ask.prompt(t('promptNewFile'), '', { ok: t('create', 'Create') });
     if (!name) return;
     try { const r = await api('/api/newfile', { path: focusedPath(), name }); location.href = (window.LanternBase || { url: x => x }).url(r.edit_url); }
     catch (e) { toast(t('error') + ': ' + e.message); }
@@ -1596,7 +1570,7 @@
     const rel = focusedSelection()[0];
     if (!rel) return;
     const old = rel.split('/').pop();
-    const name = prompt(t('promptRename'), old);
+    const name = await ask.prompt(t('promptRename'), old, { ok: t('rename'), selectStem: focusedCard(rel)?.dataset.isdir === '0' });
     if (!name || name === old) return;
     try {
       await api('/api/rename', { path: rel, name });
@@ -1611,7 +1585,7 @@
   async function moveSel() {
     const arr = focusedSelection();
     if (!arr.length) return;
-    const dest = prompt(t('promptMove'), focusedPath());
+    const dest = await ask.prompt(t('promptMove'), focusedPath(), { ok: t('move') });
     if (dest === null) return;
     await transferPathsToFolder(arr, dest, 'move');
   }
@@ -1630,9 +1604,9 @@
   async function batchRenameSel() {
     const arr = focusedSelection();
     if (arr.length < 2) { toast('Select at least 2 items for batch rename'); return; }
-    const find = prompt(t('promptBatchFind'), '');
+    const find = await ask.prompt(t('promptBatchFind'));
     if (find === null || find === '') return;
-    const repl = prompt(t('promptBatchRepl'), '');
+    const repl = await ask.prompt(t('promptBatchRepl'), '', { ok: t('rename') });
     if (repl === null) return;
     const items = arr.map(path => {
       const old = path.split('/').pop();
@@ -1651,7 +1625,7 @@
     const arr = focusedSelection();
     const card = arr.length === 1 ? focusedCard(arr[0]) : null;
     if (!isArchiveCard(card)) { toast('Only archive files can be extracted'); return; }
-    const dest = prompt(t('promptExtract'), focusedPath());
+    const dest = await ask.prompt(t('promptExtract'), focusedPath(), { ok: t('extract') });
     if (dest === null) return;
     try {
       const r = await api('/api/extract', { path: arr[0], dest, conflict: 'rename' });
@@ -1676,12 +1650,12 @@
     form.remove();
   }
 
-  function archiveSelected() {
+  async function archiveSelected() {
     const arr = focusedSelection();
     if (!arr.length) return;
-    const fmt = (prompt(t('promptArchiveFmt'), 'zip') || '').trim().toLowerCase();
-    if (!['zip', 'tar'].includes(fmt)) return;
-    submitArchive(arr, fmt, 'compress');
+    const pick = await ask.choose(t('promptArchiveFmt'), [
+      { label: 'ZIP', value: 'zip', kind: 'primary' }, { label: 'TAR', value: 'tar' }, { label: 'Cancel', value: '' }]);
+    if (pick?.value) submitArchive(arr, pick.value, 'compress');
   }
 
   async function downloadSelected() {
@@ -1709,9 +1683,7 @@
     const arr = focusedSelection();
     if (!arr.length) return;
     const names = arr.map(p => p.split('/').pop() || p);
-    const previewList = names.slice(0, 10).map(n => '• ' + n).join('\n');
-    const extra = names.length > 10 ? `\n… and ${names.length - 10} more` : '';
-    if (!confirm(`${t('confirmDelete')} (${arr.length}):\n\n${previewList}${extra}`)) return;
+    if (!await ask.confirm(`${t('confirmDelete')} (${arr.length})`, { ok: t('delete'), danger: true, items: names })) return;
     try {
       await api('/api/delete', { paths: arr });
       window.LanternFavorites?.markMissing?.(arr);
@@ -1728,7 +1700,7 @@
     try {
       if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(url); toast('✓ ' + t('linkCopied')); return; }
     } catch (_) {}
-    prompt('Copy link:', url);
+    await ask.prompt('Copy link:', url);
   }
 
   let propsReturnFocus = null;
@@ -2359,6 +2331,8 @@
   window.navParentFolder = navParentFolder;
   window.goParentFolder = goParentFolder;
   window.setView = setView;
+  // Toolbar and Options menu; a pane's own toggle is bound by its pane.
+  $$('.view-toggle:not(.split-pane-view)').forEach(el => el.addEventListener('click', e => { const b = e.target.closest('[data-view]'); if (b) setView(b.dataset.view); }));
   window.togglePreviewPane = togglePreviewPane;
   window.changeSort = sel => sortCards(sel.value);
   window.sortByHeader = sortByHeader;
@@ -2396,7 +2370,7 @@
   window.previewSelected = () => { const card = focusedCard(focusedSelection()[0]); if (card) void openQuickLook(card); };
   window.openQuickLook = openQuickLook;
   window.addPreviewExtension = async () => {
-    const raw = prompt(t('promptExt'));
+    const raw = await ask.prompt(t('promptExt'));
     if (!raw) return;
     try { const j = await api('/api/plugin/extensions', { add: raw }); state.pluginEnabled = true; toast('Added: ' + (j.custom_patterns || []).join(', ')); clearFolderCache(); void loadMore(true); }
     catch (e) { toast(t('error') + ': ' + e.message); }
@@ -2407,7 +2381,7 @@
   window.refreshSysTelemetry = refreshSysTelemetry;
 
 
-  // ---------------- Explorer vs Gallery Mode, Options Popover, Mobile Search & EN/VI i18n ----------------
+  // ---------------- Options Popover, Mobile Search & EN/VI i18n ----------------
   function applyLanguage() {
     document.documentElement.lang = state.lang === 'vi' ? 'vi' : 'en';
     $$('[data-i18n]').forEach(el => {
@@ -2429,72 +2403,8 @@
     render();
   }
 
-  function isItemVisible(it) {
-    if (!it) return false;
-    if (state.appMode !== 'gallery') return true;
-    if (it.special === 'back') return false;
-    if (it.is_dir) return true;
-    if (state.mediaFilter === 'image') return it.kind === 'image';
-    if (state.mediaFilter === 'video') return it.kind === 'video';
-    return it.kind === 'image' || it.kind === 'video' || it.kind === 'audio';
-  }
-
   function getVisibleItems() {
-    return state.items.filter(isItemVisible);
-  }
-
-  function applyAppMode() {
-    const { appMode, mediaFilter } = focusedState();
-    const isGallery = appMode === 'gallery';
-    document.body.classList.toggle('mode-gallery', isGallery);
-    $$('.mode-toggle button').forEach(b => {
-      const on = b.dataset.mode === appMode;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-    $('#galleryFilterBar')?.classList.toggle('hidden', !isGallery);
-    $$('#galleryFilterBar button').forEach(b => {
-      const on = b.dataset.media === mediaFilter;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-  }
-
-  function setAppMode(mode) {
-    const next = mode === 'gallery' ? 'gallery' : 'explorer';
-    const b = paneB();
-    if (b) { void b.setSecondary({ appMode: next }); applyAppMode(); return; }
-    const changed = state.appMode !== next;
-    state.appMode = next;
-    setPref('app_mode', state.appMode);
-    syncExplorerTab({ render: false });
-    applyAppMode();
-    reconcileSelectionToVisible(true);
-    if (changed && state.hasMore) {
-      void loadMore(true);
-    } else if (changed && state.appMode === 'gallery' && !getVisibleItems().length) {
-      void loadMore(true);
-    } else if (changed && state.appMode === 'explorer') {
-      void loadMore(true);
-    } else {
-      render();
-    }
-  }
-
-  function setMediaFilter(filter) {
-    const next = ['all', 'image', 'video'].includes(filter) ? filter : 'all';
-    const b = paneB();
-    if (b) { void b.setSecondary({ mediaFilter: next }); applyAppMode(); return; }
-    const changed = state.mediaFilter !== next;
-    state.mediaFilter = next;
-    syncExplorerTab({ render: false });
-    applyAppMode();
-    reconcileSelectionToVisible(true);
-    if (changed && (state.hasMore || !getVisibleItems().length)) {
-      void loadMore(true);
-    } else {
-      render();
-    }
+    return state.items;
   }
 
   function closeOptionsMenu(restoreFocus = false) {
@@ -2818,7 +2728,6 @@
     syncViewButtons();
     syncControls();
     syncPasteButton();
-    applyAppMode();
     updateSelectionBar();
     updateSearchModeUI();
     syncUploadTarget();
@@ -2831,8 +2740,6 @@
     if (later) later(syncFocusedPane); else syncFocusedPane();
   });
 
-  window.setAppMode = setAppMode;
-  window.setMediaFilter = setMediaFilter;
   window.toggleOptionsMenu = toggleOptionsMenu;
   window.closeOptionsMenu = closeOptionsMenu;
   window.toggleShowHidden = toggleShowHidden;
@@ -2850,9 +2757,7 @@
       syncControls();
       const sh = $('#showHiddenToggle'); if (sh) sh.checked = state.showHidden;
       applyLanguage();
-      applyAppMode();
       applyView();
-      applyDensity();
       initAddressBar();
       updateNavButtons();
       window.LanternUpload?.init?.();

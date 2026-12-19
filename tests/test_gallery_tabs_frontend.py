@@ -116,7 +116,7 @@ function makeContext(currentRef, restores, failPaths = new Set()) {
   const rootState = {
     path: '', title: 'Root', navHistory: ['', 'Alpha'], navIndex: 0,
     sort: 'name-asc', view: 'grid', query: '', recursiveDepth: '0',
-    foldersFirst: true, mediaFilter: 'all', appMode: 'explorer', showHidden: false,
+    foldersFirst: true, showHidden: false,
     scrollY: 17, gridScrollTop: 3,
   };
   const current1 = { value: JSON.parse(JSON.stringify(rootState)) };
@@ -142,7 +142,7 @@ function makeContext(currentRef, restores, failPaths = new Set()) {
     ...current1.value,
     path: 'Docs/Specs', title: 'Specs', navHistory: ['Docs', 'Docs/Specs'], navIndex: 1,
     sort: 'size-desc', view: 'list', query: 'unicode-日本', recursiveDepth: '2',
-    foldersFirst: false, mediaFilter: 'image', appMode: 'gallery', showHidden: false,
+    foldersFirst: false, showHidden: false,
     scrollY: 901, gridScrollTop: 123,
   };
   first.api.syncActive();

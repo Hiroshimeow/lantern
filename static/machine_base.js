@@ -76,6 +76,30 @@
 
     const u = api.url;
 
+    // All machines share one origin: a tab's folders, tabs and cached lists stay with their machine.
+    try {
+      const native = win.sessionStorage;
+      const prefix = api.base + '|';
+      const names = function () {
+        return Object.keys(native).filter(function (k) { return k.startsWith(prefix); }).map(function (k) { return k.slice(prefix.length); });
+      };
+      const store = {
+        getItem: function (k) { return native.getItem(prefix + k); },
+        setItem: function (k, v) { native.setItem(prefix + k, v); },
+        removeItem: function (k) { native.removeItem(prefix + k); },
+        key: function (i) { const k = names()[i]; return k === undefined ? null : k; },
+        clear: function () { names().forEach(store.removeItem); },
+        get length() { return names().length; },
+      };
+      if (native) Object.defineProperty(win, 'sessionStorage', { configurable: true, value: new Proxy(store, {
+        ownKeys: names,
+        getOwnPropertyDescriptor: function (target, k) {
+          const value = store.getItem(k);
+          return value === null ? undefined : { configurable: true, enumerable: true, writable: true, value: value };
+        },
+      }) });
+    } catch (_) { /* storage blocked */ }
+
     if (typeof win.fetch === 'function') {
       const nativeFetch = win.fetch.bind(win);
       win.fetch = function (input, init) {

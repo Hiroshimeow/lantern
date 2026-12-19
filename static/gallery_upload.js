@@ -324,19 +324,22 @@
     });
   }
 
+  // Parallel uploads can hit conflicts together: one question at a time, and
+  // "for all" also answers the ones that are still waiting.
+  let conflictQuestion = Promise.resolve();
   function askConflictChoice(relPath) {
-    if (uploadState.conflictApplyAll) return uploadState.conflictApplyAll;
-    const ans = prompt(
-      `File already exists: ${relPath}\nEnter:\n- o = Overwrite (oa = Overwrite all)\n- r = Rename (ra = Rename all)\n- s = Skip (sa = Skip all)`,
-      'r'
-    );
-    const v = String(ans || 's').trim().toLowerCase();
-    if (v === 'oa') { uploadState.conflictApplyAll = 'overwrite'; return 'overwrite'; }
-    if (v === 'ra') { uploadState.conflictApplyAll = 'rename'; return 'rename'; }
-    if (v === 'sa') { uploadState.conflictApplyAll = 'skip'; return 'skip'; }
-    if (v.startsWith('o')) return 'overwrite';
-    if (v.startsWith('r')) return 'rename';
-    return 'skip';
+    const answer = conflictQuestion.then(async () => {
+      if (uploadState.conflictApplyAll) return uploadState.conflictApplyAll;
+      const picked = await window.LanternDialog.choose(`“${relPath}” already exists.`, [
+        { label: 'Keep both', value: 'rename', kind: 'primary' },
+        { label: 'Replace', value: 'overwrite', kind: 'danger' },
+        { label: 'Skip', value: 'skip' },
+      ], { all: 'Do this for all conflicts' });
+      if (picked?.all) uploadState.conflictApplyAll = picked.value;
+      return picked?.value || 'skip';
+    });
+    conflictQuestion = answer.catch(() => {});
+    return answer;
   }
 
   function scheduleProgressUi() {
@@ -504,7 +507,7 @@
           return;
         }
         if (exists) {
-          mode = askConflictChoice(it.relPath);
+          mode = await askConflictChoice(it.relPath);
           if (mode === 'skip') {
             it.state = 'skipped';
             it.loaded = it.size;
@@ -550,7 +553,7 @@
             return;
           }
           if (err && err.status === 409) {
-            mode = askConflictChoice(it.relPath);
+            mode = await askConflictChoice(it.relPath);
             if (mode === 'skip') {
               it.state = 'skipped';
               it.loaded = it.size;

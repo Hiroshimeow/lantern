@@ -47,6 +47,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
         return f"/static/{rel}?v={version}"
 
     gallery_css = asset_url("gallery.css")
+    gallery_dialogs_css = asset_url("gallery_dialogs.css")
     dashboard_css = asset_url("dashboard.css")
     xterm_css = asset_url("vendor/xterm.css")
     terminal_css = asset_url("terminal_scm.css")
@@ -55,6 +56,8 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 
     gallery_perf_cache_js = asset_url("gallery_perf_cache.js")
     gallery_dragdrop_js = asset_url("gallery_dragdrop.js")
+    gallery_dialogs_js = asset_url("gallery_dialogs.js")
+    gallery_icons_js = asset_url("gallery_icons.js")
     gallery_tree_js = asset_url("gallery_tree.js")
     gallery_upload_js = asset_url("gallery_upload.js")
     gallery_media_js = asset_url("gallery_media.js")
@@ -127,6 +130,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
 <title>{files.html_escape(title)}</title>
 <link rel="stylesheet" href="{gallery_css}">
+<link rel="stylesheet" href="{gallery_dialogs_css}">
 <link rel="stylesheet" href="{dashboard_css}">
 <link rel="stylesheet" href="{xterm_css}">
 <link rel="stylesheet" href="{terminal_css}">
@@ -138,6 +142,8 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 {body}
 <script>window.APP={files.json_dumps(app)};</script>
 <script src="{machine_base_js}"></script>
+<script src="{gallery_dialogs_js}"></script>
+<script src="{gallery_icons_js}"></script>
 <script src="{gallery_perf_cache_js}"></script>
 <script src="{gallery_dragdrop_js}"></script>
 <script src="{gallery_tree_js}"></script>

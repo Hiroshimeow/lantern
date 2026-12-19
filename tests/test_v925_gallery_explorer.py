@@ -532,7 +532,7 @@ class TestV925GalleryBackend(unittest.TestCase):
         # GAL-02: cardHTML uses event delegation, no inline JSON.stringify
         app_js = (ROOT / "static" / "gallery_app.js").read_text(encoding="utf-8")
         self.assertNotIn('onclick="toggleSelect(${JSON.stringify', app_js)
-        self.assertIn("visibleList.slice(0, CHUNK).map(cardHTML).join", app_js)  # chunked render (REG-HEAVY-FOLDER)
+        self.assertIn("rowsHTML(visibleList.slice(0, CHUNK))", app_js)  # chunked render (REG-HEAVY-FOLDER)
 
 
 class TestV925GalleryBrowserE2E(unittest.TestCase):
@@ -1122,7 +1122,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
         # 7. Delete file via UI (deleteSel) works cleanly with zero degradation
         self.cdp.eval_js("window.navigateToFolder('')")
         self._wait_for("!!document.querySelector('.card[data-rel=\"delete_me.txt\"]')")
-        self.cdp.eval_js("window.confirm = () => true; window.toggleSelect('delete_me.txt'); window.deleteSel();")
+        self.cdp.eval_js("window.toggleSelect('delete_me.txt'); window.deleteSel(); setTimeout(() => document.querySelector('.ask-dialog .danger').click(), 200);")
         self._wait_for("!document.querySelector('.card[data-rel=\"delete_me.txt\"]')")
         self.assertFalse((self.root / "delete_me.txt").exists())
 
@@ -1410,7 +1410,7 @@ const ids = [
   'uploadSummary','uploadModalBar','uploadPauseBtn','uploadRetryBtn','uploadFloatPill',
   'uploadFloatText','uploadFloatFill','propsModal','propsTitle','propsBody','ctxMenu',
   'fileInput','folderInput','pasteBtn','deleteBtn','downloadBtn','archiveBtn','copyBtn',
-  'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','galleryFilterBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle',
+  'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle',
   'explorerTabsBar','explorerTabsList','explorerTabSelect','explorerTabNewBtn','explorerTabDuplicateBtn','explorerTabCloseBtn'
 ];
 for (const id of ids) byId[id] = new MiniEl('div', id);
@@ -1437,8 +1437,7 @@ const sandbox = {
   HTMLElement: MiniEl,
   location: { pathname: '/', href: BASE + '/' },
   history: { pushState(_s, _t, u) { sandbox.location.pathname = u; }, replaceState(_s, _t, u) { sandbox.location.pathname = u; } },
-  confirm: () => true,
-  prompt: () => '',
+  LanternDialog: { confirm: async () => true, prompt: async () => '', choose: async () => null },
   getComputedStyle: () => ({ getPropertyValue: () => '256px' }),
   document: {
     hidden: false,
@@ -1464,7 +1463,7 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_icons.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 
@@ -1521,14 +1520,13 @@ for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'stat
   if (sandbox.currentPath() !== 'Photos/2026/Vacation') throw new Error('SPA navigate failed');
   if (!sandbox.LanternAppState.items.some(x => x.name === 'sunset.png')) throw new Error('sunset.png not loaded');
 
-  // 4. 4 View Modes
-  for (const [m, cls] of [['details','view-details'],['list','list'],['grid','grid']]) {
+  // 4. View modes ('list' is the old name of Details)
+  for (const [m, cls] of [['details','view-details'],['list','view-details'],['large','view-large'],['grid','grid']]) {
     sandbox.setView(m);
     if (!byId.grid.classList.contains(cls)) throw new Error('Missing view class ' + cls);
   }
-  // REG-VIEW-TWO-ONLY: a stored/legacy 'large' renders as Grid, never as a Large layout.
-  sandbox.setView('large');
-  if (byId.grid.classList.contains('view-large') || byId.grid.classList.contains('view-details') || byId.grid.classList.contains('list')) throw new Error('large must render as grid');
+  // REG-VIEW-THREE (owner 2026-12-19): Medium icons is neither Details nor Large.
+  if (byId.grid.classList.contains('view-large') || byId.grid.classList.contains('view-details')) throw new Error('grid must be Medium icons');
 
   // 5. Lightbox open + zoom + rotate + close
   sandbox.openPreview('image', '/Photos/2026/Vacation/sunset.png', 'sunset.png', 'Photos/2026/Vacation/sunset.png');
@@ -1554,19 +1552,8 @@ for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'stat
   sandbox.toggleSelect('delete_me.txt');
   await sandbox.deleteSel();
 
-  // 9. GAL-02: Gallery mode filters accurately when items > 140 (e.g. 160 mixed items)
-  sandbox.LanternAppState.items = [
-    { special: 'back', href: '/' },
-    ...Array.from({ length: 100 }, (_, i) => ({ name: `doc_${i}.txt`, rel: `doc_${i}.txt`, is_dir: false, kind: 'text' })),
-    ...Array.from({ length: 50 }, (_, i) => ({ name: `pic_${i}.png`, rel: `pic_${i}.png`, is_dir: false, kind: 'image', thumb: `/api/thumb?p=pic_${i}.png` })),
-    ...Array.from({ length: 10 }, (_, i) => ({ name: `vid_${i}.mp4`, rel: `vid_${i}.mp4`, is_dir: false, kind: 'video' })),
-  ];
-  sandbox.setAppMode('gallery');
-  sandbox.setMediaFilter('image');
-  if (byId.grid.innerHTML.includes('doc_0.txt') || byId.grid.innerHTML.includes('vid_0.mp4') || byId.grid.innerHTML.includes('special-back')) {
-    throw new Error('GAL-02/UX-04 failed: non-image or back card rendered in Gallery Photos filter (>140 items)');
-  }
-  if (!byId.grid.innerHTML.includes('pic_0.png')) throw new Error('GAL-02 failed: missing pic_0.png');
+  // 9. Gallery mode was removed by the owner (2026-12-19).
+  if (sandbox.setAppMode || sandbox.setMediaFilter) throw new Error('Gallery mode is gone');
   // 10. IMG-01: Fit vs 1:1 resetZoom check
   sandbox.openPreview('image', '/Photos/2026/Vacation/sunset.png', 'sunset.png', 'Photos/2026/Vacation/sunset.png');
   if (byId.modalZoomLabel.textContent !== 'Fit') throw new Error('IMG-01 expected Fit label, got ' + byId.modalZoomLabel.textContent);
@@ -2076,7 +2063,7 @@ class SolReviewRepairRegressionTests(unittest.TestCase):
 
         # Filtered delete: reconcileSelectionToVisible + explicit target filenames
         self.assertIn("reconcileSelectionToVisible", app_js)
-        self.assertIn("previewList", app_js)
+        self.assertIn("danger: true, items: names", app_js)  # in-page dialog lists the names
 
         # Mobile Lightbox & Upload dialog reflow
         self.assertIn("Narrow-Viewport Lightbox & Upload Dialog Reflow", css)

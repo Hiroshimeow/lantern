@@ -147,3 +147,25 @@ test('install twice does not wrap twice', async () => {
   await win.fetch('/api/x');
   assert.equal(calls.fetch[0][0], '/m/b/api/x');
 });
+
+test('REG-MACHINE-TAB-STATE: each machine keeps its own tab state, the hub its own', () => {
+  const raw = Object.create({
+    getItem(k) { return Object.hasOwn(raw, k) ? raw[k] : null; },
+    setItem(k, v) { raw[k] = String(v); },
+    removeItem(k) { delete raw[k]; },
+  });
+  raw.setItem('tabs', 'hub folders');
+  const { win } = fakeWindow();
+  win.sessionStorage = raw;
+  install(win, '/m/b');
+  const seen = win.sessionStorage;
+  assert.equal(seen.getItem('tabs'), null);
+  seen.setItem('tabs', 'b folders');
+  seen.setItem('list:/a/', '1');
+  assert.deepEqual(Object.keys(seen).sort(), ['list:/a/', 'tabs']);
+  assert.equal(seen.length, 2);
+  assert.equal(raw.getItem('tabs'), 'hub folders');
+  seen.clear();
+  assert.equal(seen.length, 0);
+  assert.equal(raw.getItem('tabs'), 'hub folders');
+});

@@ -5,9 +5,8 @@
   const STORAGE_VERSION = 1;
   const STORAGE_KEY = 'lantern.explorer.split.v1';
   // Grid and Details are the only layouts; older saved values map onto them.
-  const listingView = value => (value === 'details' || value === 'list' ? 'details' : 'grid');
+  const listingView = value => (value === 'details' || value === 'list' ? 'details' : value === 'large' ? 'large' : 'grid');
   const DEPTHS = new Set(['0', '1', '2', '3', 'all']);
-  const MEDIA_FILTERS = new Set(['all', 'image', 'video']);
   const SORTS = new Set([
     'name-asc', 'name-desc', 'mtime-desc', 'mtime-asc',
     'size-desc', 'size-asc', 'type-asc', 'ext-asc',
@@ -77,8 +76,6 @@
       view: 'grid',
       query: '',
       recursiveDepth: '0',
-      appMode: 'explorer',
-      mediaFilter: 'all',
       selection: [],
       scrollTop: 0,
       locations: { [clean]: { selection: [], scrollTop: 0 } },
@@ -128,8 +125,6 @@
       view: listingView(source.view),
       query: String(source.query || ''),
       recursiveDepth: DEPTHS.has(String(source.recursiveDepth)) ? String(source.recursiveDepth) : '0',
-      appMode: source.appMode === 'gallery' ? 'gallery' : 'explorer',
-      mediaFilter: MEDIA_FILTERS.has(source.mediaFilter) ? source.mediaFilter : 'all',
       selection: currentSelection,
       scrollTop: currentScrollTop,
       locations,
@@ -263,10 +258,6 @@
       if (SORTS.has(options.sort)) secondary.sort = options.sort;
       if (options.view !== undefined) secondary.view = listingView(options.view);
       if (DEPTHS.has(String(options.recursiveDepth))) secondary.recursiveDepth = String(options.recursiveDepth);
-      if (options.appMode !== undefined) {
-        secondary.appMode = options.appMode === 'gallery' ? 'gallery' : 'explorer';
-      }
-      if (MEDIA_FILTERS.has(options.mediaFilter)) secondary.mediaFilter = options.mediaFilter;
       if (Object.prototype.hasOwnProperty.call(options, 'query')) {
         secondary.query = String(options.query || '');
       }
@@ -498,15 +489,7 @@
     if (!grid) return;
     const state = secondary();
     grid.classList.toggle('view-details', state.view === 'details');
-    grid.classList.toggle('pane-gallery', state.appMode === 'gallery');
-  }
-
-  function visibleItems() {
-    const items = runtime?.items || [];
-    const state = secondary();
-    if (state.appMode !== 'gallery') return items;
-    const kinds = state.mediaFilter === 'all' ? ['image', 'video', 'audio'] : [state.mediaFilter];
-    return items.filter(item => !item.special && (item.is_dir || kinds.includes(item.kind)));
+    grid.classList.toggle('view-large', state.view === 'large');
   }
 
   function panelTotalWidth() {
@@ -595,7 +578,8 @@
     const current = model?.snapshot();
     if (!current?.open) return 'A';
     // Flush the active secondary viewport before hiding Pane B; its scroll event is debounced.
-    if (current.activePane === 'B' && elements?.grid) {
+    // While a saved position still waits to be restored, the grid's own 0 must not replace it.
+    if (current.activePane === 'B' && elements?.grid && !runtime?.restoreScroll) {
       model.setSecondaryOptions({ scrollTop: runtime?.scrollTop ?? elements.grid.scrollTop });
     }
     const active = model.setActivePane(pane);
@@ -649,22 +633,21 @@
   }
 
   function renderThumb(item) {
+    const icon = `<span class="fileicon split-fileicon">${window.LanternIcons.html(item)}</span>`;
     if (item.is_dir) {
-      const icon = '<span class="fileicon split-fileicon" aria-hidden="true">&#128193;</span>';
       return adapter?.display?.().folderPreview
         ? `<div class="folder-mosaic" data-folder-preview="${esc(cleanPath(item.rel))}">${icon}</div>` : icon;
     }
     if (item.thumb) {
       return `<img class="split-thumb lazy-thumb-pending" data-thumb-src="${esc(item.thumb)}" alt="" loading="lazy" decoding="async">`;
     }
-    const icon = item.icon ? esc(item.icon) : (item.kind === 'text' ? '&#128196;' : '&#128462;');
-    return `<span class="fileicon split-fileicon" aria-hidden="true">${icon}</span>`;
+    return icon;
   }
 
   // Same card anatomy as pane A: badge, name, "size - date" and detail columns.
   function renderItem(item) {
     if (item.special === 'back') {
-      return '<article class="split-parent" data-split-parent="1" data-name=".."><div class="split-item-main"><div class="split-thumbwrap"><span class="fileicon split-fileicon">&#8617;&#65039;</span></div>'
+      return '<article class="split-parent" data-split-parent="1" data-name=".."><div class="split-item-main"><div class="split-thumbwrap">' + renderThumb(item) + '</div>'
         + '<div class="split-meta"><div class="split-name">.. (Parent folder)</div><div class="split-sub">Up</div></div>'
         + '<div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>';
     }
@@ -682,27 +665,27 @@
       + `<button type="button" class="split-check" aria-label="Select ${esc(name)}" aria-pressed="${selected ? 'true' : 'false'}"></button>`
       + `<div class="split-item-main"><div class="split-thumbwrap">${renderThumb(item)}<span class="badge">${esc(badge)}</span></div>`
       + `<div class="split-meta"><div class="split-name" title="${esc(name)}">${esc(name)}</div><div class="split-sub">${esc(sub)}</div></div>`
-      + `<div class="detail-col col-mtime">${esc(mtime)}</div><div class="detail-col col-type">${esc(item.is_dir ? 'Folder' : (ext || kind))}</div><div class="detail-col col-size">${esc(size)}</div></div></article>`;
+      + `<div class="detail-col col-mtime">${esc(mtime)}</div><div class="detail-col col-type">${esc(window.LanternIcons.typeName(item))}</div><div class="detail-col col-size">${esc(size)}</div></div></article>`;
   }
 
   let lastRenderSignature = '';
   function render() {
     if (!elements?.grid || !runtime) return;
     applyView();
-    const items = visibleItems();
+    const items = runtime.items;
     if (runtime.error && !runtime.items.length) {
       elements.grid.innerHTML = `<div class="split-empty" role="alert"><b>Unable to load pane</b><span>${esc(runtime.error)}</span><button type="button" class="btn small" data-split-retry="1">Retry</button></div>`;
     } else if (!items.length && !runtime.loading) {
       elements.grid.innerHTML = '<div class="split-empty">This folder is empty</div>';
     } else {
       const state = secondary();
-      const signature = [state.view, state.sort, state.path, state.appMode, state.mediaFilter,
+      const signature = [state.sort, state.path,
         adapter?.display?.().folderPreview ? 1 : 0,
         items.map(item => [item.rel || '', item.mtimeText || item.mtime_text || '',
           item.sizeText || item.size_text || '', item.thumb || ''].join(':')).join('|')].join('#');
       if (signature !== lastRenderSignature || !elements.grid.querySelector('.split-item')) {
         elements.grid.innerHTML = (window.LanternExplorerCards?.listHeaderHTML?.(state.sort, 'B') || '')
-          + items.map(renderItem).join('');
+          + window.LanternIcons.rows(items, renderItem, { sort: state.sort, foldersFirst: adapter?.display?.().foldersFirst !== false });
         lastRenderSignature = signature;
         window.LanternExplorerCards?.setupFolderPreviews?.();
       }
@@ -734,9 +717,6 @@
       show_system: hidden,
       listing_meta: '1',
     };
-    if (state.appMode === 'gallery') {
-      params.media_filter = state.mediaFilter === 'all' ? 'media' : state.mediaFilter;
-    }
     return params;
   }
   function listingCacheKey(state) {
@@ -852,7 +832,7 @@
     const before = secondary();
     model.setSecondaryOptions(options);
     applyShell();
-    const refetch = ['sort', 'query', 'recursiveDepth', 'appMode', 'mediaFilter']
+    const refetch = ['sort', 'query', 'recursiveDepth']
       .some(key => before[key] !== secondary()[key]);
     updateHistoryButtons();
     if (refetch) return fetchList(true);

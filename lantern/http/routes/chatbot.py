@@ -120,6 +120,7 @@ class ChatbotRoutes:
 <meta name="robots" content="noindex,nofollow">
 <title>{esc(title)}</title>
 <link rel="stylesheet" href="/static/chatbot.css">
+<link rel="stylesheet" href="/static/gallery_dialogs.css">
 <style>
   html, body {{
     margin: 0;
@@ -165,6 +166,7 @@ class ChatbotRoutes:
     clientSessionId: {self.app.files.json_dumps(client_sid)}
   }};
 </script>
+<script src="/static/gallery_dialogs.js"></script>
 <script src="/static/chatbot.js"></script>
 </body>
 </html>"""

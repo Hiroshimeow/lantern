@@ -22,6 +22,16 @@ from lantern.text_file import TextFileError
 
 
 MAX_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024  # 64 MiB per chunk cap
+# The three layouts, the same control in the toolbar, the Options menu and each pane.
+VIEW_BUTTONS = "".join(
+    f'<button type="button" data-view="{view}" title="{name}" aria-label="{name}">'
+    f'<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">{shape}</svg></button>'
+    for view, name, shape in (
+        ("details", "Details", '<path d="M1 2h3v2H1zM6 2h9v2H6zM1 7h3v2H1zM6 7h9v2H6zM1 12h3v2H1zM6 12h9v2H6z"/>'),
+        ("grid", "Medium icons", '<path d="M1 1h4v4H1zM6 1h4v4H6zM11 1h4v4h-4zM1 6h4v4H1zM6 6h4v4H6zM11 6h4v4h-4z'
+                                 'M1 11h4v4H1zM6 11h4v4H6zM11 11h4v4h-4z"/>'),
+        ("large", "Large icons", '<path d="M1 1h6v6H1zM9 1h6v6H9zM1 9h6v6H1zM9 9h6v6H9z"/>'),
+    ))
 CHUNK_STAGE_TTL_SEC = 24 * 3600
 _CHUNK_LOCKS_GUARD = threading.Lock()
 _CHUNK_LOCKS: dict[str, threading.Lock] = {}
@@ -1328,19 +1338,7 @@ class FilesRoutes:
       <button class="btn icon-only ghost" onclick="clearSearchInput(); toggleMobileSearch(false)" aria-label="Close search">✕</button>
     </div>
     <div class="toolbar" id="subToolbar">
-      <div class="mode-toggle" role="group" aria-label="Workspace mode">
-        <button data-mode="explorer" class="active" aria-pressed="true" onclick="setAppMode('explorer')" data-i18n="modeExplorer">Explorer</button>
-        <button data-mode="gallery" aria-pressed="false" onclick="setAppMode('gallery')" data-i18n="modeGallery">Gallery</button>
-      </div>
-      <div class="view-toggle desktop-only" role="group" aria-label="View layout">
-        <button data-view="grid" onclick="setView('grid')" title="Standard grid">Grid</button>
-        <button data-view="details" onclick="setView('details')" title="Detailed table">Details</button>
-      </div>
-      <div id="galleryFilterBar" class="gallery-filters hidden" role="group" aria-label="Media filter">
-        <button data-media="all" class="active" aria-pressed="true" onclick="setMediaFilter('all')" data-i18n="filterAll">All</button>
-        <button data-media="image" aria-pressed="false" onclick="setMediaFilter('image')" data-i18n="filterPhotos">Photos</button>
-        <button data-media="video" aria-pressed="false" onclick="setMediaFilter('video')" data-i18n="filterVideos">Videos</button>
-      </div>
+      <div class="view-toggle desktop-only" role="group" aria-label="View layout">{VIEW_BUTTONS}</div>
       <select id="sortSelect" class="select desktop-only" onchange="changeSort(this)" title="Sort items" aria-label="Sort items">
         <option value="name-asc">Name A→Z</option>
         <option value="name-desc">Name Z→A</option>
@@ -1388,10 +1386,7 @@ class FilesRoutes:
     </div>
     <div class="opt-row">
       <span data-i18n="optViewLayout">Layout</span>
-      <div class="view-toggle" role="group" aria-label="View layout">
-        <button data-view="grid" onclick="setView('grid')">Grid</button>
-        <button data-view="details" onclick="setView('details')">Details</button>
-      </div>
+      <div class="view-toggle" role="group" aria-label="View layout">{VIEW_BUTTONS}</div>
     </div>
     <label class="opt-row"><span data-i18n="optSort">Sort by</span><select id="optSortSelect" class="select compact" onchange="changeSort(this)"><option value="name-asc">Name A→Z</option><option value="name-desc">Name Z→A</option><option value="mtime-desc">Newest</option><option value="mtime-asc">Oldest</option><option value="size-desc">Largest</option><option value="size-asc">Smallest</option></select></label>
     <label class="opt-row"><span data-i18n="optFoldersFirst">Folders before files</span><input id="foldersFirst" type="checkbox" onchange="changeFoldersFirst(this)"></label>
@@ -1401,7 +1396,6 @@ class FilesRoutes:
     <label class="opt-row"><span data-i18n="optPreviewAnim">Mosaic animation</span><select id="previewAnim" class="select compact" onchange="changePreviewAnimation(this)"><option value="none">None</option><option value="fade">Fade</option><option value="flip">Flip</option><option value="slide">Slide</option></select></label>
     <label class="opt-row"><span data-i18n="optPageLimit">Items per page</span><select id="limitSelect" class="select compact" onchange="changeLimit(this)"><option value="100">100</option><option value="220">220</option><option value="500">500</option><option value="1000">1000</option></select></label>
     <label class="opt-row"><span data-i18n="optLanguage">Language</span><select id="langSelect" class="select compact" onchange="setLanguage(this.value)"><option value="en">English</option><option value="vi">Tiếng Việt</option></select></label>
-    <label class="opt-row"><span>Density / icon size</span><select id="densitySelect" class="select compact" onchange="changeDensity(this)"><option value="compact">Compact (small icons)</option><option value="comfortable">Comfortable</option></select></label>
     <div id="updateSection" class="opt-update">
       <div class="opt-row"><span><strong>Software update</strong> <span id="updateBadge" class="badge" hidden></span></span>
         <span><button id="updateCheckBtn" class="btn small" type="button">Check for updates</button>
@@ -1455,7 +1449,7 @@ class FilesRoutes:
           <select id="splitPaneSort" class="select split-pane-sort" title="Sort this panel" aria-label="Sort this panel">
             <option value="name-asc">Name A→Z</option><option value="name-desc">Name Z→A</option><option value="mtime-desc">Newest</option><option value="mtime-asc">Oldest</option><option value="size-desc">Largest</option><option value="size-asc">Smallest</option><option value="type-asc">Type A→Z</option><option value="ext-asc">Extension A→Z</option>
           </select>
-          <div class="view-toggle split-pane-view" role="group" aria-label="View layout for this panel"><button type="button" data-view="grid" title="Grid" aria-label="Grid">Grid</button><button type="button" data-view="details" title="Details" aria-label="Details">Details</button></div>
+          <div class="view-toggle split-pane-view" role="group" aria-label="View layout for this panel">{VIEW_BUTTONS}</div>
         </div>
         <section id="splitPaneGrid" class="dropzone grid split-pane-grid" role="listbox" aria-multiselectable="true" aria-label="File list" tabindex="0"></section>
         <div class="split-pane-footer">

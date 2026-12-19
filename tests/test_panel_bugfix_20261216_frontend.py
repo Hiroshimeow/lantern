@@ -37,9 +37,9 @@ class PanelBugfix20261216Tests(unittest.TestCase):
         assert 'restoreTreeForPane(pane)' in PANES
         assert "classList.add('tree-collapsed')" not in PANES  # never auto-hide
         assert 'Folders' in PANES and 'syncTreeHead' in PANES  # focused-panel label
-        # space-efficient narrow dock in split, incl. Gallery+split
+        # space-efficient narrow dock in split (Gallery mode was removed by the owner, 2026-12-19)
         assert 'body.split-panes-open #treePane{width:min(var(--tree-w,240px),200px)' in CSS
-        assert 'body.split-panes-open.mode-gallery:not(.tree-collapsed) #treePane{display:flex!important}' in CSS
+        assert 'mode-gallery' not in CSS
 
 
     def test_panel_image_centers_within_panel(self):

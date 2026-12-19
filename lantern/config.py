@@ -54,7 +54,7 @@ VALID_SORTS = {
     "type-asc", "type-desc",
     "ext-asc", "ext-desc",
 }
-VALID_VIEWS = {"grid", "list"}
+VALID_VIEWS = {"details", "grid", "large", "list"}   # "list" is an older name of "details"
 
 DEFAULT_CONFIG_DATA: Dict[str, Any] = {
     "root": DEFAULT_ROOT,

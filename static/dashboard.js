@@ -7,6 +7,8 @@
   const POLL_INTERVAL = 15000;
   const FINISH_INTERVAL = 2000;
   const SELF = 'self';
+  const LAST_SEEN = 'lantern:dashboard-last';
+  const LAST_SEEN_MAX_AGE = 10 * 60 * 1000;
   const base = window.LanternBase?.base || '';
   const results = new Map();
   const cards = new Map();
@@ -29,6 +31,21 @@
   const post = (path, body) => request(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
+
+  /* Every machine page is a new document on the same origin. The last answers are shown at once and
+     refreshed in place, so opening the dashboard never starts from "Checking...". */
+  function remember() {
+    try { localStorage.setItem(LAST_SEEN, JSON.stringify({ at: Date.now(), name: self.name, registry, results: [...results] })); } catch (_) {}
+  }
+  function recall() {
+    try {
+      const last = JSON.parse(localStorage.getItem(LAST_SEEN));
+      if (!last || Date.now() - last.at > LAST_SEEN_MAX_AGE) return;
+      self.name = last.name;
+      registry = last.registry;
+      for (const [id, result] of last.results) results.set(id, result);
+    } catch (_) {}
+  }
 
   /* ---------- rendering ---------- */
   const level = percent => (percent >= 88 ? 'bad' : percent >= 70 ? 'warn' : 'ok');
@@ -209,6 +226,7 @@
         machine.name = name;
         const entry = registry.find(item => item.id === machine.id);
         if (entry) entry.name = name;
+        remember();
         note.textContent = '';
         showActions();
         paintAll();
@@ -220,6 +238,7 @@
         await post('/api/machines/remove', { id: machine.id });
         registry = registry.filter(item => item.id !== machine.id);
         results.delete(machine.id);
+        remember();
         cards.delete(machine.id);
         el.remove();
         paintAll();
@@ -345,7 +364,7 @@
           results.set(id, { state: 'online', access: 'trusted', data, checkedAt: Date.now() });
         } else results.set(id, data.machines?.[0] || { state: 'error' });
       } catch (_) { if (live()) results.set(id, { state: 'error' }); }
-      if (live()) paintAll();
+      if (live()) { remember(); paintAll(); }
     };
     try {
       const selfJob = check(SELF, '/api/machines/self');
@@ -431,6 +450,7 @@
       return body;
     });
     cards.set(SELF, buildCard(self));
+    syncCards();
     tool()?.mountAccess(dialog.querySelector('#dashAccessBody'), dialog.querySelector('#accessPending'));
     fetch('/api/health', { cache: 'no-store' }).then(r => r.json()).then(data => {
       if (data.name) dialog.querySelector('#dashAccessTitle').textContent = `Access to ${data.name}`;
@@ -484,6 +504,7 @@
     pendingCount = event.detail || 0;
     for (const node of document.querySelectorAll('#dashboardOpenBtn, #sysTelemetryPill, #trayPopover')) node.dataset.pending = String(pendingCount);
   });
+  recall();
   window.LanternDashboard = { open, togglePopover };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

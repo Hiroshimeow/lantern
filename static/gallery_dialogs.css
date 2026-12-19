@@ -1,0 +1,14 @@
+/* In-page confirm / prompt / choice (gallery_dialogs.js); also used by the bot window. */
+.ask-dialog { width: min(440px, calc(100vw - 24px)); padding: 18px; border: 1px solid rgba(255, 255, 255, .18); border-radius: 12px; background: #161d2b; color: #f3f6fb; font: 14px/1.45 "Segoe UI", system-ui, sans-serif; box-shadow: 0 18px 48px rgba(0, 0, 0, .55); }
+.ask-dialog::backdrop { background: rgba(4, 6, 10, .6); }
+.ask-text { margin: 0 0 12px; font-weight: 600; overflow-wrap: anywhere; }
+.ask-items { margin: 0 0 14px; padding: 8px 12px 8px 28px; max-height: 40vh; overflow: auto; border-radius: 8px; background: rgba(255, 255, 255, .05); overflow-wrap: anywhere; }
+.ask-input { width: 100%; box-sizing: border-box; height: 38px; margin: 0 0 14px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, .22); border-radius: 8px; background: #0d121d; color: inherit; font: inherit; }
+.ask-input:focus { outline: 2px solid #7db4ff; outline-offset: -1px; }
+.ask-all { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; cursor: pointer; }
+.ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.ask-dialog .btn { display: inline-flex; align-items: center; justify-content: center; min-width: 84px; height: 36px; min-height: 36px; padding: 0 14px; border: 1px solid rgba(255, 255, 255, .18); border-radius: 8px; background: #27344b; color: #fff; font: 600 13px "Segoe UI", system-ui, sans-serif; cursor: pointer; }
+.ask-dialog .btn.primary { background: #2f7de1; border-color: #2f7de1; }
+.ask-dialog .btn.danger { background: #c93a3a; border-color: #c93a3a; }
+.ask-dialog .btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+@media (max-width: 640px) { .ask-dialog .btn { height: 44px; min-height: 44px; } .ask-input { height: 44px; font-size: 16px; } }

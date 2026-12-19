@@ -12,8 +12,6 @@
   ]);
   const VIEWS = new Set(['large', 'grid', 'list', 'details']);
   const DEPTHS = new Set(['0', '1', '2', '3', 'all']);
-  const MEDIA_FILTERS = new Set(['all', 'image', 'video']);
-  const APP_MODES = new Set(['explorer', 'gallery']);
 
   let adapter = null;
   let model = null;
@@ -161,17 +159,10 @@
     const requestedTitle = boundedText(raw?.title, '', 160).trim();
     const id = boundedText(raw?.id, '', 160).trim() || createId();
     const sort = SORTS.has(raw?.sort) ? raw.sort : (SORTS.has(safeFallback.sort) ? safeFallback.sort : 'name-asc');
-    const canonicalView = (value) => (value === 'large' ? 'grid' : value); // REG-VIEW-TWO-ONLY
-    const view = VIEWS.has(raw?.view) ? canonicalView(raw.view) : (VIEWS.has(safeFallback.view) ? canonicalView(safeFallback.view) : 'grid');
+    const view = VIEWS.has(raw?.view) ? raw.view : (VIEWS.has(safeFallback.view) ? safeFallback.view : 'grid');
     const recursiveDepth = DEPTHS.has(String(raw?.recursiveDepth))
       ? String(raw.recursiveDepth)
       : (DEPTHS.has(String(safeFallback.recursiveDepth)) ? String(safeFallback.recursiveDepth) : '0');
-    const mediaFilter = MEDIA_FILTERS.has(raw?.mediaFilter)
-      ? raw.mediaFilter
-      : (MEDIA_FILTERS.has(safeFallback.mediaFilter) ? safeFallback.mediaFilter : 'all');
-    const appMode = APP_MODES.has(raw?.appMode)
-      ? raw.appMode
-      : (APP_MODES.has(safeFallback.appMode) ? safeFallback.appMode : 'explorer');
     const panes = normalizePanes(raw?.panes ?? safeFallback.panes, path);
     const activePaneId = panes.some(pane => pane.paneInstanceId === raw?.activePaneId)
       ? raw.activePaneId : (panes.some(pane => pane.paneInstanceId === safeFallback.activePaneId)
@@ -190,8 +181,6 @@
       foldersFirst: raw?.foldersFirst === undefined
         ? safeFallback.foldersFirst !== false
         : Boolean(raw.foldersFirst),
-      mediaFilter,
-      appMode,
       showHidden: raw?.showHidden === undefined
         ? Boolean(safeFallback.showHidden)
         : Boolean(raw.showHidden),
@@ -549,8 +538,6 @@
           sort: current.sort,
           view: current.view,
           foldersFirst: current.foldersFirst,
-          mediaFilter: current.mediaFilter,
-          appMode: current.appMode,
           showHidden: current.showHidden,
         }, {});
         const restored = await restoreTab(fresh, { initial: false, reason: 'close-last' });

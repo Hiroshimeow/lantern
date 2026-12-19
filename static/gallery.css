@@ -232,7 +232,7 @@ button, input, textarea, select { font: inherit; }
 .toolbar::-webkit-scrollbar { display: none; }
 .toolbar .grow { flex: 1 0 8px; }
 
-.mode-toggle, .view-toggle, .gallery-filters {
+.view-toggle {
   display: inline-flex;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid var(--line);
@@ -240,16 +240,13 @@ button, input, textarea, select { font: inherit; }
   padding: 2px;
   flex-shrink: 0;
 }
-.mode-toggle button, .view-toggle button, .gallery-filters button {
-  border: 0; background: transparent; color: var(--muted);
+.view-toggle button {
+  display: inline-grid; place-items: center; border: 0; background: transparent; color: var(--muted);
   height: 28px; padding: 0 10px; border-radius: 7px;
   cursor: pointer; font-size: 12px; font-weight: 700; white-space: nowrap; flex-shrink: 0;
 }
-.mode-toggle button.active, .view-toggle button.active, .gallery-filters button.active {
+.view-toggle button.active {
   background: #27344b; color: #fff;
-}
-.mode-toggle button[data-mode="gallery"].active {
-  background: rgba(104, 227, 122, 0.22); color: #d8ffe0;
 }
 
 /* Contextual Selection Bar (Only shown when items are selected) */
@@ -335,8 +332,6 @@ button, input, textarea, select { font: inherit; }
 }
 body.tree-collapsed .tree-pane,
 body.tree-collapsed .tree-resizer { display: none; }
-body.mode-gallery .tree-pane,
-body.mode-gallery .tree-resizer { display: none; }
 
 .tree-backdrop {
   position: fixed;
@@ -409,12 +404,9 @@ body.mode-gallery .tree-resizer { display: none; }
 }
 .dropzone.drag { border: 1px dashed var(--accent); background: rgba(104, 227, 122, 0.08); }
 
-/* ---------------- 4 Harmonious, Zero-Overlap View Modes ---------------- */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   grid-auto-rows: max-content;
-  gap: 8px;
   align-items: start;
   align-content: start;
 }
@@ -449,23 +441,10 @@ body.mode-gallery .tree-resizer { display: none; }
 .grid.internal-drag { cursor: grabbing; }
 .card-main { display: flex; flex-direction: column; cursor: pointer; min-width: 0; }
 
-.grid:not(.list):not(.view-details) .thumbwrap {
-  height: 42px; /* REG-ICON-SMALL */
-  width: 100%;
-  display: grid;
-  place-items: center;
-  background: #090c12;
-  position: relative;
-  overflow: hidden;
-}
-body.density-comfortable .grid:not(.list):not(.view-details):not(.view-large) { grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); gap: 12px; }
-body.density-comfortable .grid:not(.list):not(.view-details):not(.view-large) .thumbwrap { height: 72px; } /* REG-ICON-SMALL */
-body.density-comfortable .grid:not(.view-large) .fileicon { font-size: 14px; } /* REG-ICON-SMALL: AGENTS.md cap */
 .thumb { width: 100%; height: 100%; object-fit: contain; display: block; }
 body.thumb-cover .thumb, body.thumb-cover .folder-mosaic img { object-fit: cover; }
 body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: contain; }
 
-.fileicon { font-size: 14px; line-height: 1; user-select: none; } /* REG-ICON-SMALL */
 .meta { padding: 5px 7px; min-width: 0; }
 .name {
   font-weight: 700; font-size: 13px;
@@ -533,9 +512,6 @@ body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: c
   background: transparent;
   min-height: 40px;
 }
-.grid.list .card:nth-child(even),
-.grid.view-details .card:nth-child(even),
-.split-pane-grid.view-details .split-item:nth-child(even) { background: rgba(255, 255, 255, 0.024); }
 .grid.list .card:hover,
 .grid.view-details .card:hover,
 .split-pane-grid.view-details .split-item:hover { background: rgba(255, 255, 255, 0.07); }
@@ -557,8 +533,6 @@ body.thumb-contain .thumb, body.thumb-contain .folder-mosaic img { object-fit: c
 .grid.list .thumbwrap,
 .grid.view-details .thumbwrap,
 .split-pane-grid.view-details .split-thumbwrap { width: 28px; height: 28px; border-radius: 6px; overflow: hidden; display: grid; place-items: center; background: #0d121d; }
-.grid.list .fileicon,
-.grid.view-details .fileicon { font-size: 11px; } /* REG-ICON-SMALL */
 .grid.list .badge,
 .grid.view-details .badge { display: none; }
 .grid.list .meta,
@@ -779,7 +753,7 @@ body.operations-open { overflow: hidden; }
   .btn .label { display: none; }
   .btn, .btn.small, .btn.icon-only, .btn.small.icon-only { min-height: 44px; min-width: 44px; height: 44px; padding: 0 10px; }
   .select { height: 44px; min-height: 44px; }
-  .mode-toggle button, .view-toggle button, .gallery-filters button { height: 38px; min-height: 38px; padding: 0 11px; }
+  .view-toggle button { height: 38px; min-height: 38px; padding: 0 11px; }
   .toolbar { padding: 4px 8px 6px; gap: 6px; }
 
   /* Tree defaults to HIDDEN slide-over drawer on mobile; opens only via body.tree-mobile-open */
@@ -813,14 +787,20 @@ body.operations-open { overflow: hidden; }
     border-radius: 0;
     border: 0;
   }
-  .grid { grid-template-columns: repeat(auto-fill, minmax(102px, 1fr)); gap: 6px; }
   .grid.list .card, .grid.view-details .card,
   .split-pane-grid.view-details .split-item, .split-pane-grid.view-details .split-parent { min-height: 52px; }
   .grid.list .check, .grid.view-details .check, .split-pane-grid.view-details .split-check {
+    position: relative;
     width: 44px;
     height: 44px;
-    margin-left: 4px;
+    inset: auto;
+    margin-left: 0;
+    border: 0;
+    background: none;
   }
+  .grid.view-details :is(.check, .split-check)::before { content: ""; position: absolute; inset: 12px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, .35); background: rgba(0, 0, 0, .35); }
+  .grid.view-details .selected :is(.check, .split-check)::before { background: var(--accent); border-color: var(--accent); }
+  .grid.view-details .selected :is(.check, .split-check)::after { position: relative; }
 }
 
 .opt-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
@@ -837,7 +817,6 @@ body.operations-open { overflow: hidden; }
 @media (max-width: 900px) {
   .desktop-only { display: none !important; }
   .toolbar { justify-content: space-between; }
-  .mode-toggle button, .gallery-filters button { min-height: 40px; height: 40px; padding: 0 12px; }
   .selection-bar {
     position: fixed;
     left: 8px;
@@ -1338,14 +1317,12 @@ body.split-panes-open #splitPaneB.split-pane-active {
 .split-item-main { min-width: 0; cursor: pointer; }
 .split-thumbwrap {
   position: relative;
-  height: 42px; /* REG-ICON-SMALL */
   display: grid;
   place-items: center;
   overflow: hidden;
   background: #090c12;
 }
 .split-thumb { width: 100%; height: 100%; object-fit: contain; }
-.split-fileicon { font-size: 13px; } /* REG-ICON-SMALL */
 .split-meta { min-width: 0; padding: 5px 7px; }
 .split-name {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
@@ -1594,8 +1571,6 @@ body[data-active-pane="A"] #paneAContainer,body[data-active-pane="B"] #splitPane
 #paneAContainer #grid{flex:1;min-height:0;overflow:visible;overscroll-behavior:auto}
 body.split-panes-open #paneAContainer #grid{width:auto;align-self:stretch;overflow-y:auto;overscroll-behavior:contain}
 #splitPaneB .split-pane-grid,#splitPaneGrid{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
-.grid:not(.list):not(.view-details) .card,.split-pane-grid:not(.list):not(.view-details) .split-item{content-visibility:auto;contain-intrinsic-size:auto 108px}
-@media (max-width:900px){.grid:not(.list):not(.view-details):not(.view-large) .card,.split-pane-grid:not(.list):not(.view-details):not(.view-large) .split-item{contain-intrinsic-size:auto 112px}}
 /* Document-flow list rows keep real geometry so refresh anchoring remains stable. */
 .split-pane-grid.list .split-item,.split-pane-grid.view-details .split-item{content-visibility:auto;contain-intrinsic-size:auto 44px}
 .lazy-thumb-pending{background:rgba(255,255,255,.04)}
@@ -1659,11 +1634,9 @@ body.split-panes-open #paneAContainer #grid{width:auto;align-self:stretch;overfl
 .panel-shared-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 1 100%;min-width:0}
 .panel-shared-toolbar[hidden]{display:none!important}
 .panel-shared-label{font-size:12px;max-width:30vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-body.panel-file-focused #subToolbar .mode-toggle,
 body.panel-file-focused #subToolbar .view-toggle,
 body.panel-file-focused #subToolbar #sortSelect,
-body.panel-file-focused #subToolbar #previewPaneBtn,
-body.panel-file-focused #subToolbar #galleryFilterBar{display:none!important}
+body.panel-file-focused #subToolbar #previewPaneBtn{display:none!important}
 #grid[hidden],#splitPaneGrid[hidden],.split-pane-head[hidden],.split-pane-footer[hidden]{display:none!important}
 /* Small screen, 2 panels: side by side edge-to-edge, compact chrome.
    Labels/brand/search scope yield; panels never stack or waste rows. */
@@ -1748,12 +1721,10 @@ body.split-panes-open .pane-nav-row{display:flex;align-items:center;gap:6px;padd
    inline-flex, which overrides the UA [hidden] rule). */
 .panel-shared-toolbar [hidden],.md-shared-group[hidden]{display:none!important}
 /* Bug 2: Explorer tree shows in split mode (focused panel's tree),
-   space-efficient narrow dock; also in Gallery+split. User collapse
+   space-efficient narrow dock. User collapse
    (tree-collapsed) still wins. Mobile keeps the overlay drawer. */
 @media (min-width:901px){
   body.split-panes-open #treePane{width:min(var(--tree-w,240px),200px);flex:0 0 min(var(--tree-w,240px),200px)}
-  body.split-panes-open.mode-gallery:not(.tree-collapsed) #treePane{display:flex!important}
-  body.split-panes-open.mode-gallery:not(.tree-collapsed) #treeResizer{display:block!important}
   body.split-panes-open .tree-head{padding:4px 6px}
   body.split-panes-open .tree-row{min-height:26px;font-size:12px}
   body.split-panes-open .tree-body{padding:4px 2px 12px}
@@ -1862,7 +1833,7 @@ img.lazy-loaded{opacity:1}
   .toolbar>*{flex:0 0 auto}
   .toolbar .view-toggle{display:inline-flex!important}
   .toolbar #sortSelect{display:block!important;max-width:132px;height:44px;min-height:44px}
-  .mode-toggle button,.view-toggle button,.gallery-filters button{min-height:44px!important;height:44px!important}
+  .view-toggle button{min-width:44px;min-height:44px!important;height:44px!important}
   .mobile-search-bar{padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left))}
   .mobile-search-bar input{font-size:16px}
   .mobile-search-bar .btn{min-width:44px;min-height:44px}
@@ -1905,7 +1876,7 @@ body.split-panes-open #paneAContainer{padding:0!important}
 /* REG-DETAILS-ALIGN: one column template for the header and the rows of
    both panes. Columns drop by PANE width, so a split pane never squeezes
    the name away. */
-.grid{--d-check:36px;--d-tail:145px 88px 92px}
+.grid{--d-check:36px;--d-tail:145px 140px 84px}
 #grid,#splitPaneGrid{container:lantern-list/inline-size}
 @container lantern-list (max-width:640px){
   .list-head,.card-main,.split-item-main{--d-tail:128px 76px}
@@ -1916,15 +1887,13 @@ body.split-panes-open #paneAContainer{padding:0!important}
   .list-head .col-mtime,.detail-col.col-mtime{display:none!important}
 }
 @media (max-width:900px){.grid{--d-check:52px}}
+/* Half a phone: the name matters more than the size. */
+@container lantern-list (max-width:260px){
+  .list-head,.card-main,.split-item-main{--d-tail:0px}
+  .list-head .col-size,.detail-col.col-size{display:none!important}
+}
 
-/* REG-ICON-SMALL: both panes draw the same icon size side by side; a folder
-   without pictures keeps its icon centred instead of in mosaic cell 1. */
-body.split-panes-open #grid:not(.view-details) .fileicon{font-size:13px}
 .folder-mosaic>.fileicon{grid-area:1/1/-1/-1;place-self:center}
-/* Gallery is for pictures: media tiles get room, icons stay small. */
-.grid.pane-gallery:not(.view-details){grid-template-columns:repeat(auto-fill,minmax(132px,1fr))}
-.grid.pane-gallery:not(.list):not(.view-details) .thumbwrap,
-.grid.pane-gallery:not(.view-details) .split-thumbwrap{height:104px}
 
 /* REG-PANE-SYMMETRY: the tab strips are the same component in both panes,
    the only folder navigation in split mode is each pane's own row, and the
@@ -2115,3 +2084,53 @@ body.split-panes-open #subToolbar #panelSharedLabel { display: none; }
 }
 .top-inner .search { flex-basis: 135px; min-width: 110px; }
 .top-inner .search-depth { width: 54px; padding: 0 0 0 4px; }
+
+/* ===== REG-VIEW-THREE (owner 2026-12-19): Details, Medium icons and Large icons, as in
+   Windows Explorer. --pic is the picture, --tile the narrowest cell; both panes share this. */
+.grid { --tile: 88px; --pic: 48px; }
+.grid.view-large { --tile: 132px; --pic: 104px; }
+@media (max-width: 900px) { .grid { --tile: 100px; } .grid.view-large { --tile: 150px; --pic: 120px; } }
+.fileicon { display: block; width: var(--pic); height: var(--pic); user-select: none; }
+.ficon { display: block; width: 100%; height: 100%; }
+
+.grid:not(.view-details) { grid-template-columns: repeat(auto-fill, minmax(var(--tile), 1fr)); gap: 6px 4px; }
+.grid:not(.view-details) :is(.card, .split-item, .split-parent) {
+  border-color: transparent; border-radius: 6px; background: transparent;
+  content-visibility:auto;contain-intrinsic-size:auto calc(var(--pic) + 60px);
+}
+.grid:not(.view-details) :is(.card, .split-item):hover { background: rgba(255, 255, 255, .07); }
+.grid:not(.view-details) :is(.card, .split-item).selected { outline-width: 1px; outline-offset: -1px; background: rgba(104, 227, 122, .16); }
+.grid:not(.view-details) :is(.thumbwrap, .split-thumbwrap) {
+  position: relative; display: grid; place-items: center; width: 100%;
+  height: calc(var(--pic) + 8px); padding: 8px 6px 0; overflow: hidden; background: none;
+}
+.grid:not(.view-details) :is(.thumb, .split-thumb) { min-height: 0; border-radius: 3px; background: none; }
+.grid:not(.view-details) :is(.meta, .split-meta) { padding: 5px 5px 7px; text-align: center; }
+.grid:not(.view-details) :is(.name, .split-name) { font-weight: 400; font-size: 12.5px; line-height: 1.25; -webkit-line-clamp: 3; overflow-wrap: anywhere; word-break: normal; }
+.grid:not(.view-details) :is(.sub, .split-sub, .badge) { display: none; }
+/* A video thumbnail looks like a photo without a mark. */
+.grid:not(.view-details) [data-kind="video"] :is(.thumbwrap, .split-thumbwrap):has(img)::after {
+  content: "\25B6"; position: absolute; right: 8px; bottom: 4px; width: 20px; height: 20px; border-radius: 50%;
+  display: grid; place-items: center; padding-left: 2px; background: rgba(0, 0, 0, .72); color: #fff; font-size: 9px;
+}
+/* A folder with pictures is still a folder: the pictures sit in a yellow folder. */
+.grid:not(.view-details) .folder-mosaic { position: relative; width: var(--pic); height: var(--pic); background: none; }
+.grid:not(.view-details) .folder-mosaic:has(.cell) { height: calc(var(--pic) * .84); padding: calc(var(--pic) * .11) calc(var(--pic) * .05) calc(var(--pic) * .05); border-radius: 4px; background: #ffd35c; }
+.grid:not(.view-details) .folder-mosaic:has(.cell)::before { content: ""; position: absolute; z-index: -1; left: 0; top: calc(var(--pic) * -.08); width: 42%; height: 24%; border-radius: 4px 4px 0 0; background: #e0a526; }
+.grid:not(.view-details) .folder-mosaic img { object-fit: cover; }
+
+/* The box appears on hover, on keyboard focus and once something is selected; touch always has it. */
+@media (hover: hover) and (min-width: 901px) {
+  .grid:not(.view-details) :is(.check, .split-check) { top: 4px; left: 4px; width: 18px; height: 18px; border-radius: 4px; opacity: 0; }
+  .grid:not(.view-details) :is(.card, .split-item):is(:hover, .selected, .selection-cursor) :is(.check, .split-check),
+  .grid:not(.view-details) :is(.check, .split-check):focus-visible { opacity: 1; }
+  .grid.view-details :is(.card, .split-item, .split-parent) { min-height: 32px; border-radius: 4px; }
+  .grid.view-details :is(.card-main, .split-item-main) { padding-block: 2px; }
+}
+.grid.view-details { gap: 1px; }
+.grid.view-details :is(.thumbwrap, .split-thumbwrap) { --pic: 22px; border-radius: 4px; background: none; }
+.grid.view-details :is(.thumbwrap, .split-thumbwrap):has(img) { background: #0d121d; }
+.grid.view-details .folder-mosaic { background: none; }
+.grid.view-details :is(.name, .split-name) { font-weight: 400; font-size: 13px; }
+.group-head { display: none; }
+.grid.view-details .group-head { display: block; flex: 0 0 auto; padding: 12px 10px 5px; color: var(--accent2); font-size: 13px; font-weight: 600; }

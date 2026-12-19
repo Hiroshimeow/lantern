@@ -29,6 +29,7 @@ Applies to every agent and contributor. Keep this file short; details live in `s
 - Fix regressions before shipping new features. Every owner-found bug becomes a `REG-*` test; never delete or weaken one.
 - Screen-check each release with scripted Playwright screenshots at desktop, ~900px and 390px, and look at them. DOM assertions alone are not a screen check. Click-test every button with real clicks.
 - Panes are symmetric, independent browsers (own tabs, tree, scroll, selection, sort and view). No `Pane A/B` labels.
-- Views are Grid and Details only. Keep icons small (grid <=14px, split <=13px).
+- Three views like Windows Explorer (owner, 2026-12-19): Details (date groups when sorted by date), Medium icons, Large icons; the same sizes in both panes. No Gallery mode.
+- Questions (Delete, Rename, New folder, conflicts) are asked in the page with `LanternDialog`, never with native `confirm`/`prompt`: embedded browsers suppress those.
 - Workspace UX: one tap switches machine; only a route badge is visible; pair once; rename/route/delete live in a menu.
 - Bot: on >480px it pushes the UI aside (only Auto-hide overlays). On phones (<=480px) it is a full-screen chat and the X returns to the Explorer. Nothing ever covers the bottom status line (CPU/RAM/temperature).

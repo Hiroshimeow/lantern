@@ -414,7 +414,7 @@
         if (!validType || validType !== result.blob.type) {
           throw new Error('Crop output format differs from original; use Crop (Save As)');
         }
-        if (!confirm(window.LanternI18n?.t('cropConfirmOver', 'Overwrite original image? All files using this image will change. This cannot be undone. EXIF/ICC metadata may be lost.'))) {
+        if (!await window.LanternDialog.confirm(window.LanternI18n?.t('cropConfirmOver', 'Overwrite original image? All files using this image will change. This cannot be undone. EXIF/ICC metadata may be lost.'))) {
           return;
         }
         const response = await fetch('/api/image/overwrite?p=' + encodeURIComponent(original.rel), {

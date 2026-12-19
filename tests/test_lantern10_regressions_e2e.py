@@ -362,25 +362,22 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         sizes = p.evaluate("""() => {
           const fs = s => { const e = document.querySelector(s);
             return e ? parseFloat(getComputedStyle(e).fontSize) : null; };
-          return {grid: fs('#grid .fileicon'), tree: fs('.tree-icon'),
+          return {tree: fs('.tree-icon'),
                   tab: fs('.explorer-tab-icon')}; }""")
         print(f"REG-ICON-SMALL {sizes}")
-        self.assertLessEqual(sizes["grid"], 22)
         if sizes["tree"] is not None: self.assertLessEqual(sizes["tree"], 13)
         if sizes["tab"] is not None: self.assertLessEqual(sizes["tab"], 12)
-        for view, cap in (("large", 34), ("list", 16), ("grid", 22)):
+        # Owner 2026-12-19: Large, Medium and Details sizes as in Windows ("list" is the old name of Details).
+        for view, size in (("large", 104), ("grid", 48), ("details", 22), ("list", 22)):
             p.evaluate(f"() => setView('{view}')"); p.wait_for_timeout(350)
-            got = p.evaluate("""() => { const e = document.querySelector('#grid .fileicon');
-              return e ? parseFloat(getComputedStyle(e).fontSize) : null; }""")
-            self.assertIsNotNone(got, view)
-            self.assertLessEqual(got, cap, f"{view} icon {got} > {cap}")
+            got = p.evaluate("() => document.querySelector('#grid .fileicon').getBoundingClientRect().width")
+            self.assertAlmostEqual(got, size, delta=1, msg=view)
         # Split pane B icon too.
         p.locator("#splitPaneBtn").click()
         p.wait_for_function("() => window.LanternSplitPanes.snapshot().open")
         p.wait_for_selector("#splitPaneGrid .split-fileicon", timeout=20000)
-        split_sz = p.evaluate("""() => parseFloat(getComputedStyle(
-          document.querySelector('#splitPaneGrid .split-fileicon')).fontSize)""")
-        self.assertLessEqual(split_sz, 20)
+        split_sz = p.evaluate("() => document.querySelector('#splitPaneGrid .split-fileicon').getBoundingClientRect().width")
+        self.assertIn(round(split_sz), (22, 48, 104))
 
     # REG-SEARCH-MODE (20:44: proper search mode)
     def test_reg_search_mode(self):

@@ -393,7 +393,8 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(self.page.evaluate("state.offset"), len(expected))
         cached = self.page.evaluate("JSON.parse(sessionStorage.getItem(cacheKey())).items.filter(x=>!x.special).map(x=>x.rel)")
         self.assertEqual(cached, expected)
-        self.assertEqual(self.page.locator('#grid .card[data-name=".."]').count(), 1)
+        # Owner round 2026-12-19: no ".." row in either pane; the Up arrow does it.
+        self.assertEqual(self.page.locator('#grid .card[data-name=".."]').count(), 0)
 
     def grid_hit_point(self) -> tuple[float, float]:
         point = self.page.evaluate("""() => {
@@ -846,12 +847,19 @@ class ListRefreshE2E(unittest.TestCase):
         self.assert_listing()
         self.assert_anchor(anchor)
 
+    def answer(self, text=None) -> None:
+        """Answer the in-page question (gallery_dialogs.js)."""
+        dialog = self.page.locator("dialog.ask-dialog")
+        if text is not None:
+            dialog.locator("input").fill(text)
+        dialog.locator(".btn.primary, .btn.danger").click()
+
     def test_ui_rename_deep_page_preserves_position(self) -> None:
         self.open_listing()
         anchor = self.focus_file()
         self.card("file0450.txt").locator(".check").click()
-        self.page.once("dialog", lambda dialog: dialog.accept("file0450-renamed.txt"))
         self.page.locator("#renameBtn").evaluate("button=>button.click()")
+        self.answer("file0450-renamed.txt")
         self.page.wait_for_function("!state.loading && !state.items.some(x=>x.name==='file0450.txt')")
         self.assertTrue((self.folder / "file0450-renamed.txt").exists())
         self.assertEqual(self.card("file0450-renamed.txt").count(), 1)
@@ -862,8 +870,8 @@ class ListRefreshE2E(unittest.TestCase):
         self.open_listing()
         anchor = self.focus_file()
         self.card("file0450.txt").locator(".check").click()
-        self.page.once("dialog", lambda dialog: dialog.accept())
         self.page.locator("#deleteBtn").evaluate("button=>button.click()")
+        self.answer()
         self.page.wait_for_function("!state.loading && !state.items.some(x=>x.name==='file0450.txt')")
         self.assertFalse((self.folder / "file0450.txt").exists())
         self.assert_listing()
@@ -1274,9 +1282,9 @@ class ListRefreshE2E(unittest.TestCase):
             self.page.wait_for_timeout(10)
         self.assertTrue(held, "refresh response was not intercepted")
         self.card("file0450.txt").locator(".check").click()
-        self.page.once("dialog", lambda dialog: dialog.accept("file0450-renamed.txt"))
         with self.page.expect_response("**/api/rename"):
             self.page.locator("#renameBtn").evaluate("button=>button.click()")
+            self.answer("file0450-renamed.txt")
         self.page.wait_for_function("document.querySelector('#renameBtn') !== null")
         held[0][0].fulfill(response=held[0][1])
         self.page.wait_for_function("!state.loading && !state.items.some(x=>x.name==='file0450.txt')")
@@ -1422,8 +1430,8 @@ class ListRefreshE2E(unittest.TestCase):
     def test_mkdir_preserves_loaded_depth_and_position(self) -> None:
         self.open_listing()
         anchor = self.focus_file()
-        self.page.once("dialog", lambda dialog: dialog.accept("new-folder"))
         self.page.locator('[onclick="mkdir()"]').evaluate("button=>button.click()")
+        self.answer("new-folder")
         self.page.wait_for_function("!state.loading && state.items.some(x=>x.name==='new-folder')")
         self.assertEqual(self.page.evaluate("state.offset"), 500)
         self.assertEqual(self.card("file0450.txt").count(), 1)

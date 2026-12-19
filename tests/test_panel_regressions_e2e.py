@@ -432,15 +432,18 @@ class PanelRegressionsE2E(unittest.TestCase):
         box = tree.bounding_box()
         self.assertLessEqual(box["width"], 215, box)  # narrow dock in split
         self.assertGreater(p.locator("#treeBody .tree-row").count(), 0)
-        p.locator("#splitPaneAddress").click()
-        p.wait_for_function(
-            "() => document.getElementById('treeHeadTitle').textContent.includes('Panel B')")
+        # The tree follows the focused pane; panes have no A/B labels and Gallery
+        # mode is gone (owner, 2026-12-18 and 2026-12-19).
+        marked = """rel => document.querySelector('#treeBody [aria-selected="true"]')?.dataset.treeRel === rel"""
         p.locator("#paneAAddress").click()
-        p.wait_for_function(
-            "() => document.getElementById('treeHeadTitle').textContent.includes('Panel A')")
-        p.get_by_role("button", name="Gallery", exact=True).click()
-        p.wait_for_timeout(600)
-        self.assertTrue(tree.is_visible(), "tree must show in Gallery+split")
+        p.evaluate("() => window.navigateToFolder('sub-b')")
+        p.wait_for_function("() => window.currentPath() === 'sub-b'")
+        p.locator("#splitPaneAddress").click()
+        p.wait_for_function(marked, arg="")
+        p.locator("#paneAAddress").click()
+        p.wait_for_function(marked, arg="sub-b")
+        self.assertNotIn("Panel", tree.inner_text())
+        self.assertTrue(tree.is_visible(), "tree stays visible in split")
 
     def case_panel_image_centered_in_panel(self):
         p = self.page(); self.open_split(p)

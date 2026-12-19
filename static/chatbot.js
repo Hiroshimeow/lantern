@@ -5357,9 +5357,9 @@
       renameBtn.className = 'lc-icon-btn';
       renameBtn.textContent = '✏️';
       renameBtn.title = 'Rename this session';
-      renameBtn.addEventListener('click', ev => {
+      renameBtn.addEventListener('click', async ev => {
         ev.stopPropagation();
-        const nextName = window.prompt('Rename session:', s.name || s.label || s.id);
+        const nextName = await window.LanternDialog.prompt('Rename session:', s.name || s.label || s.id, { ok: 'Rename' });
         if (nextName === null) return;
         sendWs({
           type: 'chat_rename_session',
@@ -6932,11 +6932,9 @@ ${subThinking}` : subThinking;
       const kind = String(ev.kind || ev.method || 'confirm');
       const promptText = String(ev.message || ev.title || 'Extension requires confirmation');
       if (kind === 'confirm') {
-        const ok = window.confirm(promptText);
-        sendWs({ type: 'chat_extension_ui_response', requestId: reqId, value: ok });
+        void window.LanternDialog.confirm(promptText).then(value => sendWs({ type: 'chat_extension_ui_response', requestId: reqId, value }));
       } else if (kind === 'input') {
-        const val = window.prompt(promptText, String(ev.defaultValue || ''));
-        sendWs({ type: 'chat_extension_ui_response', requestId: reqId, value: val });
+        void window.LanternDialog.prompt(promptText, String(ev.defaultValue || '')).then(value => sendWs({ type: 'chat_extension_ui_response', requestId: reqId, value }));
       }
       return;
     }

@@ -72,7 +72,7 @@ class MobileFriendlyE2E(unittest.TestCase):
             viewToggle: !!q('.view-toggle') && vis(q('.view-toggle')),
             sort: h('#sortSelect'), refresh: h('#refreshBtn'), previewPane: h('#previewPaneBtn'),
             terminal: h('.terminal-btn'),
-            modeBtn: h('.mode-toggle button'), viewBtn: h('#subToolbar .view-toggle button'),
+            viewBtn: h('#subToolbar .view-toggle button'),
             tabSelect: h('#explorerTabSelect'),
             gridPadBottom: parseFloat(getComputedStyle(q('#grid')).paddingBottom)};
         }""")
@@ -81,7 +81,7 @@ class MobileFriendlyE2E(unittest.TestCase):
         # Owner decision 2026-12-19: Preview/Refresh/Sort moved into the Options menu on phones.
         for k in ("sort", "refresh", "previewPane"):
             self.assertEqual(m[k], 0, f"{k} is in the Options menu on phone, not the toolbar")
-        for k in ("terminal", "modeBtn", "viewBtn", "tabSelect"):
+        for k in ("terminal", "viewBtn", "tabSelect"):
             self.assertGreaterEqual(m[k], 44, f"{k} touch target >=44px, got {m[k]}")
         self.assertGreaterEqual(m["gridPadBottom"], 80, "FAB clearance at grid bottom")
         p.locator("#optionsBtn").tap()
@@ -89,10 +89,11 @@ class MobileFriendlyE2E(unittest.TestCase):
             box = p.locator(sel).bounding_box()
             self.assertTrue(box and box["height"] >= 44, f"{sel} reachable in Options with a 44px target: {box}")
         p.locator("#optionsBtn").tap()
-        # Current product spec exposes Grid and Details (List is not a user-facing view).
+        # Owner 2026-12-19: Details, Medium icons and Large icons, like Windows; no Gallery button.
         views = p.locator('#subToolbar .view-toggle button').evaluate_all(
             "(els) => els.map(e => e.dataset.view)")
-        self.assertEqual(views, ["grid", "details"], f"REG-VIEW-TWO-ONLY {views}")
+        self.assertEqual(views, ["details", "grid", "large"], f"REG-VIEW-THREE {views}")
+        self.assertEqual(p.locator(".mode-toggle").count(), 0)
         # Real taps: switch to Details and back to Grid.
         p.locator('#subToolbar .view-toggle button[data-view="details"]').tap()
         p.wait_for_function("() => document.querySelector('#grid').classList.contains('view-details')")

@@ -163,10 +163,11 @@ class AppHttpContractTests(unittest.TestCase):
         # The frozen 2026-11-22 oracle predates the intentional 2026-12-04
         # chatbot.js commit (819fd2c), the 2026-12-17 Esc-close commit
         # (5d4db49) the 2026-12-18 bot-above-status-bar change and the
-        # 2026-12-18 integration (bot push/status + relay unlock popup);
+        # 2026-12-18 integration (bot push/status + relay unlock popup) and
+        # the 2026-12-19 in-page dialogs;
         # preserve the historical observation.
         frozen_chat_hash = "b38fde99881fb14126fcd83225ce2b27eded3c5049bcfc3566eba9a324ed2de0"
-        committed_chat_hash = "4d5f2697c4a2f4506bc300134a0e2ccdd3c09a17d8c77ea077c15831496f8066"
+        committed_chat_hash = "0f24191cb9f5a5c48c58535d1d281a3d0e748fddabd967f5f1ca5b334a0eacc6"
         self.assertEqual(expected["chat_asset"]["sha256"], frozen_chat_hash)
         # Normalize CRLF checkouts (Windows) to the committed LF bytes.
         raw_chat_bytes = (ROOT / "static" / "chatbot.js").read_bytes()

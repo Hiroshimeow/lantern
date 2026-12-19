@@ -13,21 +13,17 @@
     preview_animation: ['none','fade','flip','slide'],
     preview_pane_enabled: {boolean:true},
     upload_conflict: ['ask','overwrite','rename','skip'],
-    app_mode: ['explorer','gallery'],
     lang: ['en','vi'],
-    density: ['compact','comfortable'],
   };
   const LEGACY = {
     view:'view', sort:'sort', page_limit:'page_limit', folders_first:'folders_first',
     recursive_depth:'recursive_depth', thumb_fit:'thumb_fit', folder_preview:'folder_preview',
     preview_animation:'preview_animation', preview_pane_enabled:'preview_pane_enabled',
-    upload_conflict:'upload_conflict', app_mode:'app_mode', lang:'lang', density:'density',
+    upload_conflict:'upload_conflict', lang:'lang',
   };
   function parse(key, value) {
     const spec = SCHEMA[key];
     if (!spec) return null;
-    // REG-VIEW-TWO-ONLY: Large is retired; a stored 'large' loads as Grid.
-    if (key === 'view' && value === 'large') return 'grid';
     if (Array.isArray(spec)) return typeof value === 'string' && spec.includes(value) ? value : null;
     if (spec.boolean) return value === true || value === 'true' ? true :
       (value === false || value === 'false' ? false : null);

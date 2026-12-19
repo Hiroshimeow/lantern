@@ -2,7 +2,7 @@
 
 Clicks, at desktop 1280x600 AND phone 390x844, with a real mouse:
   Options: Thumbnail framing, Folder mosaic, Items per page, Language,
-           Density, Check for updates, Update & restart
+           Check for updates, Update & restart
   Options action row: New (folder), New File, Preview, Terminal,
            Operations, + Ext
   Tree head: refresh, collapse-all, close (reopen hint / slide-over)
@@ -14,7 +14,8 @@ Clicks, at desktop 1280x600 AND phone 390x844, with a real mouse:
 
 Update endpoints are route-mocked (apply returns a mocked failure) so
 the click wiring is exercised without fetching git or restarting the
-fixture server. Prompt dialogs are answered with per-viewport names;
+fixture server. In-page questions are answered with per-viewport names
+(native dialogs are dismissed: they must not be needed);
 created folder/file/extension land only in the temp fixture root.
 Run: LANTERN_E2E=1 uv run --locked --with playwright python -m
      unittest tests.test_click_controls_reg_e2e -v
@@ -75,15 +76,8 @@ class ClickControlsRegE2E(unittest.TestCase):
         ctx = self.browser.new_context(viewport={"width": w, "height": h})
         self.addCleanup(ctx.close)
         p = ctx.new_page(); p.set_default_timeout(10000)
-        self.dialogs, self.answers, self.update_calls = [], [], {"check": 0, "apply": 0}
-
-        def on_dialog(d):
-            self.dialogs.append((d.type, d.message))
-            if d.type == "prompt":
-                d.accept(self.answers.pop(0) if self.answers else "")
-            else:
-                d.accept()
-        p.on("dialog", on_dialog)
+        self.dialogs, self.update_calls = [], {"check": 0, "apply": 0}
+        p.on("dialog", lambda d: (self.dialogs.append((d.type, d.message)), d.dismiss()))
 
         def on_update(route):
             url = route.request.url
@@ -126,6 +120,16 @@ class ClickControlsRegE2E(unittest.TestCase):
     def opt_action(self, p, onclick_prefix):
         self.open_options(p)
         p.locator(f'#optionsMenu .opt-actions button[onclick^="{onclick_prefix}"]').click()
+
+    def answer(self, p, text=None):
+        """Answer the in-page question (gallery_dialogs.js) with real input."""
+        dialog = p.locator("dialog.ask-dialog")
+        dialog.wait_for(state="visible")
+        self.assert_in_viewport(p, "dialog.ask-dialog", "REG-IN-PAGE-DIALOG")
+        if text is not None:
+            dialog.locator("input").fill(text)
+        dialog.locator(".btn.primary, .btn.danger").click()
+        dialog.wait_for(state="detached")
 
     def body_has(self, p, cls):
         return p.evaluate("(c) => document.body.classList.contains(c)", cls)
@@ -171,13 +175,12 @@ class ClickControlsRegE2E(unittest.TestCase):
         p.locator("#langSelect").select_option("en")
         p.wait_for_function("() => document.documentElement.lang === 'en'")
 
-    def click_options_density(self, p):
-        self.open_options(p)
-        # Density / icon size
-        p.locator("#densitySelect").click(); p.locator("#densitySelect").select_option("comfortable")
-        p.wait_for_function("() => document.body.classList.contains('density-comfortable')")
-        p.locator("#densitySelect").select_option("compact")
-        p.wait_for_function("() => document.body.classList.contains('density-compact')")
+    def click_options_views(self, p):
+        # Owner 2026-12-19: three Windows-like views replace Density and Gallery.
+        for view, cls in (("large", "view-large"), ("details", "view-details"), ("grid", "grid")):
+            self.open_options(p)
+            p.locator(f'#optionsMenu button[data-view="{view}"]').click()
+            p.wait_for_function("c => document.querySelector('#grid').classList.contains(c)", arg=cls)
 
     def click_options_check_update(self, p):
         self.open_options(p)
@@ -194,25 +197,25 @@ class ClickControlsRegE2E(unittest.TestCase):
             const a = r('#updateCheckBtn'), b = r('#updateApplyBtn');
             return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }""")
         self.assertFalse(overlap, "REG-OPTIONS-CHECK-UPDATE no overlap")
-        apply_btn.click()  # confirm dialog auto-accepted by handler
+        apply_btn.click()
+        self.answer(p)
         p.wait_for_function("() => document.querySelector('#updateStatus').textContent"
                             ".includes('Update failed')")
         self.assertEqual(self.update_calls["apply"], 1, "REG-OPTIONS-UPDATE hits apply API")
-        self.assertTrue(any(t == "confirm" for t, _ in self.dialogs),
-                        f"REG-OPTIONS-UPDATE confirm dialog {self.dialogs}")
+        self.assertEqual(self.dialogs, [], "REG-OPTIONS-UPDATE asks in the page")
         p.locator("#optionsCloseBtn").click()
         p.locator("#optionsMenu").wait_for(state="hidden")
 
     # ---------- Options action row ----------
     def click_opt_actions(self, p, tag):
         # New (folder)
-        self.answers.append(f"reg-folder-{tag}")
         self.opt_action(p, "mkdir()")
+        self.answer(p, f"reg-folder-{tag}")
         p.wait_for_selector(f'.card[data-rel="reg-folder-{tag}"]')
         self.assertTrue((self.root / f"reg-folder-{tag}").is_dir(), "REG-NEW-FOLDER created")
         # New File -> navigates to its editor; come back.
-        self.answers.append(f"reg-note-{tag}.txt")
         self.opt_action(p, "newFile()")
+        self.answer(p, f"reg-note-{tag}.txt")
         p.wait_for_function("(n) => location.href.includes(n)", arg=f"reg-note-{tag}")
         self.assertTrue((self.root / f"reg-note-{tag}.txt").is_file(), "REG-NEW-FILE created")
         p.goto(self.base + "/", wait_until="domcontentloaded")
@@ -241,12 +244,11 @@ class ClickControlsRegE2E(unittest.TestCase):
         p.locator("#operationsCloseBtn").click()
         p.locator("#operationsPanel").wait_for(state="hidden")
         # + Ext
-        self.answers.append(f"reg{tag}ext")
         self.opt_action(p, "addPreviewExtension()")
+        self.answer(p, f"reg{tag}ext")
         p.wait_for_function("(e) => document.body.innerText.includes('Added:') && "
                             "document.body.innerText.includes(e)", arg=f"reg{tag}ext")
-        prompts = [m for t, m in self.dialogs if t == "prompt"]
-        self.assertGreaterEqual(len(prompts), 3, f"REG-OPT-ACTIONS prompts {self.dialogs}")
+        self.assertEqual(self.dialogs, [], "REG-OPT-ACTIONS ask in the page")
 
     # ---------- Tree head ----------
     def click_tree_controls(self, p, phone):
@@ -476,7 +478,7 @@ class ClickControlsRegE2E(unittest.TestCase):
                 ("options-thumbnail", lambda p: self.click_options_thumb_mosaic(p)),
                 ("options-mosaic", lambda p: self.click_options_mosaic(p)),
                 ("options-items-language", lambda p: self.click_options_items_lang(p)),
-                ("options-density", lambda p: self.click_options_density(p)),
+                ("options-views", lambda p: self.click_options_views(p)),
                 ("options-check-update", lambda p: self.click_options_check_update(p)),
                 ("opt-actions", lambda p: self.click_opt_actions(p, tag)),
                 ("tree", lambda p: self.click_tree_controls(p, phone=(tag == "phone"))),

@@ -548,7 +548,7 @@
       'box-shadow:0 12px 32px rgba(0,0,0,.45)', 'font-size:14px',
     ].join(';');
     const label = document.createElement('span');
-    label.textContent = `${plan.kind === 'copy' ? 'Copy' : 'Move'} completed: ${plan.count} item${plan.count === 1 ? '' : 's'}`;
+    label.textContent = `${plan.kind === 'copy' ? 'Copied' : 'Moved'} ${plan.count} item${plan.count === 1 ? '' : 's'}`;
     const undo = document.createElement('button');
     undo.type = 'button';
     undo.textContent = 'Undo';
