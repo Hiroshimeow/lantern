@@ -1306,7 +1306,7 @@ class FilesRoutes:
           <option value="2">2 lvl</option>
           <option value="3">3 lvl</option>
         </select>
-        <input id="q" type="search" placeholder="Search files... (Ctrl+K)" aria-label="Search files" aria-keyshortcuts="Control+K">
+        <input id="q" type="search" placeholder="Search files... (/)" aria-label="Search files" aria-keyshortcuts="/">
         <span id="searchCount" class="search-count" role="status" aria-live="polite"></span>
         <button id="searchClearBtn" class="btn ghost icon-only hidden" onclick="clearSearchInput()" title="Clear search" aria-label="Clear search">✕</button>
       </div>

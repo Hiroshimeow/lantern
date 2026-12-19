@@ -387,8 +387,8 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         p.wait_for_timeout(600)
         list_reqs = []
         p.on("request", lambda r: list_reqs.append(r.url) if "/api/list" in r.url else None)
-        # Ctrl+K enters search mode, focused pane.
-        p.keyboard.press("Control+k")
+        # "/" enters search mode, focused pane (Ctrl+K is no longer intercepted; owner 2026-12-20).
+        p.keyboard.press("/")
         self.assertTrue(p.evaluate("() => document.activeElement?.id === 'q'"))
         list_reqs.clear()
         p.locator("#q").press_sequentially("alpha", delay=60)
@@ -429,7 +429,7 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         p2.locator('.card[data-rel="searchdir"] .card-main').click()
         p2.wait_for_selector('.card[data-rel="searchdir/alpha-one.txt"]', timeout=20000)
         p2.select_option("#recursiveDepth", "all")
-        p2.keyboard.press("Control+k")
+        p2.keyboard.press("/")
         p2.locator("#q").press_sequentially("inner", delay=40)
         p2.wait_for_selector('.card[data-rel="searchdir/sub/inner-alpha.txt"]', timeout=20000)
         self.assertIn("result", p2.locator("#searchCount").inner_text())

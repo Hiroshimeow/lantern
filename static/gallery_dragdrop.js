@@ -319,25 +319,9 @@
     if (splitFolder) {
       return { element: splitFolder, path: splitFolder.dataset.rel || '', kind: 'folder' };
     }
-    const tab = target.closest('.explorer-tab');
-    if (tab) {
-      const main = typeof tab.querySelector === 'function'
-        ? tab.querySelector('.explorer-tab-main')
-        : null;
-      const raw = tab.dataset?.path || main?.dataset?.path || main?.title || '';
-      if (String(raw).startsWith('/')) {
-        try {
-          return {
-            element: tab,
-            path: normalizePath(String(raw).slice(1), { allowRoot: true }),
-            kind: 'tab',
-          };
-        } catch (_) {
-          return null;
-        }
-      }
-      return null;
-    }
+    // A tab strip never receives a move: dropping there opens a new tab.
+    const strip = target.closest('.explorer-tabs-bar');
+    if (strip) return { element: strip, path: '', kind: 'open-tab' };
     const cardFolder = target.closest('.card[data-isdir="1"][data-rel]');
     if (cardFolder) {
       return { element: cardFolder, path: cardFolder.dataset.rel || '', kind: 'folder' };
@@ -372,12 +356,24 @@
     setDropHighlight(null);
   }
 
+  // The one move confirmation: touch drag, mouse drop, Move to... and Cut/Paste
+  // all pass here, so a stray drag never moves files silently.
+  async function confirmMove(paths, destination) {
+    const names = (paths || []).map(p => String(p).split('/').filter(Boolean).pop() || String(p));
+    const where = String(destination || '').replace(/^\/+|\/+$/g, '') || 'Root';
+    return Boolean(await window.LanternDialog.confirm(
+      `Move ${names.length} item${names.length === 1 ? '' : 's'} to ${where}?`,
+      { ok: window.LanternI18n?.t?.('move', 'Move') || 'Move', items: names },
+    ));
+  }
+
   async function submitTransfer(drop) {
     const operations = window.LanternOperations;
     if (!operations || typeof operations.submit !== 'function') {
       toast('Drag & drop error: File operation service unavailable');
       return null;
     }
+    if (drop.mode === 'move' && !await confirmMove(drop.paths, drop.destination)) return null;
     try {
       // Conflict policy stays "ask": the operations panel owns the
       // overwrite / rename / skip decision for every pane-to-pane drop.
@@ -578,18 +574,32 @@
     undoToastTimer = window.setTimeout(dismissUndoToast, 12000);
   }
 
+  function openDroppedInTabs(entries, strip) {
+    if (!entries?.length) return;
+    const pane = strip?.id === 'paneBTabStrip' ? 'B' : 'A';
+    window.dispatchEvent(new CustomEvent('lantern:open-dropped', { detail: { entries, pane } }));
+  }
+
   function installDelegatedDropTargets() {
     // Capture phase: claim folder-card (pane B) and tab drops before the
     // pane-grid handler can reinterpret them as the pane's current folder.
     const claim = event => {
       const destination = destinationForElement(event.target);
-      if (!destination || !['folder', 'tab'].includes(destination.kind)) return null;
+      if (!destination || !['folder', 'open-tab'].includes(destination.kind)) return null;
       if (destination.element.classList?.contains('card')) return null;
       return destination;
     };
     document.addEventListener('dragover', event => {
       const destination = claim(event);
       if (!destination) return;
+      if (destination.kind === 'open-tab') {
+        if (!activeEntries.length && !hasType(event.dataTransfer, MIME)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+        destination.element.classList.add('drop-open-tab');
+        return;
+      }
       const preview = inspectDrag(event, destination.path);
       if (!preview?.kind) return;
       event.preventDefault();
@@ -603,12 +613,21 @@
       const destination = claim(event);
       if (!destination) return;
       if (!event.relatedTarget || !destination.element.contains(event.relatedTarget)) {
+        destination.element.classList.remove('drop-open-tab');
         if (highlightedDropElement === destination.element) clearDropHighlight();
       }
     }, true);
     document.addEventListener('drop', event => {
       const destination = claim(event);
       if (!destination) return;
+      if (destination.kind === 'open-tab') {
+        destination.element.classList.remove('drop-open-tab');
+        if (!activeEntries.length && !hasType(event.dataTransfer, MIME)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openDroppedInTabs(readInternalEntries(event.dataTransfer), destination.element);
+        return;
+      }
       const drop = readDrop(event, destination.path);
       if (!drop?.kind) return;
       event.preventDefault();
@@ -622,7 +641,10 @@
         toast(`Drag & drop error: ${rejectedMessage(drop)}`);
       }
     }, true);
-    document.addEventListener('dragend', clearDropHighlight, true);
+    document.addEventListener('dragend', () => {
+      clearDropHighlight();
+      document.querySelectorAll('.drop-open-tab').forEach(el => el.classList.remove('drop-open-tab'));
+    }, true);
   }
 
   function installUndoListener() {
@@ -672,10 +694,21 @@
     const updateGhost = () => {
       if (!pending?.armed || !pending.ghost) return;
       pending.frame = 0;
-      pending.ghost.textContent = `${pending.copy ? 'Copy' : 'Move'} ${pending.entries.length} item${pending.entries.length === 1 ? '' : 's'}`;
       pending.ghost.style.transform = `translate(${pending.x + 14}px, ${pending.y + 14}px)`;
       const under = document.elementFromPoint(pending.x, pending.y);
       const destination = destinationForElement(under);
+      const count = `${pending.entries.length} item${pending.entries.length === 1 ? '' : 's'}`;
+      pending.ghost.textContent = destination?.kind === 'open-tab'
+        ? 'Open in new tab'
+        : `${pending.copy ? 'Copy' : 'Move'} ${count}`;
+      if (destination?.kind === 'open-tab') {
+        pending.openTab = destination;
+        pending.destination = null;
+        pending.preview = null;
+        setDropHighlight(destination.element);
+        return;
+      }
+      pending.openTab = null;
       const preview = destination
         ? prepareTransfer(pending.entries, destination.path, pending.copy ? 'copy' : 'move')
         : null;
@@ -751,10 +784,14 @@
       const wasArmed = pending.armed;
       const preview = pending.preview;
       const destination = pending.destination;
+      const openTab = pending.openTab;
+      const entries = pending.entries;
       cleanup();
       if (!wasArmed) return;
       suppressClickUntil = Date.now() + 500;
-      if (destination && preview?.accepted && preview.paths.length) {
+      if (openTab) {
+        openDroppedInTabs(entries, openTab.element);
+      } else if (destination && preview?.accepted && preview.paths.length) {
         void submitTransfer(preview);
       } else if (preview?.rejected?.length) {
         toast(`Drag & drop error: ${rejectedMessage(preview)}`);
@@ -801,6 +838,7 @@
     buildUndoPlan,
     purgeListingCaches,
     submitTransfer,
+    confirmMove,
     install,
   });
   install();

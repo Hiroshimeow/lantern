@@ -910,6 +910,13 @@
       canPreview: Boolean(item.preview || item.can_preview),
       trigger,
     };
+    // Preview on: the right-hand preview shows the file and the pane keeps its listing.
+    const card = Array.from(document.querySelectorAll('#splitPaneGrid .split-item[data-rel]'))
+      .find(el => el.dataset.rel === descriptor.rel);
+    if (card && window.LanternSidePreview?.show?.(card)) {
+      setActivePane('B', { focus: false });
+      return true;
+    }
     // Panel is panel: every file displays inside panel B.
     setActivePane('B', { focus: false });
     if (window.LanternPanes?.openInPanel) {

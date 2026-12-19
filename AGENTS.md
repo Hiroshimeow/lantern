@@ -23,6 +23,7 @@ Applies to every agent and contributor. Keep this file short; details live in `s
 5. Markdown has three modes: `Preview`, `Edit visually` (`createDocxHybridVisualEditor`), `Source` (CodeMirror 6). No Milkdown.
 6. LanternBot runs the native Pi TUI/PTY. Sessions use an opaque session ID; each `#bot` tab keeps its own provider/model. No new LAN quota enforcement without approval.
 7. Design drafts are in `specs/002-lantern-foundation/`, `specs/003-markdown-fidelity/`, `specs/004-pi-native-harness/`. They are DRAFT: gates and owner approval still apply.
+8. Keyboard: never intercept Ctrl+F or Ctrl+K. The browser's find must work in the gallery and in every file viewer (owner, 2026-12-20). Plain `/` opens the app's search.
 
 ## Release gate (owner, 2026-12-18)
 

@@ -151,7 +151,7 @@ class GalleryDragDropPaneTransferContracts(unittest.TestCase):
         # Pane B folder cards and explorer tabs are claimed in capture phase
         # before the pane-grid handler can retarget the drop.
         self.assertIn(".split-item[data-isdir=\"1\"][data-rel]", dragdrop)
-        self.assertIn("target.closest('.explorer-tab')", dragdrop)
+        self.assertIn("target.closest('.explorer-tabs-bar')", dragdrop)
         self.assertIn("document.addEventListener('dragover'", dragdrop)
         self.assertIn("document.addEventListener('drop'", dragdrop)
         # Conflict decisions stay with the operations panel.
@@ -211,7 +211,7 @@ assert.strictEqual(
 );
 assert.strictEqual(api.buildUndoPlan({ command: { kind: 'move', sources: [] }, result: {} }).count, 0);
 
-// Destination resolution: pane B folder card, then explorer tab title path.
+// Destination resolution: pane B folder card, then a tab strip (opens a tab, never moves).
 function fakeElement(map) {
   return {
     dataset: map.dataset || {},
@@ -226,12 +226,11 @@ let destination = api.destinationForElement(target);
 assert.strictEqual(destination.path, 'Docs/Sub');
 assert.strictEqual(destination.kind, 'folder');
 
-const tabMain = fakeElement({ title: '/Projects/Alpha' });
-const tab = fakeElement({ query: { '.explorer-tab-main': tabMain } });
-target = fakeElement({ closest: { '.explorer-tab': tab } });
+const strip = fakeElement({});
+target = fakeElement({ closest: { '.explorer-tabs-bar': strip } });
 destination = api.destinationForElement(target);
-assert.strictEqual(destination.path, 'Projects/Alpha');
-assert.strictEqual(destination.kind, 'tab');
+assert.strictEqual(destination.path, '');
+assert.strictEqual(destination.kind, 'open-tab');
 console.log('dragdrop-pane-ok');
 '''
         completed = subprocess.run(

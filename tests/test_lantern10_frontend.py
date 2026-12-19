@@ -91,7 +91,9 @@ class Lantern10Frontend(unittest.TestCase):
         app = read("static/gallery_app.js")
         assert "REG-SEARCH-MODE" in app
         assert "enterSearchMode" in app and "exitSearchMode" in app
-        assert "e.key.toLowerCase() === 'k'" in app
+        # Ctrl+K and Ctrl+F belong to the browser (owner 2026-12-20); "/" opens search.
+        assert "e.key.toLowerCase() === 'k'" not in app
+        assert "key === '/'" in app
         assert "searchLocalEligible" in app  # no refetch per keystroke
         assert "mark class=\"search-hit\"" in app or 'search-hit' in app
         assert 'id="searchCount"' in read("lantern/http/routes/files.py")

@@ -1478,6 +1478,18 @@
     });
   }
 
+  // Dropping on a tab strip opens folders as tabs and files as file tabs of that pane; it never moves anything.
+  window.addEventListener('lantern:open-dropped', event => {
+    const { entries = [], pane = 'A' } = event.detail || {};
+    const folders = entries.filter(e => e.isDir);
+    entries.filter(e => !e.isDir).forEach(entry => window.LanternPanes?.openInPanel?.(pane === 'B' ? 'B' : 'A', entry.path));
+    folders.forEach((entry, i) => {
+      const last = i === folders.length - 1;
+      if (pane === 'B') window.LanternPanes?.newBTab?.(entry.path);
+      else openExplorerTab(entry.path, { activate: last, focus: false });
+    });
+  });
+
   async function transferPathsToFolder(paths, destRel, mode = 'move') {
     const cleanDest = String(destRel || '').replace(/^\/+|\/+$/g, '');
     if (mode === 'move') {
@@ -1505,6 +1517,8 @@
       }
       return null;
     }
+    // A move can be an accidental touch drag: confirm it, listing what moves.
+    if (mode === 'move' && !await window.LanternDragDrop.confirmMove(filtered, cleanDest)) return null;
     try {
       if (!window.LanternOperations || typeof window.LanternOperations.submit !== 'function') {
         throw new Error('File operation service unavailable');
@@ -1769,6 +1783,7 @@
     if (state.previewPane && !state.listPreview) clearSidePreview();
   }
   function listCanPreview(card) { return cardCanQuickLook(card); }
+  const TEXT_PREVIEW_RE = /\.(md|markdown|txt|log|csv|tsv|json|jsonl|ya?ml|toml|ini|cfg|conf|env|xml|html?|css|js|jsx|ts|tsx|py|sh|bat|ps1|sql|rs|go|java|c|h|cpp|cs|rb|php)$/i;
   // Preview shows the one selected file of the focused pane.
   function syncSidePreview() {
     if (!state.previewPane || !sidePreview) return;
@@ -1794,24 +1809,34 @@
       body.innerHTML = `<div class="side-fit-bg" style="background-image:url('${url.replace(/'/g, '%27')}')"></div>`;
       const openBtn = document.createElement('button');
       openBtn.className = 'btn small';
-      openBtn.textContent = 'Open / Crop';
+      openBtn.textContent = '✂ Crop';
       openBtn.onclick = () => window.openPreview('image', url, name, rel);
       $('#sidePreviewActions')?.prepend(openBtn);
     } else if (kind === 'video') {
       body.innerHTML = `<div class="side-video-fit"><video class="side-video" src="${escHtml(url)}" controls preload="metadata" playsinline></video></div>`;
     } else if (kind === 'audio') {
       body.innerHTML = `<audio class="side-audio" src="${escHtml(url)}" controls preload="metadata"></audio>`;
-    } else if (card.dataset.preview === '1') {
-      body.innerHTML = `<iframe class="side-frame" src="${escHtml(previewUrl(rel))}"></iframe>`;
-    } else if (kind === 'text') {
+    } else if (kind === 'text' || TEXT_PREVIEW_RE.test(name)) {
+      // Text, Markdown and code show their source here: no iframe, so nothing can stay blank.
       body.innerHTML = '<pre class="side-text">Loading...</pre>';
       fetch(url, { headers: { Range: 'bytes=0-199999' } }).then(r => r.text()).then(txt => {
         if (state.listPreview !== rel) return;
         const pre = body.querySelector('pre');
         if (pre) pre.textContent = txt;
       }).catch(e => { body.textContent = t('previewError') + ': ' + e.message; });
+    } else if (card.dataset.preview === '1') {
+      body.innerHTML = `<iframe class="side-frame" src="${escHtml(previewUrl(rel))}"></iframe>`;
     }
   }
+
+  // Pane B uses the same right-hand preview: a file card is shown there while Preview is on.
+  window.LanternSidePreview = {
+    show(card) {
+      if (!state.previewPane || !card || !cardCanQuickLook(card)) return false;
+      renderListPreview(card);
+      return true;
+    },
+  };
 
   function stepSidePreview(delta) {
     const cards = $$(paneB() ? '#splitPaneGrid .split-item' : '.card[data-rel]').filter(listCanPreview);
@@ -1834,6 +1859,11 @@
     const url = item?.url || fileUrl(rel);
     if (kind === 'folder') {
       void navigateToFolder(rel);
+      return;
+    }
+    // Preview on: the preview pane shows the file and the listing stays put.
+    if (state.previewPane && cardCanQuickLook(card)) {
+      renderListPreview(card);
       return;
     }
     // Panel is panel: markdown/image/video/edit/file all display inside
@@ -2144,8 +2174,6 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); openAddressEditor(); return; }
     if (e.altKey && e.key.toLowerCase() === 'd') { e.preventDefault(); openAddressEditor(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); enterSearchMode(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); enterSearchMode(); return; }
     if (e.key === '/' && !isTypingTarget(document.activeElement)
         && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); enterSearchMode(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); window.LanternTree?.togglePane?.(); return; }
@@ -2461,7 +2489,7 @@
   }
 
   /* ---- REG-SEARCH-MODE (Duong 2026-12-17) ----
-   * Ctrl+K or / enters search (focused pane), scope Here/All/levels is
+   * "/" enters search (focused pane; Ctrl+F and Ctrl+K stay with the browser), scope Here/All/levels is
    * the existing recursive-depth select, typing is debounced and, when
    * the whole folder is already listed, filtered locally with NO
    * refetch per keystroke. Enter opens the first result, ArrowDown

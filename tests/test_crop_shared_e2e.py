@@ -240,7 +240,7 @@ class SharedCropBrowserE2E(unittest.TestCase):
             page.goto(self.base + "/Gallery2/", wait_until="domcontentloaded")
             page.locator('.card[data-rel="Gallery2/picture.png"]').wait_for(timeout=14000)
             # Toggle side preview if initially closed; clicking an image then
-            # uses existing side preview and its new Open / Crop action.
+            # uses existing side preview and its ✂ Crop action.
             page.evaluate("() => {if(!state.previewPane) togglePreviewPane();}")
             page.locator('.card[data-rel="Gallery2/picture.png"] .card-main').click()
             open_button = page.get_by_role("button", name="✂ Crop")

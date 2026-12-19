@@ -475,6 +475,8 @@
     const modal = qSel('#modal');
     if (!modal || !modal.classList.contains('show') || mediaState.cropActive) return false;
     if (e.key === 'Escape') { e.preventDefault(); closeModal(); return true; }
+    // Ctrl/Cmd/Alt combinations belong to the browser (Ctrl+F, Ctrl+K, ...).
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
     if (e.key === 'Tab') {
       const focusables = Array.from(modal.querySelectorAll('button:not([disabled]):not(.hidden), select:not([disabled]):not(.hidden), a[href], video, audio'))
         .filter(el => el.offsetParent !== null);

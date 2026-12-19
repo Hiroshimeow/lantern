@@ -472,6 +472,8 @@
           s.activePath = saved.activePath;
           s.focusedPath = saved.focusedPath;
         }
+        // The cached rows show the folder this pane was last in; the tree follows the pane's folder now.
+        void window.LanternTree?.syncToPath?.(panePath(pane));
         body.scrollTop = saved?.scrollTop || entry.scrollTop || 0;
         return;
       }
@@ -485,6 +487,7 @@
         s.activePath = cached.state.activePath;
         s.focusedPath = cached.state.focusedPath;
       }
+      void window.LanternTree?.syncToPath?.(panePath(pane));
       body.scrollTop = cached.state?.scrollTop || 0;
       treeDomCache.delete(pane);
       return;
@@ -657,19 +660,32 @@
    * (in the existing toolbar row) acts on the focused panel. A file tab
    * chip appears only when a file is explicitly opened; folder navigation
    * never creates a tab. */
-  const PANEL_CONTENT_KEY = 'lantern:panel-content:v1';
+  /* File tabs (owner 2026-12-20): each pane keeps an ordered list of file tabs,
+   * at most MAX_FILE_TABS. panelContent[pane] is the pane's active tab (the same
+   * object as in panelTabs[pane]). The pane has ONE viewer, re-rendered on a
+   * swap; a text tab's unsaved text is kept on the tab so a swap never loses it. */
+  const PANEL_TABS_KEY = 'lantern:panel-tabs:v2';
+  const LEGACY_PANEL_CONTENT_KEY = 'lantern:panel-content:v1';
+  const MAX_FILE_TABS = 8;
+  const TAB_KEYS = ['id', 'path', 'kind', 'mode', 'paneId', 'showing', 'leftAt', 'stepped', 'used'];
+  const panelTabs = { A: [], B: [] };
   const panelContent = { A: null, B: null };
   const panelHosts = {};
   let sharedToolbar = null;
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(PANEL_CONTENT_KEY) || 'null');
-    if (saved && typeof saved === 'object') {
-      for (const p of ['A', 'B']) if (saved[p]?.path) panelContent[p] = saved[p];
+  let tabSeq = 0;
+  let useSeq = 0;
+  const tabsOf = panel => panelTabs[panel === 'B' ? 'B' : 'A'];
+  // Writes v2; returns false when storage refuses (the caller keeps v1 then).
+  function savePanelContent() {
+    const out = { v: 2 };
+    for (const p of ['A', 'B']) {
+      out[p] = {
+        active: panelContent[p]?.id || null,
+        tabs: panelTabs[p].map(t => Object.fromEntries(TAB_KEYS.filter(k => t[k] !== undefined).map(k => [k, t[k]]))),
+      };
     }
-  } catch (_) {}
-  const savePanelContent = () => {
-    try { sessionStorage.setItem(PANEL_CONTENT_KEY, JSON.stringify(panelContent)); } catch (_) {}
-  };
+    try { sessionStorage.setItem(PANEL_TABS_KEY, JSON.stringify(out)); return true; } catch (_) { return false; }
+  }
   const extOf = p => (cleanPath(p).split('.').pop() || '').toLowerCase();
   function panelFileKind(path, hint) {
     const e = extOf(path);
@@ -683,6 +699,7 @@
     return hint && hint !== 'folder' ? hint : 'file';
   }
   const fileUrlFor = p => '/' + cleanPath(p).split('/').map(encodeURIComponent).join('/');
+  loadPanelTabs();
   function panelContainer(panel) {
     return panel === 'B' ? $('splitPaneB') : $('paneAContainer');
   }
@@ -700,28 +717,10 @@
         + '<audio class="panel-content-audio" controls hidden></audio>'
         + '<div class="panel-content-empty" hidden></div>';
       box.appendChild(host);
-      // The open file is a tab in the pane's own strip, right after the folder tabs.
+      // File tabs live in the pane's own strip, right after the folder tabs.
       const strip = box.querySelector('.explorer-tabs-bar');
-      const chip = document.createElement('div');
-      chip.className = 'explorer-tab panel-file-tab';
-      chip.hidden = true;
-      chip.innerHTML = '<button type="button" class="explorer-tab-main panel-file-tab-main" role="tab"><span class="explorer-tab-icon" aria-hidden="true"></span><span class="explorer-tab-label"></span></button>'
-        + '<button type="button" class="explorer-tab-inline-close panel-file-tab-close">\u2715</button>';
-      chip.querySelector('.panel-file-tab-main').addEventListener('click', () => showPanelContent(panel, true));
-      chip.querySelector('.panel-file-tab-close').addEventListener('click', () => closePanelContent(panel));
-      chip.addEventListener('auxclick', ev => { if (ev.button === 1) { ev.preventDefault(); closePanelContent(panel); } });
-      chip.draggable = true;
-      chip.addEventListener('dragstart', ev => {
-        const cur = panelContent[panel];
-        if (!cur) return;
-        ev.dataTransfer?.setData('application/x-lantern-pane-file',
-          JSON.stringify({ path: cur.path, kind: cur.kind, mode: cur.mode, from: panel }));
-        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copyMove';
-      });
-      const anchor = strip?.querySelector('.explorer-tab-select');
-      if (strip) strip.insertBefore(chip, anchor || null);
       panelHosts[panel] = {
-        host, chip,
+        host, strip,
         frame: host.querySelector('iframe'),
         img: host.querySelector('img'),
         video: host.querySelector('video'),
@@ -742,9 +741,11 @@
           const mark = () => activatePane(panel);
           frame.contentWindow?.addEventListener('focus', mark);
           doc?.addEventListener('pointerdown', mark, { passive: true });
+          frame.dataset.loadedSrc = frame.dataset.src || '';
           // Restore per-panel MD mode after (re)load.
           const cur = panelContent[panel];
           applyMdLock(panel);
+          if (cur?.kind === 'text' && frame.dataset.loadedSrc === textSrcOf(cur)) bindTextTab(panel, cur, doc);
           if (cur?.kind === 'markdown' && cur.mode && cur.mode !== 'preview') {
             doc?.querySelector('[data-action="' + (cur.mode === 'visual' ? 'visual-edit' : 'mode-source') + '"]')?.click();
           }
@@ -780,21 +781,12 @@
     const rec = panelHosts[panel];
     const cur = panelContent[panel];
     if (!rec) return;
+    renderFileChips(panel);
     if (!cur) {
-      rec.host.hidden = true; rec.chip.hidden = true;
+      rec.host.hidden = true;
       setPanelListingVisible(panel, true);
       return;
     }
-    rec.chip.hidden = false;
-    const name = titleOf(cur.path);
-    rec.chip.querySelector('.explorer-tab-icon').textContent = cur.kind === 'image' ? '\u{1F5BC}' : cur.kind === 'video' ? '\u{1F3AC}' : '\u{1F4C4}';
-    rec.chip.querySelector('.explorer-tab-label').textContent = name;
-    rec.chip.title = '/' + cur.path + ' (drag to the other panel to open it there)';
-    rec.chip.querySelector('.panel-file-tab-main').setAttribute('aria-selected', String(cur.showing !== false));
-    rec.chip.querySelector('.panel-file-tab-main').setAttribute('aria-label', 'File ' + name);
-    const closeBtn = rec.chip.querySelector('.panel-file-tab-close');
-    closeBtn.title = 'Close ' + name; closeBtn.setAttribute('aria-label', 'Close ' + name);
-    rec.chip.classList.toggle('active', cur.showing !== false);
     if (cur.showing === false) {
       rec.host.hidden = true;
       setPanelListingVisible(panel, true);
@@ -804,7 +796,11 @@
     rec.host.hidden = false;
     const url = fileUrlFor(cur.path);
     const showOnly = el => [rec.frame, rec.img, rec.video, rec.audio, rec.empty]
-      .forEach(x => { x.hidden = x !== el; });
+      .forEach(x => {
+        x.hidden = x !== el;
+        // A hidden player must not keep playing sound from the previous tab.
+        if (x.hidden && (x === rec.video || x === rec.audio)) x.pause();
+      });
     if (cur.kind === 'image') {
       showOnly(rec.img);
       if (rec.img.dataset.path !== cur.path) { rec.img.src = url + (cur.stepped ? '' : '?v=' + Date.now()); rec.img.dataset.path = cur.path; }
@@ -871,6 +867,9 @@
   function replaceFile(panel, path) {
     const cur = panelContent[panel];
     if (!cur) return;
+    // Stepping onto a file another tab already shows: that tab would be a duplicate. Media never holds edits.
+    const dup = tabsOf(panel).find(t => t !== cur && t.path === path);
+    if (dup) removeFileTab(panel, dup);
     cur.path = path; cur.stepped = true;
     savePanelContent();
     const state = window.history.state;
@@ -993,34 +992,279 @@
       : decodeURIComponent((window.LanternBase ? window.LanternBase.pathname() : location.pathname));
     return handled && cleanPath(path) === panePath('A');
   }
+  // Opens a file as a tab in the pane. An open tab for the same path is reused.
+  // Returns false when the file cannot be opened; when the pane is full and an
+  // unsaved text tab must be asked about, the open finishes after the answer.
   function openInPanel(panel, path, options = {}) {
     const clean = cleanPath(path);
     if (!clean) return false;
     buildPanelHosts();
     const target = panel === 'B' ? 'B' : 'A';
-    panelContent[target] = {
-      path: clean,
-      kind: panelFileKind(clean, options.kind),
-      mode: options.mode || panelContent[target]?.mode || 'preview',
-      showing: true,
-    };
-    if (panelContent[target].kind !== 'markdown') panelContent[target].mode = 'preview';
     // Explicit open revalidates media (external overwrite must show).
     if (panelHosts[target]?.img) panelHosts[target].img.dataset.path = '';
-    return showPanelContent(target, true);
+    const existing = tabsOf(target).find(t => t.path === clean);
+    if (existing) {
+      existing.kind = panelFileKind(clean, options.kind);
+      const modeChanged = existing.kind === 'markdown' && Boolean(options.mode) && options.mode !== existing.mode;
+      if (existing.kind === 'markdown' && options.mode) existing.mode = options.mode;
+      if (existing.kind !== 'markdown') existing.mode = 'preview';
+      const shown = selectFileTab(target, existing);
+      // The tab's page is reused (no reload), so a new mode is applied to it here.
+      if (modeChanged) applyMarkdownMode(target);
+      return shown;
+    }
+    const room = makeRoom(target);
+    if (room === true) return addFileTab(target, clean, options);
+    if (room === false) return false;
+    void room.then(ok => { if (ok) addFileTab(target, clean, options); });
+    return true;
+  }
+  function applyMarkdownMode(panel) {
+    const tab = panelContent[panel];
+    if (!tab || tab.kind !== 'markdown' || !tab.mode || tab.mode === 'preview') return;
+    try {
+      panelHosts[panel]?.frame?.contentDocument
+        ?.querySelector('[data-action="' + (tab.mode === 'visual' ? 'visual-edit' : 'mode-source') + '"]')?.click();
+    } catch (_) {}
+  }
+  function addFileTab(panel, clean, options) {
+    const prev = panelContent[panel];
+    const tab = {
+      id: 't' + (++tabSeq),
+      path: clean,
+      kind: panelFileKind(clean, options.kind),
+      mode: options.mode || prev?.mode || 'preview',
+      showing: true,
+      used: 0,
+    };
+    if (tab.kind !== 'markdown') tab.mode = 'preview';
+    tabsOf(panel).push(tab);
+    setActiveTab(panel, tab);
+    return showPanelContent(panel, true);
+  }
+  function selectFileTab(panel, tab) {
+    setActiveTab(panel, tab);
+    return showPanelContent(panel, true);
+  }
+  function setActiveTab(panel, tab) {
+    const prev = panelContent[panel];
+    if (prev === tab) return;
+    // Keep the text the previous tab's editor holds, so coming back restores it.
+    if (prev) { const draft = draftOf(panel, prev); if (draft !== null) prev.draft = draft; }
+    panelContent[panel] = tab;
+    tab.used = ++useSeq;
+  }
+  // Closing the active tab moves to its right neighbour, then its left one.
+  // The pane goes back to its folder listing when no tab is left.
+  function removeFileTab(panel, tab) {
+    const list = tabsOf(panel);
+    const i = list.indexOf(tab);
+    if (i < 0) return;
+    const wasActive = panelContent[panel] === tab;
+    list.splice(i, 1);
+    tab.draft = undefined;
+    if (!wasActive) { savePanelContent(); renderFileChips(panel); syncSharedToolbar(); return; }
+    const next = list[i] || list[i - 1] || null;
+    if (!next) {
+      clearPanelHost(panel);
+      panelContent[panel] = null;
+      savePanelContent();
+      renderPanelContent(panel);
+      dropFileEntry(panel);
+    } else {
+      panelContent[panel] = next;
+      next.used = ++useSeq;
+      next.showing = true;
+      next.leftAt = '';
+      savePanelContent();
+      renderPanelContent(panel);
+      pushFileEntry(panel);
+    }
+    syncSharedToolbar();
+    syncFileNav();
+  }
+  // Room for one more tab: clean inactive tabs go first (least recently used),
+  // then unsaved ones, which are asked about. true / false / Promise<boolean>.
+  function makeRoom(panel) {
+    const tabs = tabsOf(panel);
+    if (tabs.length < MAX_FILE_TABS) return true;
+    const candidates = tabs.filter(t => t !== panelContent[panel])
+      .sort((a, b) => (Number(isDirtyTab(panel, a)) - Number(isDirtyTab(panel, b))) || ((a.used || 0) - (b.used || 0)));
+    const victim = candidates[0];
+    if (!victim) return false;
+    if (!isDirtyTab(panel, victim)) { removeFileTab(panel, victim); return true; }
+    return closeFileTab(panel, victim);
+  }
+  // Resolves true when the tab may close: clean, discarded, or saved.
+  async function closeFileTab(panel, tab) {
+    if (isDirtyTab(panel, tab) && !(await resolveDirtyTab(panel, tab))) return false;
+    removeFileTab(panel, tab);
+    return true;
   }
   function closePanelContent(panel) {
     const target = panel === 'B' ? 'B' : 'A';
-    const rec = panelHosts[target];
+    const cur = panelContent[target];
+    if (!cur) return false;
+    void closeFileTab(target, cur);
+    return true;
+  }
+  function clearPanelHost(panel) {
+    const rec = panelHosts[panel];
     if (rec?.video) { rec.video.pause(); rec.video.removeAttribute('src'); rec.video.dataset.path = ''; }
     if (rec?.audio) { rec.audio.pause(); rec.audio.removeAttribute('src'); rec.audio.dataset.path = ''; }
-    if (rec?.frame) { rec.frame.removeAttribute('src'); rec.frame.dataset.src = ''; }
-    panelContent[target] = null;
-    savePanelContent();
-    renderPanelContent(target);
-    syncSharedToolbar();
-    syncFileNav();
-    return true;
+    if (rec?.frame) { rec.frame.removeAttribute('src'); rec.frame.dataset.src = ''; rec.frame.dataset.loadedSrc = ''; }
+  }
+
+  /* Unsaved text: the editor's text compared with the text the file had when
+   * its page loaded (or was last saved). */
+  const textSrcOf = tab => fileUrlFor(tab.path) + '?edit=1&embedded=1';
+  function liveText(panel, tab) {
+    const rec = panelHosts[panel];
+    if (panelContent[panel] !== tab || !rec || rec.frame.dataset.src !== textSrcOf(tab)) return null;
+    try { return rec.frame.contentDocument?.getElementById('editarea')?.value ?? null; } catch (_) { return null; }
+  }
+  function draftOf(panel, tab) {
+    if (tab.kind !== 'text') return null;
+    const live = liveText(panel, tab);
+    if (live !== null) return live;
+    return typeof tab.draft === 'string' ? tab.draft : null;
+  }
+  function isDirtyTab(panel, tab) {
+    const draft = draftOf(panel, tab);
+    return draft !== null && typeof tab.baseline === 'string' && draft !== tab.baseline;
+  }
+  // Called on each (re)load of a text tab: restores its kept text and tracks saves.
+  function bindTextTab(panel, tab, doc) {
+    const editor = doc?.getElementById('editarea');
+    if (!editor) return;
+    tab.baseline = editor.value;
+    if (typeof tab.draft === 'string') editor.value = tab.draft;
+    const status = doc.getElementById('saveStatus');
+    if (status && window.MutationObserver) {
+      new MutationObserver(() => { if (status.textContent === 'Saved') tab.baseline = editor.value; })
+        .observe(status, { childList: true, characterData: true, subtree: true });
+    }
+  }
+  function waitForTextTab(panel, tab) {
+    const rec = panelHosts[panel];
+    const src = textSrcOf(tab);
+    return new Promise(resolve => {
+      if (rec.frame.dataset.loadedSrc === src && rec.frame.contentDocument?.getElementById('editarea')) { resolve(); return; }
+      const onLoad = () => {
+        if (rec.frame.dataset.loadedSrc !== src) return;
+        rec.frame.removeEventListener('load', onLoad);
+        resolve();
+      };
+      rec.frame.addEventListener('load', onLoad);
+    });
+  }
+  async function saveTextTab(panel, tab) {
+    selectFileTab(panel, tab);
+    await waitForTextTab(panel, tab);
+    const win = panelHosts[panel]?.frame?.contentWindow;
+    if (typeof win?.saveEdit !== 'function') return false;
+    await win.saveEdit();
+    return panelHosts[panel].frame.contentDocument?.getElementById('saveStatus')?.textContent === 'Saved';
+  }
+  // Save / Discard / Cancel. Resolves true when the tab may leave the pane.
+  async function resolveDirtyTab(panel, tab) {
+    const dialog = window.LanternDialog;
+    if (!dialog?.choose) return false;
+    const choice = await dialog.choose(`"${titleOf(tab.path)}" has unsaved changes.`, [
+      { label: 'Save', value: 'save', kind: 'primary' },
+      { label: 'Discard', value: 'discard', kind: 'danger' },
+      { label: 'Cancel', value: 'cancel' },
+    ]);
+    if (choice?.value === 'discard') return true;
+    if (choice?.value !== 'save') return false;
+    return saveTextTab(panel, tab);
+  }
+  // One chip per file tab, after the folder tabs; rebuilt on every change.
+  function renderFileChips(panel) {
+    const strip = panelHosts[panel]?.strip;
+    if (!strip) return;
+    strip.querySelectorAll('.panel-file-tab').forEach(el => el.remove());
+    const anchor = strip.querySelector('.explorer-tab-select');
+    let activeChip = null;
+    for (const tab of tabsOf(panel)) {
+      const chip = makeFileChip(panel, tab);
+      strip.insertBefore(chip, anchor || null);
+      if (panelContent[panel] === tab) activeChip = chip;
+    }
+    // The strip scrolls sideways on narrow screens: keep the active file tab in view.
+    if (activeChip && strip.scrollWidth > strip.clientWidth) {
+      const s = strip.getBoundingClientRect(), c = activeChip.getBoundingClientRect();
+      if (c.left < s.left) strip.scrollLeft -= s.left - c.left;
+      else if (c.right > s.right) strip.scrollLeft += c.right - s.right;
+    }
+  }
+  function makeFileChip(panel, tab) {
+    const chip = document.createElement('div');
+    chip.className = 'explorer-tab panel-file-tab';
+    chip.dataset.tabId = tab.id;
+    chip.innerHTML = '<button type="button" class="explorer-tab-main panel-file-tab-main" role="tab"><span class="explorer-tab-icon" aria-hidden="true"></span><span class="explorer-tab-label"></span></button>'
+      + '<button type="button" class="explorer-tab-inline-close panel-file-tab-close">\u2715</button>';
+    const name = titleOf(tab.path);
+    const active = panelContent[panel] === tab && tab.showing !== false;
+    chip.querySelector('.explorer-tab-icon').textContent = tab.kind === 'image' ? '\u{1F5BC}' : tab.kind === 'video' ? '\u{1F3AC}' : '\u{1F4C4}';
+    chip.querySelector('.explorer-tab-label').textContent = name;
+    chip.title = '/' + tab.path + ' (drag to the other panel to open it there)';
+    chip.classList.toggle('active', active);
+    const main = chip.querySelector('.panel-file-tab-main');
+    main.setAttribute('aria-selected', String(active));
+    main.setAttribute('aria-label', 'File ' + name);
+    const closeBtn = chip.querySelector('.panel-file-tab-close');
+    closeBtn.title = 'Close ' + name; closeBtn.setAttribute('aria-label', 'Close ' + name);
+    main.addEventListener('click', () => selectFileTab(panel, tab));
+    closeBtn.addEventListener('click', ev => { ev.stopPropagation(); void closeFileTab(panel, tab); });
+    chip.addEventListener('auxclick', ev => { if (ev.button === 1) { ev.preventDefault(); void closeFileTab(panel, tab); } });
+    chip.draggable = true;
+    chip.addEventListener('dragstart', ev => {
+      ev.dataTransfer?.setData('application/x-lantern-pane-file',
+        JSON.stringify({ path: tab.path, kind: tab.kind, mode: tab.mode, from: panel }));
+      if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copyMove';
+    });
+    return chip;
+  }
+  // Restores the saved tabs of both panes. v1 (one file per pane) becomes one tab;
+  // v1 is removed only after v2 was written.
+  function loadPanelTabs() {
+    let v2 = null, legacy = null;
+    try { v2 = JSON.parse(sessionStorage.getItem(PANEL_TABS_KEY) || 'null'); } catch (_) {}
+    if (!v2 || typeof v2 !== 'object') {
+      try { legacy = JSON.parse(sessionStorage.getItem(LEGACY_PANEL_CONTENT_KEY) || 'null'); } catch (_) {}
+    }
+    let migrated = false;
+    for (const p of ['A', 'B']) {
+      let raws = [], activeId = null;
+      if (v2 && Array.isArray(v2[p]?.tabs)) { raws = v2[p].tabs; activeId = v2[p].active || null; }
+      else if (legacy && typeof legacy[p]?.path === 'string') { raws = [legacy[p]]; migrated = true; }
+      const tabs = [];
+      for (const raw of raws.slice(0, MAX_FILE_TABS)) {
+        const clean = typeof raw?.path === 'string' ? cleanPath(raw.path) : '';
+        if (!clean || tabs.some(t => t.path === clean)) continue;
+        const kind = panelFileKind(clean, typeof raw.kind === 'string' ? raw.kind : undefined);
+        const savedId = typeof raw.id === 'string' && /^t\d+$/.test(raw.id) ? raw.id : null;
+        const tab = {
+          id: savedId || 't' + (++tabSeq),
+          path: clean,
+          kind,
+          mode: kind === 'markdown' && typeof raw.mode === 'string' ? raw.mode : 'preview',
+          paneId: typeof raw.paneId === 'string' ? raw.paneId : undefined,
+          showing: raw.showing !== false,
+          leftAt: typeof raw.leftAt === 'string' ? raw.leftAt : '',
+          stepped: Boolean(raw.stepped),
+          used: Number(raw.used) || 0,
+        };
+        if (savedId) tabSeq = Math.max(tabSeq, Number(savedId.slice(1)));
+        useSeq = Math.max(useSeq, tab.used);
+        tabs.push(tab);
+      }
+      panelTabs[p] = tabs;
+      if (migrated && legacy?.[p]?.path) panelContent[p] = tabs[0] || null;
+      else panelContent[p] = tabs.find(t => t.id === activeId) || null;
+    }
+    if (migrated && savePanelContent()) { try { sessionStorage.removeItem(LEGACY_PANEL_CONTENT_KEY); } catch (_) {} }
   }
   function showFolderInPanel(panel) {
     const target = panel === 'B' ? 'B' : 'A';
@@ -1346,6 +1590,7 @@
     openInPanel, closePanelContent, showFolderInPanel, newBTab, syncPaneANav, stepPaneMedia, mediaSequence,
     fileShowing, canReopenFile, fileBack, fileForward, hideFile, handleHistory, whenReleased,
     panelContent: () => JSON.parse(JSON.stringify(panelContent)),
+    fileTabs: () => JSON.parse(JSON.stringify({ A: panelTabs.A.map(t => ({ ...t, draft: undefined })), B: panelTabs.B.map(t => ({ ...t, draft: undefined })) })),
     caches: { treeDomCache, listingDomCache, tabStateCache, mdStateCache },
     timings, _test: { LruCache, dragMode, mdPairPlan },
   };

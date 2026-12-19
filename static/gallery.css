@@ -1838,7 +1838,7 @@ img.lazy-loaded{opacity:1}
   .mobile-search-bar .btn{min-width:44px;min-height:44px}
   .explorer-tab-select{min-height:44px;height:44px}
   .explorer-tab-action{min-width:44px!important;min-height:44px!important;height:44px!important}
-  .lantern-pane-head .explorer-tab-main,.lantern-pane-head .pane-tab{min-height:44px!important;height:44px!important}
+  .lantern-pane-head .explorer-tab-main,.lantern-pane-head .pane-tab{min-height:34px!important;height:34px!important}
   #grid,#splitPaneGrid{padding-bottom:calc(88px + env(safe-area-inset-bottom));scroll-padding-bottom:88px}
   .status-bar{padding-bottom:max(2px,env(safe-area-inset-bottom));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
   .panel-shared-toolbar{height:52px;padding:4px max(6px,env(safe-area-inset-right)) 4px max(6px,env(safe-area-inset-left));scroll-padding-inline:8px}
@@ -1897,7 +1897,7 @@ body.split-panes-open #paneAContainer{padding:0!important}
 /* REG-PANE-SYMMETRY: the tab strips are the same component in both panes,
    the only folder navigation in split mode is each pane's own row, and the
    item count lives in the shared status line (footer only for Load more). */
-.lantern-pane-head .explorer-tabs-bar{flex:1 1 auto;min-width:0;gap:6px;border-top:0;background:none;overflow:hidden}
+.lantern-pane-head .explorer-tabs-bar{flex:1 1 auto;min-width:0;gap:6px;border-top:0;background:none;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 .lantern-pane-head .pane-tab{padding:0;font-size:12px}
 .lantern-pane-head .pane-tab.active{background:linear-gradient(180deg,rgba(104,227,122,.14),rgba(125,180,255,.08));color:var(--text)}
 .lantern-pane-head .panel-file-tab{padding:0 10px;flex:0 1 auto;min-width:64px;max-width:220px;overflow:hidden;text-overflow:ellipsis;border-radius:8px}
@@ -1928,6 +1928,8 @@ body:has(#mobileSearchBar:not(.hidden)) #mobileSearchBtn{display:none!important}
   .selection-bar .mobile-sel-count{flex:1 0 auto}
   /* Back / Forward / Up without another row: in front of the tabs. */
   body:not(.split-panes-open) .pane-head-nav{display:inline-flex;gap:4px;flex:0 0 auto}
+  /* Owner 2026-12-20: Back lives in the row of tabs (its ← arrow), not in the breadcrumb. */
+  .crumbs a.crumb-back{display:none!important}
   .lantern-pane-head .pane-head-nav .btn,.lantern-pane-head .explorer-tab-action{min-width:44px!important;width:44px;min-height:44px!important;height:44px!important;padding:0!important}
   .pane-nav-row .pane-a-parent,.split-pane-head .pane-a-parent{display:none!important} /* the arrow stays */
   body.split-panes-open .pane-nav-row .btn,body.split-panes-open .split-pane-head .btn{width:44px;min-width:40px;height:44px;min-height:44px}
@@ -2066,12 +2068,13 @@ body.split-panes-open #subToolbar #panelSharedLabel { display: none; }
    for phones, where the tab list is a select and has no per-tab x. */
 @media (min-width: 901px) { .explorer-tab-close-current { display: none !important; } }
 @media (max-width: 900px) {
-  .lantern-pane-head .explorer-tab.panel-file-tab { height: 44px; flex: 0 1 150px; min-width: 88px; }
+  .lantern-pane-head .explorer-tab.panel-file-tab { height: 44px; flex: 0 1 150px; min-width: 120px; }
   .lantern-pane-head .panel-file-tab .explorer-tab-main { height: 100%; min-height: 0 !important; }
   .lantern-pane-head .panel-file-tab .explorer-tab-inline-close { flex: 0 0 36px; width: 36px; height: 36px; }
 }
 @media (max-width: 900px) {
-  .lantern-pane-head .explorer-tab.panel-file-tab { flex: 1 1 150px; max-width: none; }
+  /* Never squeezed below a readable width: extra file tabs scroll sideways in the strip. */
+  .lantern-pane-head .explorer-tab.panel-file-tab { flex: 1 0 120px; max-width: none; }
   .lantern-pane-head .panel-file-tab:not([hidden]) ~ .explorer-tab-select { flex: 0 1 96px; min-width: 56px; }
 }
 /* The strip-level close would be mistaken for closing the open file; the file tab has its own x. */
@@ -2133,3 +2136,5 @@ body.split-panes-open #subToolbar #panelSharedLabel { display: none; }
 .grid.view-details :is(.name, .split-name) { font-weight: 400; font-size: 13px; }
 .group-head { display: none; }
 .grid.view-details .group-head { display: block; flex: 0 0 auto; padding: 12px 10px 5px; color: var(--accent2); font-size: 13px; font-weight: 600; }
+
+.explorer-tabs-bar.drop-open-tab{outline:2px dashed var(--accent2,#7db4ff);outline-offset:-2px}

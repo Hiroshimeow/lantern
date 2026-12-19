@@ -3217,6 +3217,13 @@
   };
 
   // v9.22 Zero-Milkdown Hybrid Option 1 + Option 3 DOCX-Style Visual Editor
+  // CodeMirror binds Ctrl/Cmd+F to its own search panel. Stop that key before the editor
+  // sees it (no preventDefault), so the browser's find works in the source editor too.
+  function keepBrowserFind(host) {
+    host?.addEventListener('keydown', ev => {
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'f') ev.stopPropagation();
+    }, true);
+  }
   async function createDocxHybridVisualEditor(editorHost, initialMarkdown, onChanged, docPath, onStatus) {
     ensureShellStyle();
     editorHost.textContent = '';
@@ -4292,6 +4299,7 @@
           view.sourceHost, contents, changed, actionHunk,
           {acknowledgedText: view.ackedText}
         );
+        keepBrowserFind(view.sourceHost);
       }
       const converted = getEditorText();
       const safeRoundtrip = cleanLineEndings(converted) === cleanLineEndings(contents);
@@ -4803,6 +4811,7 @@
           view.sourceHost, contents, changed, actionHunk,
           {acknowledgedText: view.ackedText}
         );
+        keepBrowserFind(view.sourceHost);
       }
       view.mode = kind;
       const restoredDraft = contents !== doc.content;

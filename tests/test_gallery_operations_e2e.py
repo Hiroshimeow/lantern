@@ -213,6 +213,10 @@ class GalleryOperationsE2E(unittest.TestCase):
         with self.page.expect_response(lambda r: r.url.endswith("/api/operations/move")
                                        and r.request.method == "POST") as info:
             self.page.keyboard.press("Control+v")
+            # A move asks first (owner 2026-12-20): confirm it in the page.
+            ask = self.page.locator("dialog.ask-dialog")
+            ask.wait_for()
+            ask.locator(".btn.primary").click()
         response = info.value
         self.assertEqual(response.status, 202, response.text())
         operation = response.json()["operation"]

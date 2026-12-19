@@ -757,6 +757,8 @@
           this.blockWrap=match?{prefix:match[1],suffix:match[3]}:{prefix:'',suffix:''};
           const lib=await this.loadLargeBlockEditor();
           this.largeEditor=lib.createBlockEditor(codeHost,match?match[2]:content,()=>this.changed(generation));
+          // Ctrl/Cmd+F stays with the browser: stop CodeMirror's own search key before it runs.
+          codeHost.addEventListener('keydown',ev=>{if((ev.ctrlKey||ev.metaKey)&&!ev.altKey&&ev.key.toLowerCase()==='f')ev.stopPropagation();},true);
           this.status('Large block: CodeMirror viewport rendering enabled.','warn');
         } else {
           const visualContent=typeof globalThis.LanternPrepareVisualMarkdown==='function'
