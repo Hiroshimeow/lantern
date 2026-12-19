@@ -298,12 +298,25 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         self.assertTrue(focused, "diff render must not steal focus")
         self.assertIn("UNDOTOKEN", fr.evaluate("() => document.body.innerText"))
         fr.evaluate("() => document.querySelector('.md-docx-surface p')?.click()")
+        # Effective text only: the diff layer keeps a struck-through ghost of
+        # removed words for ~1 s, which is display, not content. Poll instead
+        # of sleeping so a loaded machine cannot flip the result.
+        def effective():
+            return fr.evaluate("""() => {
+              const c = document.querySelector('.md-docx-surface').cloneNode(true);
+              c.querySelectorAll('.md-diff-word-del, [data-md-diff-ghost], .md-preview-deletion, .md-hunk-actions')
+                .forEach(e => e.remove());
+              return c.textContent; }""")
+        def wait_token(present):
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if ("UNDOTOKEN" in effective()) == present: return True
+                p.wait_for_timeout(100)
+            return False
         p.keyboard.press("Control+z")
-        p.wait_for_timeout(1500)
-        self.assertNotIn("UNDOTOKEN", fr.evaluate("() => document.body.innerText"))
+        self.assertTrue(wait_token(False), "Ctrl+Z must remove UNDOTOKEN")
         p.keyboard.press("Control+y")
-        p.wait_for_timeout(1500)
-        self.assertIn("UNDOTOKEN", fr.evaluate("() => document.body.innerText"))
+        self.assertTrue(wait_token(True), "Ctrl+Y must bring UNDOTOKEN back")
 
     # REG-HUNK-ANCHORED + REG-CHANGE-NAV (AI edit stays green pending)
     def test_reg_hunk_anchored_change_nav(self):

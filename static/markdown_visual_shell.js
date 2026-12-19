@@ -674,7 +674,10 @@
   try { docChannel = new BroadcastChannel('lantern-md-doc:' + path); } catch (_) {}
   const broadcastDoc = text => {
     if (!docChannel || view.applyingRemote) return;
-    try { docChannel.postMessage({ type: 'doc-text', path, text: String(text ?? ''), from: paneInstanceId || 'main', at: Date.now() }); } catch (_) {}
+    // `base` = the text this pane last agreed with the server on. A receiver must
+    // merge against it, never adopt `text` wholesale: a pane still holding an
+    // older copy would otherwise revert a change another pane already saved.
+    try { docChannel.postMessage({ type: 'doc-text', path, text: String(text ?? ''), base: String(view.ackedText ?? ''), from: paneInstanceId || 'main', at: Date.now() }); } catch (_) {}
   };
   const queueBroadcast = () => {
     clearTimeout(view.broadcastTimer);
@@ -687,12 +690,28 @@
       const msg = ev.data || {};
       if (msg.type !== 'doc-text' || msg.path !== path || msg.from === (paneInstanceId || 'main')) return;
       if (typeof msg.text !== 'string' || view.loading || view.saving) return;
+      // Never discard a block the user is typing in: hold the other panel's
+      // text until the edit is committed, then merge it against the result.
+      if (view.instance?.isEditing?.()) {
+        view.pendingRemoteMsg = msg;
+        clearTimeout(view.remoteRetryTimer);
+        view.remoteRetryTimer = setTimeout(function retry() {
+          if (!view.pendingRemoteMsg) return;
+          if (view.instance?.isEditing?.()) { view.remoteRetryTimer = setTimeout(retry, 400); return; }
+          const held = view.pendingRemoteMsg; view.pendingRemoteMsg = null;
+          void docChannel.onmessage({ data: held });
+        }, 400);
+        return;
+      }
       const local = view.active && view.instance ? getEditorText() : (view.ackedText || '');
       if (cleanLineEndings(local) === cleanLineEndings(msg.text)) return;
       let next = msg.text;
       const locallyEdited = view.active && view.instance && !matchesLastSaved(local);
-      if (locallyEdited) {
-        const merge = diffApi()?.merge3(view.ackedText || view.baseline || '', local, msg.text);
+      const mergeBase = typeof msg.base === 'string'
+        ? msg.base
+        : (locallyEdited ? (view.ackedText || view.baseline || '') : null);
+      if (mergeBase !== null && cleanLineEndings(local) !== cleanLineEndings(mergeBase)) {
+        const merge = diffApi()?.merge3(mergeBase, local, msg.text);
         if (!merge || merge.conflicts?.length) {
           status('Other panel edited the same lines; both versions retained, resolve before saving.', 'warn');
           return;
@@ -2557,6 +2576,7 @@
   const refreshDiskBaseline = async ({quiet = false} = {}) => {
     if (refreshingReal || view.loading || view.saving || document.hidden) return false;
     if (view.applyingUndo) return false;   // an undo/redo write-back is in flight
+    if (view.instance?.isEditing?.()) return false;   // never replace a block being typed in
     // REG-MD-409: stale/missing working copy must not retry-storm /api/work.
     if (view.workRetryAfter && Date.now() < view.workRetryAfter) return false;
     if (activeLiveEditorCleanup || preview.querySelector('[contenteditable="true"]')) return false;
@@ -2565,6 +2585,9 @@
       const state = await fetchWorkState();
       view.workRetryStreak = 0; view.workRetryAfter = 0;
       if (!state?.saved) return false;
+      // The check at the top ran before this request. If the user clicked into a
+      // block meanwhile, applying now would cancel their caret; the next poll retries.
+      if (view.instance?.isEditing?.()) return false;
       const currentVersion = state.currentVersion;
       const realVersion = state.realVersion || state.work?.realHash || state.currentVersion;
       const realText = state.work?.content ?? state.saved.content;
@@ -3884,6 +3907,9 @@
       },
       isCleanFromMount() {
         return cleanFromMount;
+      },
+      isEditing() {
+        return Boolean(activeCleanup);
       },
       commitActiveEdit() {
         if (!activeCleanup) return false;
