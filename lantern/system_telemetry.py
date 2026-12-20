@@ -20,6 +20,16 @@ _CACHE_LOCK = threading.Lock()
 _CACHED_STATS: dict[str, Any] | None = None
 _CACHE_TS: float = 0.0
 _CACHE_TTL_SEC: float = 2.5
+# One refresh at a time: other requests get the last snapshot instead of starting
+# their own sensor reads (a refresh costs about 1 s on Windows).
+_REFRESH_LOCK = threading.Lock()
+
+# The temperature sensor is the slowest read (PowerShell + CIM on Windows) and it
+# changes slowly, so it is cached on its own.
+_TEMP_LOCK = threading.Lock()
+_TEMP_CACHE_TTL_SEC: float = 15.0
+_TEMP_TS: float = float("-inf")
+_TEMP_VALUE: float | None = None
 
 _CPU_LOCK = threading.Lock()
 _LAST_CPU_TOTAL: int = 0
@@ -427,12 +437,53 @@ def _query_system_memory() -> dict[str, Any]:
     }
 
 
+def _fresh_snapshot() -> dict[str, Any] | None:
+    with _CACHE_LOCK:
+        if _CACHED_STATS is not None and (time.monotonic() - _CACHE_TS) < _CACHE_TTL_SEC:
+            return _CACHED_STATS
+    return None
+
+
+def _last_snapshot() -> dict[str, Any] | None:
+    with _CACHE_LOCK:
+        return _CACHED_STATS
+
+
+def _cached_cpu_temperature() -> float | None:
+    global _TEMP_TS, _TEMP_VALUE
+    with _TEMP_LOCK:
+        if time.monotonic() - _TEMP_TS < _TEMP_CACHE_TTL_SEC:
+            return _TEMP_VALUE
+    value = _query_cpu_temperature()
+    with _TEMP_LOCK:
+        _TEMP_VALUE, _TEMP_TS = value, time.monotonic()
+    return value
+
+
 def get_system_telemetry(force: bool = False) -> dict[str, Any]:
+    if not force:
+        fresh = _fresh_snapshot()
+        if fresh is not None:
+            return fresh
+    if not _REFRESH_LOCK.acquire(blocking=False):
+        stale = _last_snapshot()
+        if stale is not None and not force:
+            return stale
+        _REFRESH_LOCK.acquire()
+    try:
+        if not force:
+            # Another request may have finished the refresh while this one waited.
+            fresh = _fresh_snapshot()
+            if fresh is not None:
+                return fresh
+        return _collect_snapshot()
+    finally:
+        _REFRESH_LOCK.release()
+
+
+def _collect_snapshot() -> dict[str, Any]:
     global _CACHED_STATS, _CACHE_TS
     now = time.monotonic()
-    with _CACHE_LOCK:
-        if not force and _CACHED_STATS is not None and (now - _CACHE_TS) < _CACHE_TTL_SEC:
-            return _CACHED_STATS
 
     gpus = _query_nvidia_smi()
     if not gpus:
@@ -447,7 +498,7 @@ def get_system_telemetry(force: bool = False) -> dict[str, Any]:
         load_1m = None
 
     cpu_pct = _query_cpu_percent(cpu_count, load_1m)
-    cpu_temp = _query_cpu_temperature()
+    cpu_temp = _cached_cpu_temperature()
 
     primary_gpu = gpus[0] if gpus else None
     gpu_temp = primary_gpu.get("tempC") if primary_gpu else None
