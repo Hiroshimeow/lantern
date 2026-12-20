@@ -611,21 +611,35 @@ class UpdaterFixture(unittest.TestCase):
             "uv_cmd": self.ok_uv,
         }
 
-    def test_helper_new_version_spawn_exception_reports_unavailable(self):
+    def test_REG_SETTINGS_AUTO_UPDATE_new_spawn_failure_restores_previous_server(self):
+        # Owner-requested (2026-12-20): the old server has already exited when the new one
+        # cannot start, so the helper must restore the previous code and start it again
+        # instead of leaving the service down.
         status_file = Path(self.tmp.name) / "spawn-failed.json"
         plan = self._helper_rollback_plan(status_file)
+        previous = plan["prev_head"]
+
+        class FakeProcess:
+            pid = 987654
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+
         with patch("lantern.update_helper.pid_alive", return_value=False), \
-             patch("lantern.update_helper.spawn", side_effect=OSError("exec denied")), \
-             patch("lantern.update_helper.health") as health_check:
-            self.assertEqual(update_helper._run(plan), 1)
+             patch("lantern.update_helper.spawn",
+                   side_effect=[OSError("exec denied"), FakeProcess()]) as spawn, \
+             patch("lantern.update_helper.health", return_value=True) as health_check:
+            self.assertEqual(update_helper._run(plan), 0)
         state = json.loads(status_file.read_text(encoding="utf-8"))
         self.assertEqual(state["phase"], "failed")
-        self.assertIn("Could not start", state["error"])
-        self.assertIn("service unavailable", state["rollback"])
-        self.assertFalse(state["replacement_started"])
-        self.assertFalse(state["service_available"])
-        self.assertIsNone(state["new_pid"])
-        health_check.assert_not_called()
+        self.assertIn("Could not start the replacement server", state["error"])
+        self.assertIn("previous server restarted", state["error"])
+        self.assertTrue(state["code_rollback_complete"])
+        self.assertTrue(state["rollback_process_started"])
+        self.assertTrue(state["rollback_health"])
+        self.assertTrue(state["service_available"])
+        self.assertEqual(spawn.call_count, 2)
+        health_check.assert_called_once_with(plan["health_url"], previous)
+        self.assertEqual(updater.status(self.repo)["head"], previous)
 
     def test_helper_rollback_spawn_exception_reports_code_restored_service_down(self):
         status_file = Path(self.tmp.name) / "rollback-spawn-failed.json"

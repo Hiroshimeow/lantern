@@ -241,22 +241,27 @@ def _run(plan: dict) -> int:
     try:
         proc = spawn(plan["argv"], plan["cwd"])
     except Exception as exc:
-        write_status(
-            status_file, phase="failed", step="restarting",
-            error=f"Could not start the replacement server: {exc}. The previous server has exited; service is unavailable.",
-            rollback="not attempted; replacement process not started; service unavailable",
-            replacement_started=False, service_available=False, new_pid=None)
-        return 1
+        # The old server has already exited: restore the previous code and start it again.
+        return _restore_previous(plan, status_file, f"Could not start the replacement server: {exc};")
     if health(plan["health_url"], plan.get("new_head", "")):
         write_status(status_file, phase="done", step="done", error="",
                      new_pid=proc.pid, rollback="")
         return 0
-    # Health failed: kill new, rollback, restart old.
+    # Health failed: kill new, then roll back and restart the previous server.
     try:
         proc.kill()
         proc.wait(timeout=10)
     except Exception:
         pass
+    return _restore_previous(plan, status_file, "New version failed health check;")
+
+
+def _restore_previous(plan: dict, status_file: str, reason: str) -> int:
+    """Roll code and dependencies back to prev_head, then start the previous server.
+
+    Shared by a replacement that cannot start and one that fails its health check.
+    The old server has already exited by then, so this is the only way to restore service.
+    """
     repo = Path(plan["repo"])
     sys.path.insert(0, str(repo))
     from lantern import updater  # noqa: E402
@@ -264,13 +269,13 @@ def _run(plan: dict) -> int:
     conflicts = updater.untracked_conflicts(repo, plan["prev_head"])
     if dirty or conflicts:
         write_status(status_file, phase="failed", step="restarting",
-                     error="New version failed health check; rollback aborted to preserve user data.",
+                     error=f"{reason} rollback aborted to preserve user data.",
                      rollback=f"aborted tracked={dirty[:10]} untracked_conflicts={conflicts[:10]}")
         return 1
     rc, _, err = updater.git(repo, "reset", "--hard", plan["prev_head"], timeout=120)
     if rc != 0:
         write_status(status_file, phase="failed", step="restarting",
-                     error="Health check failed and rollback reset failed.",
+                     error=f"{reason} rollback reset failed.",
                      stderr_tail=err[-800:], rollback="reset failed")
         return 1
     rc, _, err = updater.run_argv(plan.get("uv_cmd") or updater._uv_cmd(repo), repo, timeout=600)
@@ -286,7 +291,7 @@ def _run(plan: dict) -> int:
     except Exception as exc:
         write_status(
             status_file, phase="failed", step="restarting",
-            error=f"Previous code and dependencies were restored, but the previous server could not start: {exc}. Service is unavailable.",
+            error=f"{reason} Previous code and dependencies were restored, but the previous server could not start: {exc}. Service is unavailable.",
             rollback=f"code and dependencies restored to {str(plan.get('prev_head', ''))[:8]}; process start failed; service unavailable",
             code_rollback_complete=True, dependencies_rollback_complete=True,
             rollback_process_started=False, rollback_health=None,
@@ -294,10 +299,10 @@ def _run(plan: dict) -> int:
         return 1
     ok = health(plan["health_url"], plan.get("prev_head", ""))
     if ok:
-        error = "New version failed health check; previous server restarted and passed its health check."
+        error = f"{reason} previous server restarted and passed its health check."
         rollback = f"code and dependencies restored to {str(plan.get('prev_head',''))[:8]}; process started and health check passed"
     else:
-        error = "New version failed health check; previous server process started but failed its health check. Service health is not confirmed."
+        error = f"{reason} previous server process started but failed its health check. Service health is not confirmed."
         rollback = f"code and dependencies restored to {str(plan.get('prev_head',''))[:8]}; process started but health check failed"
     write_status(status_file, phase="failed", step="restarting", error=error,
                  rollback=rollback, code_rollback_complete=True,
