@@ -2,12 +2,6 @@
 
 Applies to every agent and contributor. Keep this file short; details live in `specs/` and the code.
 
-## Git
-
-- Linked worktrees live only in `<repo>/.wt/<name>/` (Git-ignored). Never create sibling directories. Reuse a long-lived worktree instead of one per small task.
-- Rebase on the latest `main` before starting and before merging; verify tests after the rebase; merge with `--ff-only`. Never overwrite concurrent work.
-- Never delete a dirty worktree or run destructive `reset`/`clean`/bare `stash` without owner approval. Do not touch the root checkout from a worktree.
-
 ## Safety
 
 - Push, merge to `main`, deploy, or restart a user's live Lantern process only when the owner says so. Say what you did and what you did not verify.
