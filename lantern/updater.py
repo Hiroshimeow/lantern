@@ -87,12 +87,42 @@ def run_argv(argv: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str, 
         return 127, "", str(exc)
 
 
+_AUTOCRLF_BY_REPO: dict[str, str] = {}
+
+
+def _user_autocrlf(repo: Path) -> str:
+    """core.autocrlf as the user's own git resolves it for this checkout.
+
+    Git for Windows sets it system-wide; checkouts then hold CRLF while blobs stay LF.
+    Without it, git re-hashes a touched CRLF file as changed and the updater refuses
+    every update. Only this one line-ending setting is carried over; every other
+    system/global setting stays neutralised by _env().
+    """
+    key = str(repo)
+    if key not in _AUTOCRLF_BY_REPO:
+        try:
+            probe = subprocess.run(["git", "-C", key, "config", "--get", "core.autocrlf"],
+                                   capture_output=True, text=True, timeout=30)
+            value = probe.stdout.strip().lower() if probe.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            value = ""
+        _AUTOCRLF_BY_REPO[key] = value if value in ("true", "input", "false") else ""
+    return _AUTOCRLF_BY_REPO[key]
+
+
+def _git_config_args(repo: Path) -> list[str]:
+    args = [part for key, value in _GIT_CONFIG_OVERRIDES
+            for part in ("-c", f"{key}={value}")]
+    autocrlf = _user_autocrlf(repo)
+    if autocrlf:
+        args += ["-c", f"core.autocrlf={autocrlf}"]
+    return args
+
+
 def git(repo: Path, *args: str, timeout: int = 120) -> tuple[int, str, str]:
     # Repo-local parameterized command keys remain trusted: write access to this
     # updater-managed checkout already grants write access to the updater code.
-    config_args = [part for key, value in _GIT_CONFIG_OVERRIDES
-                   for part in ("-c", f"{key}={value}")]
-    return run_argv(["git", *config_args, *args], repo, timeout)
+    return run_argv(["git", *_git_config_args(repo), *args], repo, timeout)
 
 
 def _out(repo: Path, *args: str) -> str:

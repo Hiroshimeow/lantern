@@ -90,8 +90,10 @@ class UpdaterFixture(unittest.TestCase):
                    side_effect=lambda argv, cwd, timeout=120:
                    captured.append(list(argv)) or (0, "", "")):
             updater.git(self.repo, "status", "--short")
-        expected = [part for key, value in updater._GIT_CONFIG_OVERRIDES
-                    for part in ("-c", f"{key}={value}")]
+        expected = updater._git_config_args(self.repo)
+        fixed = [part for key, value in updater._GIT_CONFIG_OVERRIDES
+                 for part in ("-c", f"{key}={value}")]
+        self.assertEqual(expected[:len(fixed)], fixed)
         self.assertEqual(captured[0], ["git", *expected, "status", "--short"])
 
     def test_local_credential_helper_is_reset_without_execution(self):
@@ -136,8 +138,7 @@ class UpdaterFixture(unittest.TestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertEqual(len(captured), 2, captured)
-        expected = [part for key, value in updater._GIT_CONFIG_OVERRIDES
-                    for part in ("-c", f"{key}={value}")]
+        expected = updater._git_config_args(self.repo)
         for argv in captured:
             fetch_index = argv.index("fetch")
             self.assertEqual(argv[1:fetch_index], expected)
@@ -315,6 +316,50 @@ class UpdaterFixture(unittest.TestCase):
         self.assertIn("app.txt", result["dirty"])
         self.assertEqual((self.repo / "app.txt").read_text(), "dirty\n")
         self.assertTrue((self.repo / ".specify" / "x.md").exists())
+
+    def user_autocrlf_checkout(self):
+        # Owner's setup: Git for Windows system config sets core.autocrlf=true, so git itself
+        # checks LF blobs out as CRLF. Call inside a patch of GIT_CONFIG_GLOBAL.
+        user_cfg = Path(self.tmp.name) / "user.gitconfig"
+        user_cfg.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
+        (self.seed / "lf.txt").write_bytes(b"lf\n")
+        git(self.seed, "add", "-A"); git(self.seed, "commit", "-m", "lf blob")
+        git(self.seed, "push", "origin", "main")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=str(user_cfg))
+        subprocess.run(["git", "fetch", "origin"], cwd=self.repo, check=True,
+                       capture_output=True, env=env)
+        subprocess.run(["git", "merge", "--ff-only", "origin/main"], cwd=self.repo,
+                       check=True, capture_output=True, env=env)
+        eol = subprocess.run(["git", "ls-files", "--eol", "lf.txt"], cwd=self.repo,
+                             capture_output=True, text=True, check=True, env=env).stdout
+        self.assertIn("i/lf", eol, eol)
+        self.assertIn("w/crlf", eol, eol)
+        return user_cfg
+
+    def test_REG_SETTINGS_AUTO_UPDATE_crlf_checkout_not_dirty_under_user_autocrlf(self):
+        # Owner-found (2026-12-20): the updater ignores system/global config, so a CRLF
+        # checkout that git re-hashes (mtime changed, content unchanged) was reported dirty
+        # and blocked every update.
+        with patch.dict(os.environ, {}):
+            user_cfg = self.user_autocrlf_checkout()
+            os.environ["GIT_CONFIG_GLOBAL"] = str(user_cfg)
+            os.utime(self.repo / "lf.txt", None)
+            user = subprocess.run(["git", "status", "--porcelain=v1"], cwd=self.repo,
+                                  capture_output=True, text=True, check=True)
+            self.assertEqual(user.stdout.strip(), "", "premise: user git sees no change")
+            self.assertEqual(updater.dirty_tracked(self.repo), [])
+
+    def test_REG_SETTINGS_AUTO_UPDATE_apply_succeeds_with_crlf_checkout(self):
+        with patch.dict(os.environ, {}):
+            user_cfg = self.user_autocrlf_checkout()
+            self.advance_remote()
+            os.environ["GIT_CONFIG_GLOBAL"] = str(user_cfg)
+            os.utime(self.repo / "lf.txt", None)
+            result = updater.apply_update(self.repo, uv_cmd=self.ok_uv,
+                                          restart=lambda new, prev: (True, "ok"))
+        self.assertTrue(result["ok"], result)
+        st = updater.status(self.repo)
+        self.assertEqual(st["head"], st["upstream_sha"])
 
     def test_diverged_refused(self):
         self.advance_remote()
