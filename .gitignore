@@ -43,3 +43,9 @@ node_modules/
 # Host OS generated files
 .DS_Store
 Thumbs.db
+
+# Android build output (APK is built on GitHub Actions)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
