@@ -301,3 +301,42 @@ class DashboardBrowserTest(unittest.TestCase):
                     page.screenshot(path=str(directory / f'chip-{width}.png'))
                 back.click()
                 page.wait_for_url(self.base + '/')
+
+    def test_REG_DASH_LAYOUT_short_card_fills_space_beside_tall_card(self):
+        # Owner report (2026-12-20): a short card was pushed to a new row below a tall
+        # card while the space beside the tall card stayed empty.
+        hub = FakeHub([peer('tall', 'Tall box'), peer('s1', 'Short one'), peer('s2', 'Short two'), peer('s3', 'Short three')])
+        hub.health = {'tall': online('tall', gpus=FOUR_GPUS)}
+        for width in (1280, 900, 390):
+            with self.subTest(width=width):
+                page = self.open_dashboard(hub, width)
+                self.card(page, 'Tall box').locator('.mc-gpu').first.wait_for()
+                self.card(page, 'Short three').first.wait_for()
+                cards = page.locator('.dashboard-tiles > .mc')
+                boxes = [cards.nth(i).bounding_box() for i in range(cards.count())]
+                for i, a in enumerate(boxes):
+                    for b in boxes[i + 1:]:
+                        overlap_x = min(a['x'] + a['width'], b['x'] + b['width']) - max(a['x'], b['x'])
+                        overlap_y = min(a['y'] + a['height'], b['y'] + b['height']) - max(a['y'], b['y'])
+                        self.assertFalse(overlap_x > 1 and overlap_y > 1, 'two machine cards overlap')
+                # Masonry rule: cards in DOM order, each placed at the bottom of the shortest column.
+                container = page.locator('.dashboard-tiles').bounding_box()
+                cols = int((container['width'] + 14) // (300 + 14))
+                col_w = (container['width'] - 14 * (cols - 1)) / cols
+                heights = [0.0] * cols
+                for box in boxes:
+                    col = round((box['x'] - container['x']) / (col_w + 14))
+                    self.assertTrue(0 <= col < cols, 'card outside the column grid')
+                    top = box['y'] - container['y']
+                    self.assertLessEqual(abs(top - heights[col]), 1.5, 'card not stacked on its own column')
+                    self.assertLessEqual(heights[col], min(heights) + 1.5, 'a shorter column was free')
+                    heights[col] = top + box['height'] + 14
+                tall = self.card(page, 'Tall box').bounding_box()
+                short = self.card(page, 'Short three').bounding_box()
+                if width == 1280:
+                    self.assertLess(short['y'], tall['y'] + tall['height'],
+                                    'the short card must fill the space beside the tall card, not start a new row')
+                if width == 390:
+                    self.assertAlmostEqual(short['x'], tall['x'], delta=1, msg='phone: one column')
+                if directory := evidence_directory():
+                    page.screenshot(path=str(directory / f'dashboard-layout-{width}.png'))

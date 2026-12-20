@@ -36,12 +36,16 @@
 .cs-status:empty { display: none; }
 
 /* Machine cards */
+/* Positioned by layoutTiles() in dashboard.js (masonry: shortest column first). */
 .dashboard-tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  align-items: start;
-  gap: 14px;
+  position: relative;
   margin-bottom: 28px;
+}
+.dashboard-tiles > .mc {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
 }
 .mc {
   display: flex;

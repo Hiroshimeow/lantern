@@ -6,6 +6,8 @@
   'use strict';
   const POLL_INTERVAL = 1500;
   const FINISH_INTERVAL = 2000;
+  const TILE_MIN = 300;   // matches the old grid minimum; wider screens get more columns
+  const TILE_GAP = 14;
   const SELF = 'self';
   const LAST_SEEN = 'lantern:dashboard-last';
   const LAST_SEEN_MAX_AGE = 10 * 60 * 1000;
@@ -347,6 +349,27 @@
   function paintAll() {
     for (const card of cards.values()) paintCard(card);
     paintPopover();
+    layoutTiles();
+  }
+
+  /* Masonry: each card goes to the currently shortest column, so a short card fills
+     the space beside a tall one instead of starting a new row. Cards move with
+     transform, so their DOM (and any open form inside them) is never re-parented. */
+  function layoutTiles() {
+    if (!cardsEl) return;
+    const width = cardsEl.clientWidth;
+    if (!width) return;
+    const columns = Math.max(1, Math.floor((width + TILE_GAP) / (TILE_MIN + TILE_GAP)));
+    const colWidth = (width - TILE_GAP * (columns - 1)) / columns;
+    const heights = new Array(columns).fill(0);
+    for (const { el } of cards.values()) {
+      el.style.width = `${colWidth}px`;
+      let col = 0;
+      for (let i = 1; i < columns; i++) if (heights[i] < heights[col]) col = i;
+      el.style.transform = `translate(${col * (colWidth + TILE_GAP)}px, ${heights[col]}px)`;
+      heights[col] += el.offsetHeight + TILE_GAP;
+    }
+    cardsEl.style.height = `${Math.max(0, Math.max(...heights) - TILE_GAP)}px`;
   }
 
   async function tick() {
@@ -434,6 +457,7 @@
       <details class="dashboard-panel" id="dashAccess"><summary id="dashAccessTitle">Access to this machine</summary><div id="dashAccessBody"></div></details>`;
     document.body.append(dialog);
     cardsEl = dialog.querySelector('.dashboard-tiles');
+    if (window.ResizeObserver) new ResizeObserver(() => layoutTiles()).observe(cardsEl);
     notice = dialog.querySelector('.dashboard-notice');
     addPanel = dialog.querySelector('#dashboardAdd');
     addForm = dialog.querySelector('#dashboardAddForm');
