@@ -35,9 +35,16 @@ def write_status(path: str, **kw) -> None:
         pass
 
 
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+def _windows_pid_alive(pid: int) -> bool:
+    # os.kill(pid, 0) succeeds for an exited process while its parent still holds the
+    # process handle, so it cannot tell "exited" from "running" on Windows. The updater
+    # checks the process handle itself; "unknown" stays alive (fail closed).
+    from lantern import updater
+    state, _ = updater._windows_process_details(pid)
+    return state != "dead"
+
+
+def _posix_pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
@@ -49,6 +56,14 @@ def pid_alive(pid: int) -> bool:
         if exc.errno == errno.ESRCH:
             return False
         return True
+
+
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        return _windows_pid_alive(pid)
+    return _posix_pid_alive(pid)
 
 
 def validate_plan(plan) -> str:

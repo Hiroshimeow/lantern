@@ -430,6 +430,7 @@ class UpdaterFixture(unittest.TestCase):
         self.assertFalse(updater.authorized_update("192.168.1.5", Unlocked(), "good")[0])
 
     def test_pid_alive_fails_closed_on_ambiguous_os_errors(self):
+        # POSIX mapping of os.kill(pid, 0); the Windows branch is covered below.
         cases = (
             ("permission denied means alive", PermissionError(), 123, True),
             ("process lookup error means dead", ProcessLookupError(), 123, False),
@@ -439,7 +440,7 @@ class UpdaterFixture(unittest.TestCase):
         for label, error, pid, expected in cases:
             with self.subTest(label=label), patch(
                     "lantern.update_helper.os.kill", side_effect=error) as kill:
-                self.assertIs(update_helper.pid_alive(pid), expected)
+                self.assertIs(update_helper._posix_pid_alive(pid), expected)
                 kill.assert_called_once_with(pid, 0)
 
         for pid in (0, -1):
@@ -448,8 +449,28 @@ class UpdaterFixture(unittest.TestCase):
                 kill.assert_not_called()
 
         with patch("lantern.update_helper.os.kill") as kill:
-            self.assertTrue(update_helper.pid_alive(123))
+            self.assertTrue(update_helper._posix_pid_alive(123))
             kill.assert_called_once_with(123, 0)
+
+    def test_windows_pid_alive_uses_process_state_not_os_kill(self):
+        with patch("lantern.updater._windows_process_details", return_value=("dead", None)):
+            self.assertFalse(update_helper._windows_pid_alive(123))
+        with patch("lantern.updater._windows_process_details", return_value=("alive", "x")):
+            self.assertTrue(update_helper._windows_pid_alive(123))
+        with patch("lantern.updater._windows_process_details", return_value=("unknown", None)):
+            self.assertTrue(update_helper._windows_pid_alive(123))
+
+    @unittest.skipUnless(os.name == "nt", "Windows process-handle semantics")
+    def test_REG_SETTINGS_AUTO_UPDATE_exited_old_server_is_not_alive_on_windows(self):
+        # Owner-found (2026-12-20, sandbox): after the old server exited, pid_alive() still
+        # said alive (os.kill(pid, 0) succeeds while the parent holds the process handle),
+        # so the helper waited 30 s and left the service down without a replacement.
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+        try:
+            time.sleep(3)  # exited; parent has not polled, so the handle is still open
+            self.assertFalse(update_helper.pid_alive(child.pid))
+        finally:
+            child.wait(timeout=30)
 
     def test_helper_refuses_spawn_while_old_alive(self):
         status = Path(self.tmp.name) / "status.json"
