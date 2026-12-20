@@ -90,7 +90,8 @@ class ClickControlsRegE2E(unittest.TestCase):
                 if url.endswith("/check"):
                     self.update_calls["check"] += 1
                 body = {"version": "9.9.9-reg", "branch": "main", "head_short": "abc1234",
-                        "head_subject": "reg", "update_available": available,
+                        "head_subject": getattr(self, "update_subject", "reg"),
+                        "update_available": available,
                         "behind": 2 if available else 0,
                         "upstream": "origin/main", "clean": True, "can_update": True,
                         "checked_at": "2026-12-18", "dirty": [], "state": {"phase": "idle"},
@@ -187,7 +188,10 @@ class ClickControlsRegE2E(unittest.TestCase):
     def test_REG_UPDATE_APPLY_HIDDEN_WHEN_UP_TO_DATE(self):
         # Found while verifying the update flow (2026-12-20): the .btn display rule overrode
         # the hidden attribute, so "Update & restart" showed even when already up to date.
+        # Same change: a long commit subject must wrap inside the update section (it overflowed on phones).
         self.update_available = False
+        self.update_subject = ("fix(explorer): keep Update and restart hidden while up to date "
+                               "and wrap long commit subjects on phones")
         for label, w, h in VIEWPORTS:
             with self.subTest(viewport=label):
                 p = self.page(w, h)
@@ -196,6 +200,8 @@ class ClickControlsRegE2E(unittest.TestCase):
                 p.wait_for_function("() => /Up to date/.test(document.querySelector('#updateStatus').textContent)")
                 self.assertFalse(p.locator("#updateApplyBtn").is_visible(), f"{label} apply hidden")
                 self.assertEqual(p.evaluate("() => getComputedStyle(document.getElementById('updateApplyBtn')).display"), "none")
+                overflow = p.evaluate("() => { const s = document.getElementById('updateSection'); return [s.scrollWidth, s.clientWidth]; }")
+                self.assertLessEqual(overflow[0], overflow[1] + 1, f"{label} update section overflow {overflow}")
 
     def click_options_check_update(self, p):
         self.open_options(p)

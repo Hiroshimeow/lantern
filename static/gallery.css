@@ -191,6 +191,8 @@ button, input, textarea, select { font: inherit; }
 /* .btn sets display:inline-flex, which overrides the hidden attribute; keep the update
    action hidden until an update is available (found while verifying the update flow). */
 #updateApplyBtn[hidden] { display: none; }
+/* .sub is nowrap; a long commit subject or status line overflowed the options menu on phones. */
+#updateSection .sub, #settingsStatus { white-space: normal; overflow-wrap: anywhere; }
 .btn.icon-only { width: 36px; padding: 0; }
 .btn.small.icon-only { width: 32px; }
 .btn.active { border-color: rgba(104, 227, 122, 0.65); background: rgba(104, 227, 122, 0.16); color: #d8ffe0; }
