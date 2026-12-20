@@ -81,6 +81,7 @@ class ClickControlsRegE2E(unittest.TestCase):
 
         def on_update(route):
             url = route.request.url
+            available = getattr(self, "update_available", True)
             if url.endswith("/apply"):
                 self.update_calls["apply"] += 1
                 body = {"ok": False, "step": "mock",
@@ -89,7 +90,8 @@ class ClickControlsRegE2E(unittest.TestCase):
                 if url.endswith("/check"):
                     self.update_calls["check"] += 1
                 body = {"version": "9.9.9-reg", "branch": "main", "head_short": "abc1234",
-                        "head_subject": "reg", "update_available": True, "behind": 2,
+                        "head_subject": "reg", "update_available": available,
+                        "behind": 2 if available else 0,
                         "upstream": "origin/main", "clean": True, "can_update": True,
                         "checked_at": "2026-12-18", "dirty": [], "state": {"phase": "idle"},
                         "commits": [{"sha": "abc1234def", "date": "2026-12-18", "subject": "reg"}]}
@@ -181,6 +183,19 @@ class ClickControlsRegE2E(unittest.TestCase):
             self.open_options(p)
             p.locator(f'#optionsMenu button[data-view="{view}"]').click()
             p.wait_for_function("c => document.querySelector('#grid').classList.contains(c)", arg=cls)
+
+    def test_REG_UPDATE_APPLY_HIDDEN_WHEN_UP_TO_DATE(self):
+        # Found while verifying the update flow (2026-12-20): the .btn display rule overrode
+        # the hidden attribute, so "Update & restart" showed even when already up to date.
+        self.update_available = False
+        for label, w, h in VIEWPORTS:
+            with self.subTest(viewport=label):
+                p = self.page(w, h)
+                self.open_options(p)
+                p.locator("#updateCheckBtn").click()
+                p.wait_for_function("() => /Up to date/.test(document.querySelector('#updateStatus').textContent)")
+                self.assertFalse(p.locator("#updateApplyBtn").is_visible(), f"{label} apply hidden")
+                self.assertEqual(p.evaluate("() => getComputedStyle(document.getElementById('updateApplyBtn')).display"), "none")
 
     def click_options_check_update(self, p):
         self.open_options(p)

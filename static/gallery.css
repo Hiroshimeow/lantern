@@ -188,6 +188,9 @@ button, input, textarea, select { font: inherit; }
 .btn.ghost { background: transparent; border-color: transparent; }
 .btn.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
 .btn.small { height: 32px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+/* .btn sets display:inline-flex, which overrides the hidden attribute; keep the update
+   action hidden until an update is available (found while verifying the update flow). */
+#updateApplyBtn[hidden] { display: none; }
 .btn.icon-only { width: 36px; padding: 0; }
 .btn.small.icon-only { width: 32px; }
 .btn.active { border-color: rgba(104, 227, 122, 0.65); background: rgba(104, 227, 122, 0.16); color: #d8ffe0; }
