@@ -1325,7 +1325,6 @@ class FilesRoutes:
       <label class="sr-only" for="explorerTabSelect">Active Explorer tab</label>
       <select id="explorerTabSelect" class="explorer-tab-select" aria-label="Active Explorer tab"></select>
       <div class="explorer-tab-actions" role="group" aria-label="Explorer tab actions">
-        <button id="explorerTabDuplicateBtn" class="btn small icon-only explorer-tab-action" type="button" title="Duplicate tab" aria-label="Duplicate Explorer tab">&#10697;</button>
         <button id="explorerTabNewBtn" class="btn small icon-only explorer-tab-action" type="button" title="New tab" aria-label="New Explorer tab">&#43;</button>
         <button id="explorerTabCloseBtn" class="btn small icon-only explorer-tab-action explorer-tab-close-current" type="button" title="Close current tab" aria-label="Close current Explorer tab">&#10005;</button>
       </div>

@@ -34,8 +34,8 @@ class PanelArchitectureTests(unittest.TestCase):
     def test_one_shared_toolbar_focused_panel_one_row(self):
         self.assertIn('panelSharedToolbar',PANES)
         self.assertIn('clickInFocusedPanel',PANES)
-        self.assertIn('.panel-shared-toolbar{flex-wrap:nowrap!important;overflow-x:auto',CSS)
-        for sel in ['[data-action="md-save"]','#mdVersionDiffBtn','[data-docx-cmd="','window.toggleTerminal']:
+        self.assertIn('.panel-shared-row{display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:nowrap!important;overflow-x:auto',CSS)
+        for sel in ['[data-action="md-save"]','toggleToolPopover','[data-docx-cmd="','window.toggleTerminal']:
             self.assertIn(sel,PANES)
     def test_no_panel_ab_row_no_overflow_row(self):
         self.assertNotIn('id="splitPaneControls"',FILES)

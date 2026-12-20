@@ -831,7 +831,6 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
                 const bar = document.getElementById('explorerTabsBar').getBoundingClientRect();
                 const select = document.getElementById('explorerTabSelect').getBoundingClientRect();
                 const add = document.getElementById('explorerTabNewBtn').getBoundingClientRect();
-                const duplicate = document.getElementById('explorerTabDuplicateBtn').getBoundingClientRect();
                 const close = document.getElementById('explorerTabCloseBtn').getBoundingClientRect();
                 return {
                   barLeft: bar.left,
@@ -840,8 +839,6 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
                   selectHeight: select.height,
                   addWidth: add.width,
                   addHeight: add.height,
-                  duplicateWidth: duplicate.width,
-                  duplicateHeight: duplicate.height,
                   closeWidth: close.width,
                   closeHeight: close.height,
                   viewportWidth: window.innerWidth,
@@ -851,7 +848,7 @@ class TestV925GalleryBrowserE2E(unittest.TestCase):
             self.assertGreaterEqual(tab_geom["barLeft"], -1)
             self.assertLessEqual(tab_geom["barRight"], tab_geom["viewportWidth"] + 1)
             self.assertGreater(tab_geom["selectWidth"], 0)
-            for key in ("selectHeight", "addWidth", "addHeight", "duplicateWidth", "duplicateHeight", "closeWidth", "closeHeight"):
+            for key in ("selectHeight", "addWidth", "addHeight", "closeWidth", "closeHeight"):
                 self.assertGreaterEqual(tab_geom[key], 44, f"Explorer tab touch target {key} too small at {mw}px")
             operation_geom = self.cdp.eval_js("""
               (() => {
@@ -1411,7 +1408,7 @@ const ids = [
   'uploadFloatText','uploadFloatFill','propsModal','propsTitle','propsBody','ctxMenu',
   'fileInput','folderInput','pasteBtn','deleteBtn','downloadBtn','archiveBtn','copyBtn',
   'moveBtn','duplicateBtn','batchRenameBtn','extractBtn','renameBtn','shareBtn','previewBtn','mobileSelCount','mobileMoreActBtn','optionsBtn','optionsMenu','optionsCloseBtn','treeToggleBtn','treeCloseBtn','treeBackdrop','treeLive','a11yLive','modalCloseBtn','propsCloseBtn','selectionBar','subToolbar','topHeader','browserArea','statusBar','mobileSearchBar','mobileSearchBtn','mobileQ','showHiddenToggle',
-  'explorerTabsBar','explorerTabsList','explorerTabSelect','explorerTabNewBtn','explorerTabDuplicateBtn','explorerTabCloseBtn'
+  'explorerTabsBar','explorerTabsList','explorerTabSelect','explorerTabNewBtn','explorerTabCloseBtn'
 ];
 for (const id of ids) byId[id] = new MiniEl('div', id);
 byId.grid.classList.add('dropzone', 'grid');

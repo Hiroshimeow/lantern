@@ -22,7 +22,8 @@ class Lantern10Frontend(unittest.TestCase):
         panes = read("static/gallery_panes.js")
         assert "md-lock-btn" in panes and "lantern-md-lock:" in panes
         assert "🔀 Diff" not in panes
-        assert "jumpToDiffHunk" in panes  # REG-CHANGE-NAV functional
+        # REG-CHANGE-NAV: the toolbar buttons were removed (owner 2026-12-20); the sticky bar in the document keeps Prev/Next.
+        assert "jumpToDiffHunk" not in panes and "jumpToDiffHunk(" in read("static/markdown_visual_shell.js")
         assert '.md-lock-btn[aria-pressed="true"]{background:#7f1d1d' in read("static/gallery.css")
         shell = read("static/markdown_visual_shell.js")
         assert "scheduleLockSync" in shell and "hasBotHunks" in shell

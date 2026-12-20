@@ -156,7 +156,7 @@ class ExplorerRepairE2E(unittest.TestCase):
         for x, y in zip(a, b):
             self.assertAlmostEqual(x["h"], y["h"], delta=1)
         self.assertEqual(p.locator("text=Parent folder").count(), 0)
-        for sel in ("#explorerTabDuplicateBtn", "#explorerTabNewBtn", "#paneBTabDuplicateBtn", "#paneBTabNewBtn"):
+        for sel in ("#explorerTabNewBtn", "#paneBTabNewBtn"):
             box = p.locator(sel).bounding_box()
             self.assertLessEqual(box["width"], 26, sel)
             self.assertLessEqual(box["height"], 26, sel)

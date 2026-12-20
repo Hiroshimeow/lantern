@@ -317,7 +317,7 @@ class PanelRegressionsE2E(unittest.TestCase):
         p = self.page(); self.open_split(p)
         p.evaluate("() => { LanternPanes.openInPanel('A','alpha.md',{kind:'markdown',mode:'visual'});"
                    " LanternPanes.openInPanel('B','beta.md',{kind:'markdown'}); }")
-        bar = p.locator("#panelSharedToolbar")
+        bar = p.locator("#panelSharedToolbar .panel-shared-row1")
         bar.wait_for(state="visible")
         box = bar.bounding_box()
         self.assertLessEqual(box["height"], 44, box)
@@ -468,20 +468,18 @@ class PanelRegressionsE2E(unittest.TestCase):
         p = self.page(); self.open_split(p)
         p.evaluate("() => LanternPanes.openInPanel('A','alpha.md',{kind:'markdown'})")
         p.wait_for_selector('#paneAContainer .panel-content:not([hidden]) iframe')
-        edit_groups = p.locator("#panelSharedToolbar .md-edit-only")
-        self.assertGreaterEqual(edit_groups.count(), 2)
-        for i in range(edit_groups.count()):
-            self.assertFalse(edit_groups.nth(i).is_visible(), "preview must be clean")
+        # Owner 2026-12-20: Save/Version/Lock stay in Preview; only the formatting row is Edit-only.
+        fmt = p.locator("#panelSharedFormatRow")
+        self.assertFalse(fmt.is_visible(), "preview shows no formatting tools")
+        self.assertTrue(p.locator("#panelSharedToolbar button", has_text="Save").is_visible())
         self.assertTrue(p.locator(
             "#panelSharedToolbar [data-shared-md-mode='visual']").is_visible())
         p.locator("#panelSharedToolbar [data-shared-md-mode='visual']").click()
         p.wait_for_function("() => LanternPanes.panelContent().A.mode === 'visual'")
-        for i in range(edit_groups.count()):
-            self.assertTrue(edit_groups.nth(i).is_visible(), "edit tools in Edit")
+        fmt.wait_for(state="visible")
         p.locator("#panelSharedToolbar [data-shared-md-mode='preview']").click()
         p.wait_for_function("() => LanternPanes.panelContent().A.mode === 'preview'")
-        for i in range(edit_groups.count()):
-            self.assertFalse(edit_groups.nth(i).is_visible(), "preview clean again")
+        fmt.wait_for(state="hidden")
 
     def case_pane_b_new_tab_repeat(self):
         p = self.page(); self.open_split(p)

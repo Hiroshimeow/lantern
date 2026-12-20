@@ -314,12 +314,11 @@ class ClickControlsRegE2E(unittest.TestCase):
     def click_tab_controls(self, p, phone):
         start = self.tab_count(p)
         self.assertEqual(start, 1, "fresh context starts with one Root tab")
-        p.locator("#explorerTabDuplicateBtn").click()
-        p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"
-                            ".dataset.tabCount) === n", arg=start + 1)
-        p.locator("#explorerTabNewBtn").click()
-        p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"
-                            ".dataset.tabCount) === n", arg=start + 2)
+        self.assertEqual(p.locator("#explorerTabDuplicateBtn").count(), 0, "duplicate tab button removed")
+        for step in (1, 2):
+            p.locator("#explorerTabNewBtn").click()
+            p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"
+                                ".dataset.tabCount) === n", arg=start + step)
         # Desktop closes a tab with its own x (the strip-level close is phone-only now).
         p.locator("#explorerTabCloseBtn" if phone else ".explorer-tab.active .explorer-tab-inline-close").click()
         p.wait_for_function("(n) => Number(document.querySelector('#explorerTabsBar')"

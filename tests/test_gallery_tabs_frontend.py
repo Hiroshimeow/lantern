@@ -28,7 +28,6 @@ class GalleryExplorerTabsContracts(unittest.TestCase):
             'id="explorerTabsList"',
             'id="explorerTabSelect"',
             'id="explorerTabNewBtn"',
-            'id="explorerTabDuplicateBtn"',
             'role="tablist"',
         ):
             self.assertIn(marker, routes)

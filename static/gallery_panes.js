@@ -182,10 +182,6 @@
     if (bTabs.activeId === tab.id) void switchBTab(bTabs.tabs[Math.min(at, bTabs.tabs.length - 1)]);
     else { saveBTabs(); renderBTabs(); }
   }
-  function duplicateBTab() {
-    const state = secondaryState();
-    if (state) addBTab(makeBTab(state.path, state));
-  }
 
   function newBTab(path) {
     // Every + click adds a tab on the current folder with its own history;
@@ -244,7 +240,7 @@
     }
   }
 
-  // Same strip as pane A's #explorerTabsBar: tabs, the open file's tab, then duplicate / + (and close-current, phones only).
+  // Same strip as pane A's #explorerTabsBar: tabs, the open file's tab, then + (and close-current, phones only).
   function buildBTabStrip() {
     const strip = document.createElement('div');
     strip.id = 'paneBTabStrip'; strip.className = 'pane-tab-strip explorer-tabs-bar';
@@ -269,7 +265,6 @@
       actions.appendChild(btn);
       return btn;
     };
-    action('paneBTabDuplicateBtn', '\u29C9', 'Duplicate tab', '').addEventListener('click', duplicateBTab);
     const add = action('paneBTabNewBtn', '+', 'New tab', ' pane-tab-add');
     add.addEventListener('click', () => newBTab());
     action('paneBTabCloseBtn', '\u2715', 'Close current tab', ' explorer-tab-close-current').addEventListener('click', () => {
@@ -738,7 +733,9 @@
             st.textContent = '.editorbar{display:none!important}.editor{height:100dvh}.editarea{height:100%!important}';
             doc.head.appendChild(st);
           }
-          const mark = () => activatePane(panel);
+          const mark = () => { activatePane(panel); closeToolPopovers(); };
+          row2State[panel].collapsed = false; scrollTrack[panel] = null;
+          bindFrameScroll(panel, frame, doc);
           frame.contentWindow?.addEventListener('focus', mark);
           doc?.addEventListener('pointerdown', mark, { passive: true });
           frame.dataset.loadedSrc = frame.dataset.src || '';
@@ -1302,6 +1299,131 @@
       el.click(); return true;
     } catch (_) { return false; }
   }
+  /* ---------- shared toolbar: row 1 always, row 2 (formatting) in Edit ---------- */
+  const ROW2_IGNORE_MS = 250, ROW2_UP_PX = 12, ROW2_DOWN_PX = 6;
+  const row2State = { A: { collapsed: false, mode: '' }, B: { collapsed: false, mode: '' } };
+  const scrollTrack = { A: null, B: null };
+  const scrollBoundDocs = new WeakSet();
+  let toolbarRaf = 0;
+  const toolbarShown = { save: '', image: '', imageClass: '', imageTitle: '', status: '', statusKind: '', statusTitle: '' };
+
+  function shellOf(panel) {
+    try { return panelHosts[panel]?.frame?.contentWindow?.__lanternMdVisual || null; } catch (_) { return null; }
+  }
+  function closeToolPopovers() {
+    for (const panel of ['A', 'B']) {
+      try { shellOf(panel)?.closeToolPopovers?.(); } catch (_) {}
+    }
+  }
+  function toggleToolPopover(kind, btn) {
+    const f = focusedPanelContent(); if (!f) return;
+    const frame = panelHosts[f.panel]?.frame; if (!frame) return;
+    const b = btn.getBoundingClientRect(), fr = frame.getBoundingClientRect();
+    // Frame-viewport coordinates (the button sits above the frame, so bottom is negative).
+    const anchor = { left: b.left - fr.left, right: b.right - fr.left, top: b.top - fr.top, bottom: b.bottom - fr.top };
+    try { shellOf(f.panel)?.toggleToolPopover?.(kind, anchor); } catch (_) {}
+  }
+  function setRow2Collapsed(panel, collapsed) {
+    const st = row2State[panel];
+    if (st.collapsed === collapsed) return;
+    st.collapsed = collapsed;
+    const t = scrollTrack[panel];
+    if (t) { t.ignoreUntil = performance.now() + ROW2_IGNORE_MS; t.last = t.el ? t.el.scrollTop : null; t.up = 0; t.down = 0; }
+    if (panel === activePaneId()) syncSharedToolbar();
+  }
+  // The shared toolbar listens to scrolling inside the frame (window or an inner
+  // scroller such as .cm-scroller). Capture + passive; one listener per document.
+  function bindFrameScroll(panel, frame, doc) {
+    if (!doc || scrollBoundDocs.has(doc)) return;
+    scrollBoundDocs.add(doc);
+    const track = scrollTrack[panel] = { last: 0, up: 0, down: 0, ignoreUntil: 0, el: doc.scrollingElement || doc.documentElement };
+    doc.addEventListener('scroll', ev => {
+      if (panel !== activePaneId() || scrollTrack[panel] !== track) return;
+      const t = ev.target;
+      const root = doc.scrollingElement || doc.documentElement;
+      const el = (t === doc || t === doc.documentElement || t === doc.body) ? root : (t && t.nodeType === 1 ? t : null);
+      if (!el) return;
+      // Small nested scrollers (tables, code blocks) are not the document.
+      if (el !== root && el.clientHeight < (frame.clientHeight || 0) * 0.5) return;
+      const top = el.scrollTop;
+      if (track.el !== el || track.last === null || performance.now() < track.ignoreUntil) {
+        track.el = el; track.last = top; track.up = 0; track.down = 0; return;
+      }
+      const delta = top - track.last; track.last = top;
+      if (top <= 4) { track.up = track.down = 0; setRow2Collapsed(panel, false); return; }
+      if (delta > 0) {
+        track.up = 0; track.down += delta;
+        if (track.down >= ROW2_DOWN_PX) setRow2Collapsed(panel, true);
+      } else if (delta < 0) {
+        track.down = 0; track.up += -delta;
+        if (track.up >= ROW2_UP_PX) setRow2Collapsed(panel, false);
+      }
+    }, { capture: true, passive: true });
+  }
+  function scheduleToolbarRefresh() {
+    if (toolbarRaf) return;
+    toolbarRaf = requestAnimationFrame(() => { toolbarRaf = 0; refreshToolbarState(); });
+  }
+  function imageLabel(img) {
+    const { referenced = 0, missing = 0, unused = 0 } = img;
+    const parts = [String(referenced)];
+    if (missing > 0) parts.push(missing + ' missing');
+    if (unused > 0) parts.push(unused + ' unused');
+    if (!missing && !unused) parts.push('\u2713');
+    return parts.join(missing || unused ? ' \u00b7 ' : ' ');  // after "icon Image "; phones hide the word
+  }
+  // Cheap, focused-pane-only: Save busy/dirty, Image state, document status line.
+  function refreshToolbarState() {
+    if (!sharedToolbar) return;
+    const f = focusedPanelContent();
+    if (!f || f.cur.kind !== 'markdown') return;
+    let state = null;
+    try { state = shellOf(f.panel)?.toolbarState?.() || null; } catch (_) {}
+    const save = sharedToolbar.querySelector('[data-shared-md-save]');
+    if (save) {
+      const key = state ? (state.saving ? 'saving' : (state.pendingHunks > 0 ? 'dirty' : 'idle')) : 'idle';
+      if (key !== toolbarShown.save) {
+        toolbarShown.save = key;
+        save.textContent = key === 'saving' ? 'Saving\u2026' : 'Save';
+        save.classList.toggle('is-dirty', key === 'dirty');
+        if (key === 'saving') save.setAttribute('aria-busy', 'true'); else save.removeAttribute('aria-busy');
+        save.title = key === 'dirty' ? 'Save focused panel (Ctrl+S) - pending changes' : 'Save focused panel (Ctrl+S)';
+      }
+    }
+    const imgBtn = sharedToolbar.querySelector('[data-shared-md-images]');
+    if (imgBtn) {
+      const img = state?.images || null;
+      const text = img ? imageLabel(img) : '\u2026';
+      const cls = !img ? '' : img.missing > 0 ? 'img-missing' : img.unused > 0 ? 'img-unused' : 'img-ok';
+      const title = !img ? 'Images: not loaded yet'
+        : 'Images: ' + img.referenced + ' embedded, ' + img.missing + ' missing, ' + img.unused + ' unused (click for details)';
+      if (text !== toolbarShown.image) {
+        toolbarShown.image = text;
+        const word = document.createElement('span');
+        word.className = 'img-word'; word.textContent = 'Image ';
+        imgBtn.replaceChildren('\u{1F5BC} ', word, text);
+      }
+      if (cls !== toolbarShown.imageClass) {
+        imgBtn.classList.remove('img-ok', 'img-unused', 'img-missing');
+        if (cls) imgBtn.classList.add(cls);
+        toolbarShown.imageClass = cls;
+      }
+      if (title !== toolbarShown.imageTitle) { toolbarShown.imageTitle = title; imgBtn.title = title; }
+      imgBtn.disabled = !img;
+    }
+    const st = sharedToolbar.querySelector('#panelSharedStatus');
+    if (st) {
+      const text = state?.status?.text || '', kind = state?.status?.kind || 'info';
+      if (text !== toolbarShown.status) { toolbarShown.status = text; st.textContent = text; st.title = text; }
+      if (kind !== toolbarShown.statusKind) { toolbarShown.statusKind = kind; st.dataset.kind = kind; }
+    }
+  }
+  window.addEventListener('lantern:md-toolbar', ev => {
+    const f = focusedPanelContent();
+    const id = ev.detail?.paneInstanceId;
+    if (f && (!id || id === f.cur.paneId)) scheduleToolbarRefresh();
+  });
+
   function buildSharedToolbar() {
     const bar = $('subToolbar');
     if (!bar || sharedToolbar) return;
@@ -1309,8 +1431,6 @@
     sharedToolbar.id = 'panelSharedToolbar';
     sharedToolbar.className = 'panel-shared-toolbar';
     sharedToolbar.hidden = true;
-    sharedToolbar.setAttribute('role', 'toolbar');
-    sharedToolbar.setAttribute('aria-label', 'Shared file toolbar (focused panel)');
     const mk = (label, title, onClick, dataset = {}) => {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'btn small md-shared-btn';
@@ -1327,9 +1447,13 @@
       g.append(...buttons); return g;
     };
     const proxy = sel => () => { clickInFocusedPanel(sel); };
+    const row1 = document.createElement('div');
+    row1.className = 'panel-shared-row panel-shared-row1';
+    row1.setAttribute('role', 'toolbar');
+    row1.setAttribute('aria-label', 'Shared file toolbar (focused panel)');
     const label = document.createElement('strong');
     label.id = 'panelSharedLabel'; label.className = 'panel-shared-label';
-    const back = mk('← Folder', 'Back to the folder (Alt+Left)', () => {
+    const back = mk('\u2190 Folder', 'Back to the folder (Alt+Left)', () => {
       const f = focusedPanelContent(); if (f) showPanelContent(f.panel, false);
     });
     const modes = group('Markdown mode (focused panel)', [
@@ -1342,85 +1466,84 @@
       clickInFocusedPanel('[data-action="' + action + '"]');
       syncSharedToolbar();
     }, { sharedMdMode: mode })), 'md-only');
-    const doc = group('Document (focused panel)', [
-      mk('Save', 'Save focused panel (Ctrl+S)', () => {
-        const f = focusedPanelContent(); if (!f) return;
-        if (f.cur.kind === 'text') {
-          try { panelHosts[f.panel].frame.contentWindow.saveEdit(); } catch (_) {}
-        } else clickInFocusedPanel('[data-action="md-save"]');
-      }),
-      mk('⌨️ Terminal', 'Toggle shared terminal drawer (Ctrl+`)', () => {
-        if (typeof window.toggleTerminal === 'function') window.toggleTerminal();
-        else clickInFocusedPanel('#mdTerminalBtn');
-      }),
-      mk('🕒 Version ▾', 'Versions (focused panel)', proxy('#mdVersionDiffBtn'), {}),
-      mk('↵ Wrap', 'Toggle source wrap', () => {
-        clickInFocusedPanel('[data-action="source-wrap"]'); syncSharedToolbar();
-      }, { sharedMdWrap: '1' }),
-    ], 'md-only md-edit-only');
-    const format = group('Formatting (focused panel)', [
-      ['undo','↶'],['redo','↷'],['block-p','P'],['block-h1','H1'],['block-h2','H2'],
-      ['block-h3','H3'],['block-quote','❝'],['block-code','</>'],['bold','B'],
-      ['italic','I'],['strike','S'],['inline-code','<>'],['highlight','🖍'],
-      ['link','🔗'],['ul','• List'],['ol','1. List'],['task','☑'],
-      ['insert-table','⊞ +Table'],['insert-hr','―'],['insert-p','＋'],
-      ['toggle-raw-block','⌨ Hybrid'],
-    ].map(([cmd, text]) => mk(text, 'Format focused panel: ' + cmd,
-      proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
-      [['up','↑'],['down','↓'],['dup','⧉'],['del','🗑']].map(([cmd, text]) =>
-        mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only md-edit-only');
-    // REG-MD-LOCK / REG-CHANGE-NAV: Lock replaces the old Diff button.
-    // Lock ON (red, default): user edits stage in user_temp and autosync
-    // to the original file after a short debounce; AI edits stay as the
-    // green pending diff. Change jumps between pending hunks directly.
-    const lockBtn = mk('🔒 Lock', 'Lock ON: your edits autosync to the original file', () => {
+    // REG-MD-LOCK: Lock ON (red, default) autosyncs user edits to the original
+    // file after a short debounce; AI edits stay as the green pending diff.
+    const lockBtn = mk('\u{1F512} Lock', 'Lock ON: your edits autosync to the original file', () => {
       const f = focusedPanelContent(); if (!f) return;
-      const next = !mdLockOn(f.cur.path);
-      setMdLock(f.cur.path, next);
+      setMdLock(f.cur.path, !mdLockOn(f.cur.path));
       syncSharedToolbar();
     }, { sharedMdLock: '1' });
     lockBtn.classList.add('md-lock-btn');
-    const jumpChange = delta => () => {
+    const saveBtn = mk('Save', 'Save focused panel (Ctrl+S)', () => {
       const f = focusedPanelContent(); if (!f) return;
-      try {
-        const shell = panelHosts[f.panel]?.frame?.contentWindow?.__lanternMdVisual;
-        if (shell?.jumpToDiffHunk) shell.jumpToDiffHunk((shell.state?.currentHunkIdx || 0) + delta);
-      } catch (_) {}
+      if (f.cur.kind === 'text') {
+        try { panelHosts[f.panel].frame.contentWindow.saveEdit(); } catch (_) {}
+      } else clickInFocusedPanel('[data-action="md-save"]');
+      scheduleToolbarRefresh();
+    }, { sharedMdSave: '1' });
+    const termBtn = mk('\u2328\uFE0F Terminal', 'Toggle shared terminal drawer (Ctrl+`)', () => {
+      if (typeof window.toggleTerminal === 'function') window.toggleTerminal();
+      else clickInFocusedPanel('#mdTerminalBtn');
+    });
+    const popBtn = (text, title, kind) => {
+      const b = mk(text, title, () => toggleToolPopover(kind, b), { sharedToolPop: kind });
+      b.setAttribute('aria-haspopup', 'true');
+      return b;
     };
-    const diffOps = group('Lock and changes (focused panel)', [
-      lockBtn,
-      mk('↑ Change', 'Previous pending change', jumpChange(-1)),
-      mk('↓ Change', 'Next pending change', jumpChange(1)),
-    ], 'md-only');
-    const panelOps = group('Panel', [
-      mk('⇄ Other panel', 'Open this file in the other panel', () => {
-        const f = focusedPanelContent(); if (!f) return;
-        const other = f.panel === 'A' ? 'B' : 'A';
-        if (other === 'B' && !isSplitOpen()) void split()?.open?.(panePath('A'));
-        openInPanel(other, f.cur.path, { kind: f.cur.kind, mode: f.cur.mode });
-      }),
-      mk('E ∥ P panels', 'Editor in one panel, preview in the other', () => {
-        const f = focusedPanelContent(); if (!f || f.cur.kind !== 'markdown') return;
-        const other = f.panel === 'A' ? 'B' : 'A';
-        if (!isSplitOpen()) void split()?.open?.(panePath('A'));
-        openInPanel(f.panel, f.cur.path, { kind: 'markdown', mode: 'visual' });
-        openInPanel(other, f.cur.path, { kind: 'markdown', mode: 'preview' });
-        activatePane(f.panel); syncSharedToolbar();
-      }, { mdOnlyBtn: '1' }),
-      mk('⬇ Download', 'Download focused panel file', () => {
-        const f = focusedPanelContent(); if (!f) return;
-        location.href = (window.LanternBase || { url: x => x }).url(fileUrlFor(f.cur.path) + '?download=1');
-      }),
-    ]);
+    const versionBtn = popBtn('\u{1F552} Version \u25BE', 'Versions (focused panel)', 'version');
+    const imagesBtn = popBtn('\u{1F5BC} Image \u2026', 'Embedded images', 'images');
+    imagesBtn.dataset.sharedMdImages = '1';
+    const wrapBtn = mk('\u21B5 Wrap', 'Toggle source wrap', () => {
+      clickInFocusedPanel('[data-action="source-wrap"]'); syncSharedToolbar();
+    }, { sharedMdWrap: '1' });
+    const wrapGroup = group('Source wrap', [wrapBtn], 'md-only md-source-only');
     const imageOps = group('Image (focused panel)', [
-      mk('✂ Crop', 'Open image viewer / crop for focused panel', () => {
+      mk('\u2702 Crop', 'Open image viewer / crop for focused panel', () => {
         const f = focusedPanelContent(); if (!f) return;
         const name = String(f.cur.path).split('/').pop() || f.cur.path;
         window.openPreview?.('image', fileUrlFor(f.cur.path), name, f.cur.path);
       }),
     ], 'image-only');
-    sharedToolbar.append(back, label, modes, diffOps, doc, format, imageOps, panelOps);
+    const status = document.createElement('span');
+    status.id = 'panelSharedStatus'; status.className = 'panel-shared-status';
+    status.setAttribute('role', 'status'); status.dataset.kind = 'info';
+    row1.append(back, label, modes,
+      group('Document (focused panel)', [lockBtn, saveBtn, termBtn, versionBtn, imagesBtn], 'md-only'),
+      wrapGroup, imageOps, status);
+
+    // Row 2: formatting. Buttons proxy [data-docx-cmd] / [data-docx-blk] in the
+    // frame, which exist only in visual Edit mode, so the row shows only there.
+    const row2 = document.createElement('div');
+    row2.id = 'panelSharedFormatRow';
+    row2.className = 'panel-shared-row panel-shared-row2';
+    row2.hidden = true;
+    row2.setAttribute('role', 'toolbar');
+    row2.setAttribute('aria-label', 'Formatting (focused panel)');
+    const format = group('Formatting (focused panel)', [
+      ['undo','\u21B6'],['redo','\u21B7'],['block-p','P'],['block-h1','H1'],['block-h2','H2'],
+      ['block-h3','H3'],['block-quote','\u275D'],['block-code','</>'],['bold','B'],
+      ['italic','I'],['strike','S'],['inline-code','<>'],['highlight','\u{1F58D}'],
+      ['link','\u{1F517}'],['ul','\u2022 List'],['ol','1. List'],['task','\u2611'],
+      ['insert-table','\u229E +Table'],['insert-hr','\u2015'],['insert-p','\uFF0B'],
+      ['toggle-raw-block','\u2328 Hybrid'],
+    ].map(([cmd, text]) => mk(text, 'Format focused panel: ' + cmd,
+      proxy('[data-docx-cmd="' + cmd + '"]'))).concat(
+      [['up','\u2191'],['down','\u2193'],['dup','\u29C9'],['del','\u{1F5D1}']].map(([cmd, text]) =>
+        mk(text, 'Block ' + cmd, proxy('[data-docx-blk="' + cmd + '"]')))), 'md-only');
+    row2.append(format);
+    sharedToolbar.append(row1, row2);
     bar.appendChild(sharedToolbar);
+    // Popovers render in this page; a press anywhere else closes them (a press
+    // on their own buttons or inside a popover is handled by that control).
+    document.addEventListener('pointerdown', ev => {
+      const t = ev.target;
+      if (t?.closest?.('.md-tool-popover, [data-shared-tool-pop]')) return;
+      closeToolPopovers();
+    }, true);
+    document.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape' || !document.querySelector('.md-tool-popover:not([hidden])')) return;
+      closeToolPopovers(); ev.preventDefault();
+    });
   }
   function syncSharedToolbar() {
     if (!sharedToolbar) return;
@@ -1431,27 +1554,34 @@
     const label = sharedToolbar.querySelector('#panelSharedLabel');
     if (label) {
       const fileName = String(f.cur.path).split('/').pop() || f.cur.path;
-      label.textContent = f.panel + ' · ' + fileName + (f.cur.kind === 'markdown' ? ' · ' + (f.cur.mode || 'preview') : '');
+      const text = f.panel + ' \u00b7 ' + fileName + (f.cur.kind === 'markdown' ? ' \u00b7 ' + (f.cur.mode || 'preview') : '');
+      if (label.textContent !== text) label.textContent = text;
       label.title = f.cur.path + ' (Esc: back to folder)';
     }
     const isMd = f.cur.kind === 'markdown';
+    const mode = f.cur.mode || 'preview';
     sharedToolbar.querySelectorAll('.md-only').forEach(el => { el.hidden = !isMd; });
     sharedToolbar.querySelectorAll('.image-only').forEach(el => { el.hidden = f.cur.kind !== 'image'; });
-    // Preview is clean reading (Duong bug 2026-12-16): Save/Wrap/Version
-    // and all formatting tools appear only in Edit/Source mode. The mode
-    // switch itself stays so the user can enter Edit.
-    const mdPreview = isMd && (f.cur.mode || 'preview') === 'preview';
-    sharedToolbar.querySelectorAll('.md-edit-only').forEach(el => {
-      el.hidden = !isMd || mdPreview;
-    });
-    sharedToolbar.querySelectorAll('[data-md-only-btn]').forEach(el => { el.hidden = !isMd; });
+    // Wrap only changes the Source editor, so it shows only there.
+    sharedToolbar.querySelectorAll('.md-source-only').forEach(el => { el.hidden = !isMd || mode !== 'source'; });
+    // Row 2 proxies the visual editor's ribbon: Edit only (absent in Preview and Source).
+    const row2 = sharedToolbar.querySelector('#panelSharedFormatRow');
+    const st = row2State[f.panel];
+    if (st.mode !== mode || !isMd) { st.mode = mode; st.collapsed = false; }
+    if (row2) {
+      row2.hidden = !(isMd && mode === 'visual');
+      row2.classList.toggle('is-collapsed', st.collapsed);
+      row2.setAttribute('aria-hidden', String(st.collapsed));
+      row2.toggleAttribute('inert', st.collapsed);
+    }
+    sharedToolbar.dataset.row2 = row2 && !row2.hidden && !st.collapsed ? 'shown' : 'hidden';
     for (const btn of sharedToolbar.querySelectorAll('[data-shared-md-mode]')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.sharedMdMode === (f.cur.mode || 'preview')));
+      btn.setAttribute('aria-pressed', String(btn.dataset.sharedMdMode === mode));
     }
     const lockBtn = sharedToolbar.querySelector('[data-shared-md-lock]');
     if (lockBtn && isMd) {
       const on = mdLockOn(f.cur.path);
-      lockBtn.textContent = on ? '🔒 Lock: ON' : '🔓 Lock: OFF';
+      lockBtn.textContent = on ? '\u{1F512} Lock' : '\u{1F513} Lock';
       lockBtn.setAttribute('aria-pressed', String(on));
       lockBtn.title = on
         ? 'Lock ON: your edits autosync to the original file (click to stage only)'
@@ -1461,9 +1591,10 @@
     if (wrapBtn) {
       let on = true;
       try { on = localStorage.getItem('lantern-md-source-wrap') !== 'off'; } catch (_) {}
-      wrapBtn.textContent = on ? '↵ Wrap: ON' : '→ Wrap: OFF';
       wrapBtn.setAttribute('aria-pressed', String(on));
+      wrapBtn.title = on ? 'Wrap long lines: ON (click to turn off)' : 'Wrap long lines: OFF (click to turn on)';
     }
+    scheduleToolbarRefresh();
   }
 
   /* ---------- Markdown: follows the panel (no separate concept) ---------- */
@@ -1571,6 +1702,8 @@
     window.addEventListener('message', ev => {
       if (ev.origin !== window.location.origin) return;
       if (!ev.data || ev.data.type !== 'lantern-md-esc-exit') return;
+      // Esc with focus in the frame closes an open Version/Images popover first.
+      if (document.querySelector('.md-tool-popover:not([hidden])')) { closeToolPopovers(); return; }
       const f = focusedPanelContent();
       if (f) showPanelContent(f.panel, false);
     });

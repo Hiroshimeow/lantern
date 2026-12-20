@@ -153,7 +153,8 @@ class P1P2UxRegressions(unittest.TestCase):
         # REG-MD-DIFF-MODE under REG-MD-LOCK: Lock replaces the Diff
         # button; pending-diff navigation is the Change pair.
         self.assertTrue(any("Lock" in t for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
-        self.assertTrue(any("Change" in t for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
+        # Owner 2026-12-20: change navigation lives in the document's floating bar, not the toolbar.
+        self.assertFalse(any("Change" in t for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
         self.assertFalse(any(t.strip() == "Diff" for t in state["toolbar"]), f"REG-MD-DIFF-MODE {state}")
         fa = [f for f in p.frames if "alpha" in f.url][0]
         def cell_box(txt):

@@ -335,7 +335,8 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         self.assertLess(box["y"], 120, "pending bar anchored to panel top, not mid-screen")
         self.assertIn("AIEDITED", fr.evaluate("() => document.body.innerText"))
         idx0 = fr.evaluate("() => window.__lanternMdVisual.state.currentHunkIdx")
-        p.locator("#panelSharedToolbar button", has_text="↓ Change").click()
+        # The floating bar inside the document owns change navigation (the toolbar copy was removed).
+        frame.locator("#mdStickyDiffBar button", has_text="Next").click()
         p.wait_for_timeout(800)
         idx1 = fr.evaluate("() => window.__lanternMdVisual.state.currentHunkIdx")
         self.assertNotEqual(idx0, idx1, "Change must jump to next hunk")
@@ -547,7 +548,8 @@ class Lantern10RegressionsE2E(unittest.TestCase):
     def test_reg_editor_preview_split_panels(self):
         p = self.page()
         self.open_md(p, "ep.md")
-        p.locator("#panelSharedToolbar button", has_text="E ∥ P").first.click()
+        # The toolbar button was removed; the editor+preview split stays reachable through openMarkdown.
+        p.evaluate("() => LanternPanes.openMarkdown('ep.md', 'editor-preview')")
         p.wait_for_function("() => window.LanternSplitPanes.snapshot().open", timeout=15000)
         p.wait_for_timeout(2500)
         frames = [f for f in p.frames if f != p.main_frame]

@@ -271,7 +271,6 @@
     const list = document.getElementById('explorerTabsList');
     const select = document.getElementById('explorerTabSelect');
     const closeCurrent = document.getElementById('explorerTabCloseBtn');
-    const duplicate = document.getElementById('explorerTabDuplicateBtn');
     const create = document.getElementById('explorerTabNewBtn');
     if (list) {
       list.innerHTML = model.tabs.map(tab => {
@@ -307,7 +306,6 @@
       closeCurrent.title = model.tabs.length === 1 ? 'Close tab (opens a fresh Root tab)' : 'Close tab';
     }
     const atLimit = model.tabs.length >= maxTabs;
-    if (duplicate) duplicate.disabled = atLimit;
     if (create) create.disabled = atLimit;
     const bar = document.getElementById('explorerTabsBar');
     if (bar) bar.dataset.tabCount = String(model.tabs.length);
@@ -342,7 +340,6 @@
     const list = document.getElementById('explorerTabsList');
     const select = document.getElementById('explorerTabSelect');
     const closeCurrent = document.getElementById('explorerTabCloseBtn');
-    const duplicate = document.getElementById('explorerTabDuplicateBtn');
     const create = document.getElementById('explorerTabNewBtn');
     // Middle click closes the tab under the pointer, like a browser tab.
     list?.addEventListener('mousedown', event => { if (event.button === 1) event.preventDefault(); });
@@ -376,7 +373,6 @@
     });
     select?.addEventListener('change', () => void switchTab(select.value, { focus: true }));
     closeCurrent?.addEventListener('click', () => void closeTab(model?.activeId, { focus: true }));
-    duplicate?.addEventListener('click', () => void duplicateActive({ focus: true }));
     create?.addEventListener('click', () => void newTab({ focus: true }));
     window.addEventListener('pagehide', () => captureActive({ renderTabs: false }));
   }

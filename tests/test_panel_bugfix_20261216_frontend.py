@@ -50,10 +50,10 @@ class PanelBugfix20261216Tests(unittest.TestCase):
 
 
     def test_md_preview_clean_edit_tools_only_in_edit(self):
-        assert PANES.count('md-only md-edit-only') == 2  # doc group + format group
-        assert "querySelectorAll('.md-edit-only')" in PANES
-        assert "mdPreview = isMd && (f.cur.mode || 'preview') === 'preview'" in PANES
-        assert 'el.hidden = !isMd || mdPreview' in PANES
+        # Owner 2026-12-20: row 1 (Save/Version/Image/Lock) shows in every Markdown
+        # mode; only the formatting row 2 is Edit-only; Wrap shows only in Source.
+        assert "row2.hidden = !(isMd && mode === 'visual')" in PANES
+        assert "'md-only md-source-only'" in PANES
         assert '.md-shared-group[hidden]{display:none!important}' in CSS
         # mode switch stays visible in preview so Edit is reachable
         assert "'md-only');" in PANES  # modes group is md-only, not edit-only
