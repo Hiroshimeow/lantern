@@ -5,6 +5,9 @@
   // --- Step 2 (v7): AST / Block-Level + Line-Level Milkdown Raw Format Protection ---
   function unescapeInlineSegment(segment, referenceText = '') {
     let s = String(segment ?? '');
+    // Almost no segment holds an escape; scanning the whole reference document
+    // for each of them made every keystroke cost a full second on long files.
+    if (!s.includes('\\') && !s.includes('&#')) return s;
     if (!referenceText || !referenceText.includes('\\_')) s = s.replace(/\\_/g, '_');
     if (!referenceText || !referenceText.includes('\\--')) s = s.replace(/\\--/g, '--');
     if (!referenceText || !referenceText.includes('\\&')) s = s.replace(/\\&/g, '&');
@@ -39,7 +42,19 @@
     }).join('\n');
   }
 
+  // Each edit re-compares the whole document, nearly all of it unchanged lines.
+  const canonicalLineCache = new Map();
   function canonicalizeMdLineForCompare(line) {
+    const key = String(line ?? '');
+    let canon = canonicalLineCache.get(key);
+    if (canon === undefined) {
+      canon = computeCanonicalMdLine(key);
+      if (canonicalLineCache.size > 20000) canonicalLineCache.clear();
+      canonicalLineCache.set(key, canon);
+    }
+    return canon;
+  }
+  function computeCanonicalMdLine(line) {
     const s = String(line ?? '').trim()
       .replace(/\\_/g, '_')
       .replace(/\\--/g, '--')
@@ -649,9 +664,10 @@
   // AI pending = real file diverged from accepted baseline beyond the
   // user's own acked draft (hunk source attribution is unreliable for
   // pane drafts, so compare texts, not hunk.source).
+  // The file on disk differs from the accepted baseline only when something
+  // outside this editor changed it (Lanbot, VS Code, a restored version).
   const hasBotHunks = () => (view.hunks || []).some(h => h && h.botText)
-    || (cleanLineEndings(view.realText || view.baseline) !== cleanLineEndings(view.baseline)
-        && cleanLineEndings(view.realText || '') !== cleanLineEndings(view.ackedText || ''));
+    || cleanLineEndings(view.realText || view.baseline) !== cleanLineEndings(view.baseline);
   const scheduleLockSync = () => {
     clearTimeout(view.lockTimer);
     if (!view.lockOn) return;
@@ -800,7 +816,36 @@
   const key = location.origin + ':' + path + (paneInstanceId ? ':pane:' + paneInstanceId : '');
   const escapeCss = s => s.replace(/[^A-Za-z0-9_-]/g, '-');
   const cleanLineEndings = text => String(text || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  // Embedded in a panel, this document's own bar is hidden: the panel toolbar
+  // shows its messages, save state and image audit instead.
+  const embeddedHost = (() => {
+    try {
+      return new URLSearchParams(location.search || '').get('embedded') === '1' && window.parent !== window
+        && window.parent.document ? window.parent : null;
+    } catch (_) { return null; }
+  })();
+  const toolbarState = () => ({
+    images: view.imageAudit || null,
+    saving: Boolean(view.saving),
+    pendingHunks: (view.hunks || []).length,
+    status: { text: view.statusText || '', kind: view.statusKind || 'info' },
+  });
+  let toolbarNotice = 0;
+  let toolbarSig = '';
+  const notifyToolbar = () => {
+    if (!embeddedHost || toolbarNotice) return;
+    toolbarNotice = setTimeout(() => {
+      toolbarNotice = 0;
+      const sig = JSON.stringify(toolbarState());
+      if (sig === toolbarSig) return;
+      toolbarSig = sig;
+      embeddedHost.dispatchEvent(new embeddedHost.CustomEvent('lantern:md-toolbar', { detail: { paneInstanceId, path } }));
+    }, 0);
+  };
   const status = (message, kind = 'info') => {
+    view.statusText = String(message || '');
+    view.statusKind = kind;
+    notifyToolbar();
     const target = view.status || topStatus;
     if (target) {
       target.textContent = message;
@@ -815,12 +860,10 @@
   };
   const api = async (url, options = {}) => {
     const workGet = url.startsWith('/api/work?');
-    if (paneInstanceId && url === '/api/md/versions/restore') {
-      throw Error('Version restore is document-wide; leave the pane and resolve its revision first');
-    }
+    const versionRestore = url === '/api/md/versions/restore';
     if (paneInstanceId && workGet) {
       url += '&paneInstanceId=' + encodeURIComponent(paneInstanceId);
-    } else if (paneInstanceId && url.startsWith('/api/work/')) {
+    } else if (paneInstanceId && (versionRestore || url.startsWith('/api/work/'))) {
       // Bind the document and pane at the network boundary, never implicitly
       // to a later active pane or to the legacy no-pane write-through slot.
       if (typeof options.body !== 'string') throw Error('Pane write needs JSON');
@@ -845,7 +888,7 @@
       throw error;
     }
     if (paneInstanceId) {
-      if (workGet && data.realVersion) {
+      if ((workGet || versionRestore) && data.realVersion) {
         view.paneBaseVersion = data.userDraft?.baseVersion || data.realVersion;
       } else if (url === '/api/work/save' && data.version) {
         view.paneBaseVersion = data.version;
@@ -905,6 +948,7 @@
 
 
 
+  let lastReconciled = null;   // same serialized text and reference give the same Markdown
   const getEditorText = () => {
     if (!view.instance) return '';
     if (view.mode === 'visual') {
@@ -913,7 +957,9 @@
         return refText;
       }
       const raw = view.instance.getMarkdown() || '';
-      return reconcileVisualMarkdown(raw, refText);
+      if (lastReconciled?.raw !== raw || lastReconciled.ref !== refText)
+        lastReconciled = { raw, ref: refText, text: reconcileVisualMarkdown(raw, refText) };
+      return lastReconciled.text;
     }
     return view.instance.getMarkdown() || '';
   };
@@ -2620,12 +2666,8 @@
       const local = view.active && view.instance ? getEditorText() : prevReal;
       const locallyEdited = view.active && view.instance && !matchesLastSaved(local);
       if (locallyEdited && currentVersion !== view.currentVersion) {
-        if (paneInstanceId) {
-          view.conflict = true;
-          status('Pane source changed while typing. Your draft remains recoverable; resolve the version conflict.', 'warn');
-          await drafts.write(local).catch(() => {});
-          return false;
-        }
+        // The pane's next write merges against the new source text.
+        if (paneInstanceId) return flushWorkingCopy(local);
         // No blind overwrite. Conflicting human/bot/VS Code hunks remain in
         // the browser recovery copy until the user resolves them.
         const merge = diffApi()?.merge3(prevReal, local, realText);
@@ -2943,6 +2985,56 @@
   // Every edit goes to the project .md, not md_temp. A CAS rejects writes
   // based on stale file versions (VS Code, bot, or another browser).
   let writingReal = null;
+  const PANE_OVERLAP = 'The file changed on disk in the same lines you edited. Your text is kept here; Undo All loads the disk text.';
+
+  // The .md changed outside this pane while it held its own draft. Merge both
+  // and rebase the draft (the server checks draft hash and new base). Returns
+  // false when both sides changed the same lines; nothing is written then.
+  const rebasePaneDraft = async text => {
+    const state = await fetchWorkState();
+    const merge3 = diffApi()?.merge3;
+    if (!state?.saved || !merge3) return false;
+    const stale = Boolean(state.work?.hasConflict);
+    // Without the text a stale draft was based on, a merge could drop its edits.
+    if (stale && typeof state.work.baseContent !== 'string') return false;
+    const realText = state.realContent ?? state.saved.content;
+    const theirs = stale ? realText : (state.userDraft?.content ?? realText);
+    const merge = merge3(stale ? state.work.baseContent : (view.ackedText || view.baseline || ''), text, theirs);
+    if (!merge || merge.conflicts?.length) return false;
+    view.paneBaseVersion = state.realVersion;
+    const result = await api('/api/work/write', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, content: merge.text, expectHash: paneDraftHash(state),
+        baseVersion: state.realVersion, allowConcurrent: true, userDraft: true }),
+    });
+    view.paneBaseVersion = state.realVersion;
+    view.version = state.saved.version;
+    view.baseline = state.saved.content;
+    view.realText = realText;
+    view.realVersion = state.realVersion;
+    view.currentVersion = result.currentVersion;
+    view.conflict = false;
+    const live = view.active && view.instance ? getEditorText() : text;
+    // Source must also forget the refused patches, so it always takes the text anew.
+    if (live === merge.text && view.mode !== 'source') {
+      view.workHash = result.hash || null;
+      view.workState = result.state;
+      view.ackedText = merge.text;
+      view.lastSaved = merge.text;
+      renderDraftDiff();
+    } else {
+      await applyWorkingText(merge.text, result.hash, { backed: true });
+      if (live !== text) {
+        // Typed during the request: put that back on top as a normal edit.
+        const typed = merge3(text, live, merge.text);
+        if (!typed || typed.conflicts?.length) return false;
+        await applyWorkingText(typed.text, result.hash, { backed: false });
+        queueDraft();
+      }
+    }
+    return true;
+  };
 
   const flushSourcePatches = async () => {
     if (!view.version || !view.instance?.takePendingPatches) return false;
@@ -2992,8 +3084,9 @@
           await drafts.write(local).catch(() => {});
           if (error.status === 409) {
             if (paneInstanceId) {
+              if (await rebasePaneDraft(local).catch(() => false)) continue;
               view.conflict = true;
-              status('Pane draft revision changed; local Source edits retained. Resolve without an automatic merge.', 'error');
+              status(PANE_OVERLAP, 'error');
               return false;
             }
             try {
@@ -3072,34 +3165,14 @@
         } catch (error) {
           if (error.status !== 409) throw error;
           if (paneInstanceId) {
-            // Other panel saved first: merge against the new real text and
-            // rebase this pane draft (server CAS on draft hash + new base),
-            // then retry once. No lost update, no blind overwrite.
-            try {
-              const state = await fetchWorkState();
-              const realText = state.realContent ?? state.work?.realContent ?? state.saved?.content ?? '';
-              const merge = diffApi()?.merge3(view.ackedText || view.baseline || '', text, realText);
-              if (merge && !merge.conflicts?.length) {
-                view.paneBaseVersion = state.realVersion;
-                view.realVersion = state.realVersion;
-                view.workHash = state.userDraft?.hash || view.workHash;
-                view.baseline = state.saved?.content ?? view.baseline;
-                view.version = state.saved?.version ?? view.version;
-                const rebased = await put(merge.text, view.workHash, state.realVersion);
-                view.workHash = rebased.hash || null;
-                view.currentVersion = rebased.currentVersion;
-                view.ackedText = merge.text;
-                view.lastSaved = merge.text;
-                view.conflict = false;
-                if (merge.text !== text) await applyWorkingText(merge.text, view.workHash, { backed: false });
-                renderDraftDiff();
-                broadcastDoc(merge.text);
-                scheduleLockSync();
-                return true;
-              }
-            } catch (_) {}
+            // Another panel, Lanbot or VS Code changed the file first.
+            if (await rebasePaneDraft(text).catch(() => false)) {
+              broadcastDoc(view.ackedText);
+              scheduleLockSync();
+              return true;
+            }
             view.conflict = true;
-            status('Pane draft revision conflict; local edits retained without a speculative merge.', 'error');
+            status(PANE_OVERLAP, 'error');
             await drafts.write(text).catch(() => {});
             return false;
           }
@@ -3206,14 +3279,15 @@
     if (view.saveButton) view.saveButton.disabled = view.saving;
     if (topActions) topActions.hidden = !(view.active || paged || view.dirty);
     syncStatusVisibility();
+    notifyToolbar();
   };
 
-  const ensureShellStyle = () => {
-    if (document.querySelector('link[href="/static/markdown_visual_shell.css"]')) return;
-    const sheet = document.createElement('link');
+  const ensureShellStyle = (doc = document) => {
+    if (doc.querySelector('link[href="/static/markdown_visual_shell.css"]')) return;
+    const sheet = doc.createElement('link');
     sheet.rel = 'stylesheet';
     sheet.href = '/static/markdown_visual_shell.css';
-    document.head.appendChild(sheet);
+    doc.head.appendChild(sheet);
   };
 
   // v9.22 Zero-Milkdown Hybrid Option 1 + Option 3 DOCX-Style Visual Editor
@@ -4156,7 +4230,10 @@
     if (window.__lanternMdPaged?.active) {
       return window.__lanternMdPaged.save(true);
     }
-    if (view.loading || view.saving || view.conflict) {
+    if (view.loading || view.saving) return;
+    if (view.conflict) {
+      if (manual) status(paneInstanceId && view.workState !== 'missing' ? PANE_OVERLAP
+        : 'Not saved: resolve the file conflict first.', 'error');
       return;
     }
     pushUndoSnapshot();
@@ -4166,14 +4243,20 @@
     restoreButtons();
     // Autosync saves run in the background. Remember the editor text now so a
     // reply describing the OLD draft never overwrites what the user did meanwhile.
-    const editorAtSaveStart = view.active && view.instance ? getEditorText() : null;
+    let editorAtSaveStart = view.active && view.instance ? getEditorText() : null;
     try {
-      const state = await fetchWorkState();
+      let state = await fetchWorkState();
       if (!state.saved) throw new Error('Project Markdown file is unavailable');
+      if (paneInstanceId && state.work?.hasConflict) {
+        if (!(await rebasePaneDraft(editorAtSaveStart ?? state.work.content))) throw new Error(PANE_OVERLAP);
+        if (editorAtSaveStart !== null)
+          editorAtSaveStart = view.mode === 'source' ? view.ackedText.replace(/\r\n?/g, '\n') : view.ackedText;
+        state = await fetchWorkState();
+      }
       if (paneInstanceId && !state.work && state.userDraft?.hash === state.realVersion
           && state.saved.version === state.realVersion) {
         view.dirty = false;
-        if (manual) status('Pane draft already matches the saved source.', 'info');
+        if (manual) status('Already saved.', 'info');
         return;
       }
       const curCheck = state.work?.content ?? state.userDraft?.content ?? state.realContent ?? state.saved.content;
@@ -4232,7 +4315,7 @@
         await refreshDiskBaseline();
         if (!view.conflict) return save(manual, true);
       }
-      status('Could not accept diff: ' + error.message, 'error');
+      status('Not saved: ' + error.message, 'error');
     } finally {
       view.saving = false;
       restoreButtons();
@@ -4891,29 +4974,35 @@
         });
       }
       const refreshed = paneInstanceId ? await fetchWorkState() : state;
-      const baseline = paneInstanceId ? (refreshed.realContent ?? refreshed.saved.content)
+      // Dropping this pane's own draft can leave changes made outside it; show
+      // those as still pending instead of pretending the file is clean.
+      const next = paneInstanceId ? (refreshed.work?.content ?? refreshed.saved.content)
         : state.saved.content;
-      view.version = state.saved.version;
+      view.version = refreshed.saved.version;
       view.currentVersion = paneInstanceId ? refreshed.currentVersion : state.saved.version;
       if (paneInstanceId) {
         view.paneBaseVersion = refreshed.realVersion;
         view.realVersion = refreshed.realVersion;
       }
-      view.baseline = baseline;
-      view.workHash = null;
-      view.workState = 'clean';
-      view.ackedText = baseline;
-      view.lastSaved = baseline;
-      view.dirty = false;
+      view.baseline = refreshed.saved.content;
+      view.realText = paneInstanceId ? (refreshed.realContent ?? next) : next;
+      view.userDraftText = null;
+      view.conflict = false;
+      view.workHash = paneInstanceId ? paneDraftHash(refreshed) : null;
+      view.workState = view.workHash ? 'pending' : 'clean';
+      view.ackedText = next;
+      view.lastSaved = next;
+      view.dirty = Boolean(paneInstanceId && refreshed.work);
       await drafts.clear().catch(() => {});
       if (view.active) {
-        await applyWorkingText(baseline, null, { backed: true });
+        await applyWorkingText(next, view.workHash, { backed: true });
         view.instance?.focus?.();
       } else {
-        await renderDraftPreview(baseline);
+        await renderDraftPreview(next);
       }
       renderDraftDiff();
-      status('Reverted pending changes.', 'info');
+      status(view.dirty ? 'Your edits are undone. Changes made outside this panel are still pending; Undo All again removes them.'
+        : 'Reverted pending changes.', 'info');
     } catch (err) {
       status('Cannot discard diff: ' + err.message, 'error');
     }
@@ -5052,6 +5141,7 @@
   function updateStickyDiffBar(hunks = view.hunks || []) {
     const bar = ensureStickyDiffBar();
     const count = Array.isArray(hunks) ? hunks.length : 0;
+    notifyToolbar();
     if (!count && !view.botUndoStack.length) {
       if (!bar.hidden || bar.textContent) {
         bar.hidden = true;
@@ -5665,6 +5755,8 @@
     return mdTerminalBundlePromise;
   }
 
+  let toggleToolPopover = () => false;
+  let closeToolPopovers = () => {};
   function mountMarkdownExtraToolbar() {
     const barBottom = document.querySelector('.md-bar .bar-bottom');
     const barTop = document.querySelector('.md-bar .bar-top');
@@ -5771,20 +5863,41 @@
     versionMenu.className = 'md-version-diff-menu';
     versionMenu.hidden = true;
     versionWrap.append(versionBtn);
-    document.body.appendChild(versionMenu);
-    const positionFixedPopover = (btnEl, popEl) => {
-      const r = btnEl.getBoundingClientRect();
+    // Embedded, the buttons live in the panel toolbar outside this frame, so
+    // their popovers are drawn in that page, right under the button.
+    const popWindow = embeddedHost || window;
+    const mountToolPopover = el => {
+      ensureShellStyle(popWindow.document);
+      el.classList.add('md-tool-popover');
+      popWindow.document.body.appendChild(el);
+      if (embeddedHost) window.addEventListener('pagehide', () => el.remove());
+    };
+    mountToolPopover(versionMenu);
+    const positionFixedPopover = (btnEl, popEl) => positionPopoverAt(btnEl.getBoundingClientRect(), popEl);
+    const positionPopoverAt = (r, popEl) => {
       popEl.style.position = 'fixed';
       popEl.style.top = `${Math.round(r.bottom + 5)}px`;
-      popEl.style.left = `${Math.max(8, Math.min(window.innerWidth - 300, Math.round(r.left)))}px`;
+      popEl.style.left = `${Math.max(8, Math.min(popWindow.innerWidth - Math.max(300, popEl.offsetWidth) - 8, Math.round(r.left)))}px`;
       popEl.style.right = 'auto';
       popEl.style.zIndex = '9999';
+      // Version times fly out to the right; list them inside when there is no room.
+      popEl.classList.toggle('is-stacked', popEl.getBoundingClientRect().right + 210 > popWindow.innerWidth);
     };
 
     const applyRestoredVersion = async (vItem) => {
-      if (view.saving || view.loading || view.piTurn) return;
       versionMenu.hidden = true;
+      if (view.saving || view.loading || view.piTurn) {
+        status(view.piTurn ? 'Lanbot is editing this file; switch version when it finishes.'
+          : 'Still saving; try the version again in a moment.', 'warn');
+        return;
+      }
+      clearTimeout(view.draftTimer);
+      clearTimeout(view.lockTimer);
+      pushUndoSnapshot();
       try {
+        // Text typed in the last moment must reach the draft, so the server
+        // can keep it in the version list before replacing the file.
+        if (view.active && view.instance && !(await saveDraft())) return;
         const res = await api('/api/md/versions/restore', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5798,6 +5911,11 @@
           view.baseline = baselineDoc.content;
         }
         view.currentVersion = res.currentVersion || vItem.version;
+        view.realVersion = res.realVersion || view.currentVersion;
+        view.realText = res.realContent ?? workDoc?.realContent ?? nextText;
+        view.userDraftText = res.userDraft?.content ?? null;
+        view.conflict = false;
+        await drafts.clear().catch(() => {});
         view.workHash = workDoc?.hash || null;
         view.workState = res.state || (view.workHash ? 'pending' : 'clean');
         view.ackedText = nextText;
@@ -5886,16 +6004,27 @@
       }
     };
 
+    const toggleToolPopoverAt = (kind, rect) => {
+      ensureShellStyle();
+      const pop = kind === 'images' ? auditPopover : versionMenu;
+      const willOpen = pop.hidden;
+      closeToolPopovers();
+      if (!willOpen) return false;
+      pop.hidden = false;
+      positionPopoverAt(rect, pop);
+      if (kind === 'images') void refreshImageAudit();
+      else void loadAndRenderVersionMenu().then(() => { if (!pop.hidden) positionPopoverAt(rect, pop); });
+      return true;
+    };
+    closeToolPopovers = () => { versionMenu.hidden = true; auditPopover.hidden = true; };
+    toggleToolPopover = (kind, anchor) => {
+      const frame = embeddedHost ? window.frameElement.getBoundingClientRect() : { left: 0, top: 0 };
+      return toggleToolPopoverAt(kind, { left: anchor.left + frame.left, right: anchor.right + frame.left,
+        top: anchor.top + frame.top, bottom: anchor.bottom + frame.top });
+    };
     versionBtn.addEventListener('click', ev => {
       ev.stopPropagation();
-      ensureShellStyle();
-      const willOpen = versionMenu.hidden;
-      auditPopover.hidden = true;
-      versionMenu.hidden = !willOpen;
-      if (willOpen) {
-        positionFixedPopover(versionBtn, versionMenu);
-        void loadAndRenderVersionMenu();
-      }
+      toggleToolPopoverAt('version', versionBtn.getBoundingClientRect());
     });
 
     // --- v8.0: Missing / Unreferenced Image Audit Button + Move to old/ ---
@@ -5911,18 +6040,12 @@
     auditPopover.className = 'md-image-audit-popover';
     auditPopover.hidden = true;
     auditWrap.append(auditBtn);
-    document.body.appendChild(auditPopover);
+    mountToolPopover(auditPopover);
+    imageAuditPopover = auditPopover;
 
     auditBtn.addEventListener('click', ev => {
       ev.stopPropagation();
-      ensureShellStyle();
-      const willOpen = auditPopover.hidden;
-      versionMenu.hidden = true;
-      auditPopover.hidden = !willOpen;
-      if (willOpen) {
-        positionFixedPopover(auditBtn, auditPopover);
-        void refreshImageAudit();
-      }
+      toggleToolPopoverAt('images', auditBtn.getBoundingClientRect());
     });
 
     // --- v8.2: Package .md + assets into <name>.zip in current folder (connected to Lantern archive mode) ---
@@ -6041,11 +6164,12 @@
   }
 
   let imageAuditTimer = 0;
+  let imageAuditPopover = null;
   async function refreshImageAudit() {
     clearTimeout(imageAuditTimer);
     imageAuditTimer = setTimeout(async () => {
       const badge = document.getElementById('mdImageAuditBadge');
-      const pop = document.getElementById('mdImageAuditPopover');
+      const pop = imageAuditPopover;
       if (!badge || !pop) return;
       try {
         const res = await fetch('/api/md/image-audit?p=' + encodeURIComponent(path), { cache: 'no-store', credentials: 'same-origin' });
@@ -6056,6 +6180,8 @@
         const items = Array.isArray(d.items) ? d.items : [];
         const refCount = Number(d.referencedCount || 0);
         const totalBadgeCount = refCount + unused.length;
+        view.imageAudit = { referenced: refCount, missing: missing.length, unused: unused.length };
+        notifyToolbar();
         ensureShellStyle();
         badge.hidden = false;
         const hasIssue = missing.length > 0 || unused.length > 0;
@@ -7815,5 +7941,7 @@
   window.__lanternMdVisual = { get state() { return view; }, open: start,
     show: start, save: () => save(true), preview: close, flushNow: saveDraft,
     beginBotTurn, cancelBotTurn, touchBotTurn, onWorkLocked, onWorkChanged, undoLastBotTurn, jumpToDiffHunk, setLock, get lockOn() { return view.lockOn; }, docUndoRedo,
-    reconcileVisualMarkdown, syncSplitScrollFrom, refreshImageAudit };
+    reconcileVisualMarkdown, syncSplitScrollFrom, refreshImageAudit, toolbarState,
+    toggleToolPopover: (kind, anchor) => toggleToolPopover(kind, anchor),
+    closeToolPopovers: () => closeToolPopovers() };
 })();

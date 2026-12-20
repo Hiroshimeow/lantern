@@ -390,6 +390,9 @@ th.md-table-td-mod{background:rgba(245,158,11,.18)!important;outline:1px solid r
 .md-version-time-sublist{position:absolute;top:0;left:calc(100% + 4px);z-index:98;min-width:190px;max-height:280px;overflow-y:auto;padding:5px;border:1px solid #38526e;border-radius:10px;background:rgba(11,18,28,.98);box-shadow:0 12px 32px rgba(0,0,0,.65);display:none;flex-direction:column;gap:2px}
 .md-version-date-item:hover > .md-version-time-sublist,
 .md-version-date-item.is-open > .md-version-time-sublist{display:flex}
+.md-version-diff-menu.is-stacked{max-height:70vh;overflow-y:auto}
+.md-version-diff-menu.is-stacked .md-version-date-item{flex-wrap:wrap}
+.md-version-diff-menu.is-stacked .md-version-time-sublist{position:static;flex:1 1 100%;box-shadow:none}
 .md-version-time-btn{border:1px solid transparent;border-radius:7px;background:transparent;color:#dcecff;padding:5px 9px;text-align:left;font:600 11.5px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap}
 .md-version-time-btn:hover{background:#1e3654;border-color:rgba(126,170,255,.42);color:#fff}
 .md-version-time-btn.is-current{border-color:rgba(104,227,122,.45);background:rgba(34,197,94,.14);color:#bbf7d0}

@@ -215,22 +215,67 @@ class LiveMarkdownStore:
     def _save_pane_meta(self, path: Path, meta: dict[str, Any]) -> None:
         self._atomic_copy_bytes(path, json.dumps(meta, sort_keys=True).encode("utf-8"))
 
+    @staticmethod
+    def _pane_base_path(draft_path: Path) -> Path:
+        """The source text a pane draft was based on, for merging after outside edits."""
+        return draft_path.with_name(".base.md")
+
+    def _drop_pane_draft(self, draft_path: Path, meta_path: Path) -> None:
+        for path in (draft_path, meta_path, self._pane_base_path(draft_path)):
+            path.unlink(missing_ok=True)
+        try:
+            draft_path.parent.rmdir()
+        except OSError:
+            pass
+
+    def _pane_open(self, draft_path: Path, meta_path: Path, pane_id: str,
+                   current_version: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Return (meta, draft). A draft holding no edits follows the file instead of going stale."""
+        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        if meta is None:
+            return None, None
+        draft = self._read_real(draft_path)
+        if draft["version"] == meta["baseVersion"] != current_version:
+            self._drop_pane_draft(draft_path, meta_path)
+            return None, None
+        return meta, draft
+
+    def _pane_adopt_real(self, draft_path: Path, meta_path: Path, pane_id: str,
+                         raw: bytes, version: str) -> dict[str, Any]:
+        """Start a pane draft from the source file exactly as it is on disk."""
+        draft_path.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_copy_bytes(draft_path, raw)
+        self._atomic_copy_bytes(self._pane_base_path(draft_path), raw)
+        meta = {"paneInstanceId": pane_id, "baseVersion": version, "updatedAt": time.time()}
+        self._save_pane_meta(meta_path, meta)
+        return meta
+
+    def _checkpoint_version(self, identifier: str, raw: bytes) -> None:
+        """Keep text about to be replaced on disk recoverable from the Version menu."""
+        version = hashlib.sha256(raw).hexdigest()
+        if any(str(e.get("version") or "") == version for e in self._load_version_index(identifier)):
+            return
+        # An initial-type entry is never coalesced away by a save in the next minute.
+        self._record_version_snapshot(identifier, raw, is_initial=True)
+
     def _pane_get(self, logical: str, real: Path, identifier: str, temp: Path,
                   pane_instance_id: str) -> dict[str, Any]:
         draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
         baseline = self._baseline(real, identifier, temp, logical=logical)
         current = self._read_real(real)
-        meta = self._pane_meta(draft_path, meta_path, pane_id)
-        draft = self._read_real(draft_path) if meta is not None else None
+        meta, draft = self._pane_open(draft_path, meta_path, pane_id, current["version"])
         stale = bool(draft and meta["baseVersion"] != current["version"]
                      and draft["version"] != current["version"])
         work = None
+        base_path = self._pane_base_path(draft_path)
         if draft and (draft["version"] != baseline["version"] or stale):
             work = {
                 "content": draft["content"], "hash": draft["version"],
                 "baseVersion": meta["baseVersion"], "realContent": current["content"],
                 "realHash": current["version"], "userContent": draft["content"],
                 "userHash": draft["version"], "hasConflict": stale,
+                "baseContent": (self._read_real(base_path)["content"]
+                                if stale and base_path.is_file() else None),
                 "updatedAt": meta["updatedAt"],
             }
         elif current["version"] != baseline["version"]:
@@ -269,7 +314,7 @@ class LiveMarkdownStore:
         draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
         self._baseline(real, identifier, temp, logical=logical)
         current = self._read_real(real)
-        meta = self._pane_meta(draft_path, meta_path, pane_id)
+        meta, _ = self._pane_open(draft_path, meta_path, pane_id, current["version"])
         new_draft = meta is None
         if new_draft:
             if base_version != current["version"]:
@@ -278,10 +323,8 @@ class LiveMarkdownStore:
             if expect_hash not in (None, "", current["version"]):
                 raise WorkingCopyError(409, "Unexpected first pane draft hash",
                                        reason="stale", currentVersion=current["version"])
-            draft_path.parent.mkdir(parents=True, exist_ok=True)
-            self._atomic_copy_bytes(draft_path, real.read_bytes())
-            meta = {"paneInstanceId": pane_id, "baseVersion": current["version"],
-                    "updatedAt": time.time()}
+            meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
+                                         real.read_bytes(), current["version"])
         elif base_version != meta["baseVersion"]:
             if base_version != current["version"]:
                 raise WorkingCopyError(409, "Pane source revision changed",
@@ -289,8 +332,12 @@ class LiveMarkdownStore:
             # Rebase onto the current real version (other panel saved
             # first); draft-hash CAS below still guards ownership.
             meta["baseVersion"] = base_version
+            self._atomic_copy_bytes(self._pane_base_path(draft_path), real.read_bytes())
         before = self._read_real(draft_path)
-        if not new_draft and expect_hash != before["version"]:
+        # After a save the kept draft holds no edits, so an editor that knows of
+        # no pending draft may start the next one without naming its hash.
+        fresh_start = not expect_hash and before["version"] == meta["baseVersion"]
+        if not new_draft and not fresh_start and expect_hash != before["version"]:
             raise WorkingCopyError(409, "Pane draft changed in another editor",
                                    reason="stale", currentVersion=before["version"])
         try:
@@ -300,7 +347,7 @@ class LiveMarkdownStore:
                 result = save_text_cas(draft_path, content, before["version"], self.max_bytes)
         except TextFileError as exc:
             if new_draft:
-                draft_path.unlink(missing_ok=True)
+                self._drop_pane_draft(draft_path, meta_path)
             raise WorkingCopyError(exc.status, str(exc),
                                    reason="stale" if exc.status == 409 else "invalid_draft",
                                    **exc.details) from exc
@@ -320,11 +367,17 @@ class LiveMarkdownStore:
                    expect_saved_version: str, now_ts: float | None) -> dict[str, Any]:
         draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
         baseline = self._baseline(real, identifier, temp, logical=logical)
-        meta = self._pane_meta(draft_path, meta_path, pane_id)
-        if meta is None:
-            raise WorkingCopyError(409, "Pane has no staged draft", reason="pane_draft_missing")
-        draft = self._read_real(draft_path)
         current = self._read_real(real)
+        meta, draft = self._pane_open(draft_path, meta_path, pane_id, current["version"])
+        if meta is None:
+            # Nothing typed here: the pending change was made outside the pane
+            # (Lanbot, VS Code). Save accepts exactly the revision the user saw.
+            if expect_hash != current["version"]:
+                raise WorkingCopyError(409, "Source changed before save",
+                                       reason="stale", currentVersion=current["version"])
+            meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
+                                         real.read_bytes(), current["version"])
+            draft = self._read_real(draft_path)
         if expect_hash != draft["version"]:
             raise WorkingCopyError(409, "Pane draft changed before save",
                                    reason="stale", currentVersion=draft["version"])
@@ -351,6 +404,7 @@ class LiveMarkdownStore:
         # revision advances. Another pane's old baseVersion is never advanced.
         meta.update(baseVersion=result["version"], savedVersion=result["version"],
                     updatedAt=time.time())
+        self._atomic_copy_bytes(self._pane_base_path(draft_path), raw)
         self._save_pane_meta(meta_path, meta)
         return {"state": "clean", "paneInstanceId": pane_id, "version": result["version"],
                 "bytes": len(raw), "tempPath": str(temp)}
@@ -362,13 +416,16 @@ class LiveMarkdownStore:
         next_real_content: str | None, next_user_content: str | None,
     ) -> dict[str, Any]:
         draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
-        meta = self._pane_meta(draft_path, meta_path, pane_id)
-        if meta is None:
-            raise WorkingCopyError(409, "Pane has no draft to accept",
-                                   reason="pane_draft_missing")
         baseline = self._baseline(real, identifier, temp, logical=logical)
         original = self._read_real(real)
-        draft = self._read_real(draft_path)
+        meta, draft = self._pane_open(draft_path, meta_path, pane_id, original["version"])
+        if meta is None:
+            if expect_hash != original["version"]:
+                raise WorkingCopyError(409, "Source changed before hunk acceptance",
+                                       reason="stale", currentVersion=original["version"])
+            meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
+                                         real.read_bytes(), original["version"])
+            draft = self._read_real(draft_path)
         if expect_hash != draft["version"]:
             raise WorkingCopyError(409, "Pane draft changed before hunk acceptance",
                                    reason="stale", currentVersion=draft["version"])
@@ -410,6 +467,7 @@ class LiveMarkdownStore:
         if baseline_result["version"] != baseline["version"]:
             self._record_version_snapshot(identifier, temp.read_bytes(), is_initial=False)
         meta.update(baseVersion=current["version"], updatedAt=time.time())
+        self._atomic_copy_bytes(self._pane_base_path(draft_path), real.read_bytes())
         self._save_pane_meta(meta_path, meta)
         self._update_meta(identifier, logical, real, temp,
                           real_sha=current["version"], temp_sha=baseline_result["version"])
@@ -422,22 +480,33 @@ class LiveMarkdownStore:
     def _pane_discard(self, logical: str, real: Path, identifier: str, temp: Path,
                       pane_instance_id: str, *, expect_hash: str | None) -> dict[str, Any]:
         draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
-        meta = self._pane_meta(draft_path, meta_path, pane_id)
-        if meta is not None:
-            draft = self._read_real(draft_path)
+        baseline = self._baseline(real, identifier, temp, logical=logical)
+        current = self._read_real(real)
+        meta, draft = self._pane_open(draft_path, meta_path, pane_id, current["version"])
+        if draft and draft["version"] != meta["baseVersion"]:
+            # The pane holds its own edits: drop those and never touch the file.
             if expect_hash != draft["version"]:
                 raise WorkingCopyError(409, "Pane draft changed before discard",
                                        reason="stale", currentVersion=draft["version"])
-            draft_path.unlink()
-            meta_path.unlink()
+            self._drop_pane_draft(draft_path, meta_path)
+        elif current["version"] != baseline["version"]:
+            # Only outside changes are pending: undo them on disk, like the
+            # document-wide discard, after keeping a copy in the version list.
+            if expect_hash != current["version"]:
+                raise WorkingCopyError(409, "Source changed before discard",
+                                       reason="stale", currentVersion=current["version"])
+            self._checkpoint_version(identifier, real.read_bytes())
             try:
-                draft_path.parent.rmdir()
-            except OSError:
-                pass
-        current = self._read_real(real)
+                save_text_cas(real, baseline["content"], current["version"], self.max_bytes)
+            except TextFileError as exc:
+                raise WorkingCopyError(exc.status, str(exc), reason="stale", **exc.details) from exc
+            if meta is not None:
+                self._drop_pane_draft(draft_path, meta_path)
+            current = self._read_real(real)
+            self._update_meta(identifier, logical, real, temp,
+                              real_sha=current["version"], temp_sha=baseline["version"])
         return {"ok": True, "paneInstanceId": pane_id, "path": logical,
-                "state": "pending" if current["version"] != self._baseline(
-                    real, identifier, temp, logical=logical)["version"] else "clean",
+                "state": "pending" if current["version"] != baseline["version"] else "clean",
                 "version": current["version"]}
 
     def _check_not_in_bot_turn(self, identifier: str) -> None:
@@ -1391,7 +1460,9 @@ class LiveMarkdownStore:
                 "versions": flat_versions,
             }
 
-    def restore_version(self, rel: str, *, version_id: str = "", version_hash: str = "") -> dict[str, Any]:
+    def restore_version(self, rel: str, *, version_id: str = "", version_hash: str = "",
+                        pane_instance_id: str | None = None) -> dict[str, Any]:
+        """Put a saved version on disk. The replaced text stays in the version list."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
             baseline = self._baseline(real, identifier, temp, logical=logical)
@@ -1414,12 +1485,22 @@ class LiveMarkdownStore:
             raw_bytes = blob_path.read_bytes()
             snap = snapshot_from_bytes(raw_bytes)
             current = self._read_real(real)
+            pane_files = None
+            if pane_instance_id is not None:
+                draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+                meta, _ = self._pane_open(draft_path, meta_path, pane_id, current["version"])
+                if meta is not None:
+                    pane_files = (draft_path, meta_path)
+                    self._checkpoint_version(identifier, draft_path.read_bytes())
+            self._checkpoint_version(identifier, real.read_bytes())
             try:
                 save_text_cas(real, snap["content"], current["version"], self.max_bytes)
             except TextFileError as exc:
                 raise WorkingCopyError(exc.status, str(exc), **exc.details) from exc
+            if pane_files:
+                self._drop_pane_draft(*pane_files)
             self._update_meta(identifier, logical, real, temp, real_sha=target_hash, temp_sha=baseline["version"])
-            state = self.get(rel)
+            state = self.get(rel, pane_instance_id=pane_instance_id)
             return {
                 "restoredVersion": target_hash,
                 "restoredId": str((target_entry or {}).get("id") or ""),
@@ -1502,7 +1583,7 @@ class LiveMarkdownStore:
 
     def discard(self, rel: str, *, expect_hash: str | None,
                 pane_instance_id: str | None = None) -> dict[str, Any]:
-        """Legacy Restore All resets disk; pane-aware discard deletes only its own draft."""
+        """Restore All resets disk; a pane with its own draft drops only that draft."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
             if pane_instance_id is not None:

@@ -123,6 +123,7 @@ class MarkdownRoutes:
                 rel,
                 version_id=version_id,
                 version_hash=version_hash,
+                pane_instance_id=data.get("paneInstanceId"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
