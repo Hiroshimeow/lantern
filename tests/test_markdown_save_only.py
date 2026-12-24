@@ -9,9 +9,10 @@ class MarkdownLiveEditingContractTests(unittest.TestCase):
         script = (ROOT / "static" / "markdown_visual_shell.js").read_text(encoding="utf-8")
         self.assertNotIn("queueSave(", script)
         self.assertNotIn("saveTimer", script)
-        # Lock autosync (2026-12-17) is the ONE non-manual save path:
-        # user_temp -> original after debounce, never while AI hunks pending.
-        self.assertEqual(script.count("save(false)"), 1)
+        # Lock is a blue-only typed-draft flush, never an implicit Save of
+        # green outside changes. Actual toggle/typing/Save is covered in Edge.
+        self.assertNotIn("save(false)", script)
+        self.assertIn("payload.lock = Boolean(view.lockOn)", script)
         self.assertIn("scheduleLockSync", script)
         self.assertIn("saveHeader?.addEventListener('click', () => { void save(true); })", script)
         self.assertIn("void save(true)", script)
@@ -26,7 +27,8 @@ class MarkdownLiveEditingContractTests(unittest.TestCase):
         self.assertNotIn("save(false)", script)
         self.assertIn("void this.save(true)", script)
         self.assertIn("if(!this.botTurnActive)void this.flushReal(false)", script)
-        self.assertIn("/api/md/save", script)
+        self.assertNotIn("/api/md/save", script)
+        self.assertIn("/api/work/write", script)
         self.assertIn("/api/work/save", script)
         self.assertIn("beginBotTurn()", script)
         self.assertIn("onBotWorkChanged(final)", script)

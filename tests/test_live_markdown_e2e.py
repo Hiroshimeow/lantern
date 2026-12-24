@@ -50,7 +50,8 @@ class LiveMarkdownE2E(unittest.TestCase):
         page=context.new_page(); errors=[]
         page.on("pageerror",lambda err:errors.append(str(err)))
         try:
-            page.goto(self.base+"/api/plugin/preview?p=live.md")
+            page.add_init_script("sessionStorage.setItem('lantern-md-lock', 'off')")
+            page.goto(self.base+"/api/plugin/preview?p=live.md&paneInstanceId=11111111-1111-4111-8111-111111111111")
             page.get_by_role("button",name="Source",exact=True).click()
             area=page.get_by_role("textbox",name="Markdown source")
             area.wait_for(timeout=12000)
@@ -63,17 +64,17 @@ class LiveMarkdownE2E(unittest.TestCase):
                 area.fill(edited)
             self.assertTrue(wrote.value.ok)
             page.wait_for_function(
-                "async () => { const s=await (await fetch('/api/work?p=live.md')).json(); "
+                "async () => { const s=await (await fetch('/api/work?p=live.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json(); "
                 "return s.userDraft?.content === " + json.dumps(edited) + "; }",
                 timeout=12000,
             )
-            state=page.evaluate("async()=>(await(await fetch('/api/work?p=live.md')).json())")
+            state=page.evaluate("async()=>(await(await fetch('/api/work?p=live.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(file.read_bytes(),original)
             self.assertEqual(state["saved"]["content"],original.decode("utf-8"))
             self.assertEqual(state["userDraft"]["content"],edited)
             self.assertEqual(page.locator(".cm-lantern-deletion").count(),1)
             self.assertEqual(page.locator(".cm-lantern-diff-gutter").count(),1)
-            draft=Path(state["tempPath"]).parent / ".user_draft.md"
+            draft=Path(state["tempPath"]).parent / "panes" / "11111111-1111-4111-8111-111111111111" / ".user_draft.md"
             self.assertTrue(draft.is_file())
             self.assertEqual(draft.read_text(encoding="utf-8"),edited)
             with page.expect_response(
@@ -84,15 +85,19 @@ class LiveMarkdownE2E(unittest.TestCase):
                 page.keyboard.press("Control+s")
             self.assertTrue(saved.value.ok)
             page.wait_for_function(
-                "async () => { const s=await (await fetch('/api/work?p=live.md')).json(); "
-                "return !s.userDraft && s.saved?.content === " + json.dumps(edited) + "; }",
+                "async () => { const s=await (await fetch('/api/work?p=live.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json(); "
+                "return s.state === 'clean' && !s.work && s.userDraft?.content === s.saved?.content && s.saved?.content === " + json.dumps(edited) + "; }",
                 timeout=12000,
             )
-            state=page.evaluate("async()=>(await(await fetch('/api/work?p=live.md')).json())")
+            state=page.evaluate("async()=>(await(await fetch('/api/work?p=live.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(file.read_bytes(),edited.encode("utf-8"))
             self.assertEqual(state["saved"]["content"],edited)
-            self.assertIsNone(state.get("userDraft"))
-            self.assertFalse(draft.exists())
+            self.assertIsNone(state.get("work"))
+            self.assertEqual(state["userDraft"]["content"], edited)
+            self.assertEqual(state["realContent"], edited)
+            self.assertEqual(Path(state["tempPath"]).read_bytes(), file.read_bytes())
+            self.assertTrue(draft.is_file())
+            self.assertEqual(draft.read_text(encoding="utf-8"), edited)
             self.assertEqual(errors,[])
         finally:context.close()
 
@@ -114,7 +119,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             detected=time.perf_counter()-started
             self.assertLess(detected,5.5,detected)
             self.assertIn("VS Code edited.",page.locator("article.md-preview").inner_text())
-            state=page.evaluate("async()=>(await(await fetch('/api/work?p=vscode.md')).json())")
+            state=page.evaluate("async()=>(await(await fetch('/api/work?p=vscode.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(state["saved"]["content"],before)
             self.assertEqual(state["work"]["content"],edited)
             page.locator(".md-hunk-button",has_text="Undo").first.click()
@@ -143,7 +148,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             page.locator(".cm-lantern-deletion").first.get_by_role("button",name="Accept").click()
             page.wait_for_function(
                 "() => document.querySelectorAll('.cm-lantern-deletion').length === 1",timeout=10000)
-            state=page.evaluate("async()=>(await(await fetch('/api/work?p=partial.md')).json())")
+            state=page.evaluate("async()=>(await(await fetch('/api/work?p=partial.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertIn("First NEW.",state["saved"]["content"])
             self.assertIn("Last OLD.",state["saved"]["content"])
             self.assertEqual(file.read_text(encoding="utf-8"),edited)
@@ -173,7 +178,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             page.get_by_role("button",name="Source",exact=True).click()
             page.get_by_role("textbox",name="Markdown source").wait_for(timeout=12000)
             state=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=mixed-hunks.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=mixed-hunks.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             temp=Path(state["tempPath"])
             self.assertEqual(temp.read_bytes(),before)
 
@@ -202,6 +207,55 @@ class LiveMarkdownE2E(unittest.TestCase):
         finally:
             ctx.close()
 
+    def _check_obsolete_hunk(self,edge):
+        import hashlib, urllib.parse, urllib.request
+        n='rendered-'+edge+'.md';o='# Review\r\n\r\nOld line.\nTail';a=o.replace('Old line.','First outside.');b=o.replace('Old line.','SECOND outside.');f=self.root/n;f.write_bytes(o.encode());ctx=self.browser.new_context();p=ctx.new_page()
+        ID='9ceff5ed-0142-4c0d-80b0-32e141562e87';url=self.base+'/api/work?'+urllib.parse.urlencode({'p':n,'paneInstanceId':ID});preview=self.base+'/api/plugin/preview?'+urllib.parse.urlencode({'p':n,'paneInstanceId':ID})
+        def snapshot():
+            with urllib.request.urlopen(url,timeout=4) as r:j=json.load(r)
+            return {'I':f.read_bytes().decode(),'T':Path(j['tempPath']).read_bytes().decode(),'U':(j['userDraft'] or {}).get('content'),'savedVersion':j['saved']['version'],'realVersion':j['realVersion'],'state':j['state']}
+        log={'edge':edge,'requests':[]}; second_written=False
+        post_status=[]
+        p.on('response',lambda res:post_status.append(res.status) if res.request.method=='POST' and res.url.endswith('/api/work/save') else None)
+        try:
+            p.goto(preview);p.get_by_role('button',name='Source',exact=True).click();p.get_by_role('textbox',name='Markdown source').wait_for()
+            st=snapshot();self.assertEqual(st['T'],o);self.assertIsNone(st['U']);f.write_bytes(a.encode())
+            p.wait_for_function("s=>window.__lanternMdVisual?.state?.instance?.getMarkdown()?.includes(s) && document.querySelector('.cm-lantern-deletion button')",arg='First outside.',timeout=12000)
+            p.evaluate("""() => {window.capturedClicks=[];addEventListener('click',e=>{if(e.target.closest('.cm-lantern-deletion button'))window.capturedClicks.push(window.__lanternMdVisual.state.instance.getMarkdown());},true);}""")
+            def intercept(route):
+                nonlocal second_written
+                req=route.request
+                if not second_written and ((edge=='before-read' and req.method=='GET' and '/api/work?' in req.url) or (edge=='before-post' and req.method=='POST' and req.url.endswith('/api/work/save'))):
+                    visible=p.evaluate('()=>window.capturedClicks.at(-1)||null')
+                    if visible is not None:
+                        self.assertIn('First outside.',visible)
+                        f.write_bytes(b.encode());second_written=True;log['secondWriteAt']=req.method;log['visibleAtFirstClick']=visible
+                if req.method=='POST' and req.url.endswith('/api/work/save'):
+                    log['requests'].append({k:v for k,v in req.post_data_json.items() if k in ('scope','choices','expectHash','expectSavedVersion')})
+                route.continue_()
+            p.route('**/api/work**',intercept)
+            btn=p.locator('.cm-lantern-deletion').first.get_by_role('button',name='Accept');btn.click()
+            stop=time.monotonic()+6
+            while not second_written and time.monotonic()<stop:p.wait_for_timeout(15)
+            self.assertTrue(second_written,'race not armed')
+            # Wait for actual fresh version to be reflected or incorrectly accepted.
+            p.wait_for_function("s=>window.__lanternMdVisual.state.realVersion===s && !window.__lanternMdVisual.state.saving",arg=hashlib.sha256(b.encode()).hexdigest(),timeout=10000)
+            check=snapshot();log['afterObsoleteClick']=check;log['message']=p.locator('[data-md-status]').first.text_content()
+            log['firstActionStatuses']=list(post_status);log['firstActionRequests']=len(log['requests'])
+            self.assertEqual(check['I'],b);self.assertEqual(check['T'],o,'unseen outside text was accepted');self.assertEqual(check['U'],st['U'])
+            if edge=='before-read':self.assertEqual(log['firstActionRequests'],0,'stale displayed content must not POST')
+            else:self.assertEqual(post_status,[409],'stale human choice must not replay automatically')
+            p.wait_for_function("()=>window.__lanternMdVisual.state.instance.getMarkdown().includes('SECOND outside.') && document.querySelector('.cm-lantern-deletion button')",timeout=6000)
+            btn.click();deadline=time.monotonic()+7
+            while time.monotonic()<deadline:
+                end=snapshot()
+                if end['T']==b and end['I']==b:break
+                p.wait_for_timeout(25)
+            log['afterFreshClick']=end;log['clicks']=p.evaluate('()=>window.capturedClicks');self.assertEqual(end['I'],b);self.assertEqual(end['T'],b);self.assertIn(end['U'],(None,b));self.assertEqual(len(log['clicks']),2)
+        finally:ctx.close()
+    def test_stale_rendered_hunk_before_action_read(self):self._check_obsolete_hunk('before-read')
+    def test_stale_rendered_hunk_before_scoped_post(self):self._check_obsolete_hunk('before-post')
+
     def test_stale_external_write_refuses_rendered_hunk_without_corruption(self):
         file=self.root/"stale-hunk.md"
         before=b"# Stale\r\n\r\nOld value.\nTail"
@@ -218,7 +272,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             page.get_by_role("button",name="Source",exact=True).click()
             page.get_by_role("textbox",name="Markdown source").wait_for(timeout=12000)
             initial=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=stale-hunk.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=stale-hunk.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             temp=Path(initial["tempPath"])
             self.assertEqual(temp.read_bytes(),before)
 
@@ -311,7 +365,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             real=file.read_text(encoding="utf-8")
             self.assertIn("First old.",real)
             self.assertIn("Last new.",real)
-            state=page.evaluate("async()=>(await(await fetch('/api/work?p=visual-hunks.md')).json())")
+            state=page.evaluate("async()=>(await(await fetch('/api/work?p=visual-hunks.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(state["saved"]["content"],original)
             self.assertIn("Last new.",state["work"]["content"])
         finally:ctx.close()
@@ -394,7 +448,7 @@ class LiveMarkdownE2E(unittest.TestCase):
                 "() => window.__lanternMdPaged.source.includes('Intro stable. LOCAL')"
                 " && !window.__lanternMdPaged.saving",timeout=18000)
             self.assertIn("Intro stable. LOCAL",target.read_text(encoding="utf-8"))
-            old=page.evaluate("async()=>(await(await fetch('/api/work?p=paged-live-bot.md')).json())")
+            old=page.evaluate("async()=>(await(await fetch('/api/work?p=paged-live-bot.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(old["saved"]["content"].replace("\r\n","\n"),original)
             page.keyboard.press("Control+s")
             page.wait_for_function(
@@ -406,7 +460,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             })""")
             self.assertTrue(page.evaluate("() => window.__lanternMdPaged.botTurnActive"))
             updated=page.evaluate("""async() => {
-              const s=await(await fetch('/api/work?p=paged-live-bot.md')).json();
+              const s=await(await fetch('/api/work?p=paged-live-bot.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json();
               const content=s.saved.content.replace('Intro stable. LOCAL','Intro stable. BOT');
               const r=await fetch('/api/work/write',{
                 method:'POST',headers:{'Content-Type':'application/json'},
@@ -479,7 +533,7 @@ class LiveMarkdownE2E(unittest.TestCase):
                 "() => document.documentElement.dataset.mdPendingHunks === '0'",
                 timeout=12000)
             accepted_state=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=accept-undo.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=accept-undo.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             temp=Path(accepted_state["tempPath"])
             self.assertEqual(temp.read_bytes(),file.read_bytes())
             accepted_temp=temp.read_bytes()
@@ -510,11 +564,20 @@ class LiveMarkdownE2E(unittest.TestCase):
             self.assertEqual(file.read_text(encoding="utf-8"),redone)
             self.assertEqual(temp.read_bytes(),accepted_temp)
             final=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=accept-undo.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=accept-undo.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(final["saved"]["content"],accepted)
             self.assertEqual(final["work"]["content"],redone)
         finally:
             ctx.close()
+
+    def assert_committed_bytes(self, file, expected, page):
+        # A pane PATCH acknowledgement can precede the asynchronous Lock write
+        # to the actual project file. Gate the chosen interleaving on real disk
+        # bytes, not lastSaved alone. A nonmatching final file remains a failure.
+        deadline = time.monotonic() + 8
+        while file.read_bytes() != expected and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        self.assertEqual(file.read_bytes(), expected)
 
     def test_two_browser_clients_nonoverlap_changes_auto_merge_without_lost_update(self):
         file=self.root/"two-clients-nonoverlap.md"
@@ -531,11 +594,27 @@ class LiveMarkdownE2E(unittest.TestCase):
                 page.get_by_role("button",name="Source",exact=True).click()
                 page.get_by_role("textbox",name="Markdown source").wait_for(timeout=12000)
 
+            # Freeze B's *actual* PATCH built from the old buffer; if B first
+            # observes A's new text, a full fill of second_text intentionally
+            # reverts A and is not a nonoverlapping edit.
+            held = []
+            def hold_first_patch(route):
+                if route.request.method == "POST" and not held:
+                    held.append(route)
+                else:
+                    route.continue_()
+            second.route("**/api/work/patch", hold_first_patch)
+            second.get_by_role("textbox",name="Markdown source").fill(second_text)
+            deadline = time.monotonic() + 8
+            while not held and time.monotonic() < deadline:
+                second.wait_for_timeout(20)
+            self.assertEqual(len(held), 1, "B did not submit its real PATCH")
             first.get_by_role("textbox",name="Markdown source").fill(first_text)
             first.wait_for_function(
                 "() => window.__lanternMdVisual.state.lastSaved.includes('A NEW.')",
                 timeout=12000)
-            second.get_by_role("textbox",name="Markdown source").fill(second_text)
+            self.assert_committed_bytes(file, first_text.encode("utf-8"), first)
+            held[0].continue_()
             second.wait_for_function(
                 "() => window.__lanternMdVisual.state.lastSaved.includes('A NEW.')"
                 " && window.__lanternMdVisual.state.lastSaved.includes('B NEW.')",
@@ -546,14 +625,97 @@ class LiveMarkdownE2E(unittest.TestCase):
             self.assertEqual(
                 self.source_text(second),
                 merged)
-            state=second.evaluate(
-                "async()=>(await(await fetch('/api/work?p=two-clients-nonoverlap.md')).json())")
-            self.assertEqual(state["saved"]["content"],original)
-            self.assertEqual(state["work"]["content"],merged)
+            # Query the last writer's real pane, not the test suite's fixed UUID.
+            # A/C: Lock writes I and then advances T; clean U may be retained
+            # byte-identically or removed. Never lose either browser's edit.
+            pane_key = "lantern-md-own-pane:two-clients-nonoverlap.md"
+            ids = [page.evaluate("k => sessionStorage.getItem(k)", pane_key)
+                   for page in (first, second)]
+            self.assertTrue(all(ids))
+            self.assertNotEqual(*ids)
+            state = second.evaluate("""async id => {
+                const u = new URL('/api/work', location.origin);
+                u.searchParams.set('p','two-clients-nonoverlap.md');
+                u.searchParams.set('paneInstanceId',id);
+                const response = await fetch(u);
+                if(!response.ok) throw Error('work read '+response.status);
+                return await response.json();
+            }""", ids[1])
+            self.assertEqual(file.read_bytes(), merged.encode("utf-8"))
+            self.assertEqual(state["realContent"], merged)
+            self.assertEqual(state["saved"]["content"], merged)
+            self.assertFalse(state.get("conflicts"))
+            for field in ("work", "userDraft"):
+                if state.get(field) is not None:
+                    self.assertEqual(state[field]["content"], merged)
         finally:
             ctx.close()
 
 
+
+    def test_source_discards_delayed_poll_after_real_keystroke(self):
+        name = "delayed-source-poll.md"
+        old = "# stale read fixture\n"
+        updated = "X" + old
+        external = updated + "\nexternal tail\n"
+        file = self.root / name
+        file.write_bytes(old.encode())
+        ctx = self.browser.new_context()
+        try:
+            page = ctx.new_page()
+            page.goto(self.base + "/api/plugin/preview?p=" + name)
+            page.get_by_role("button",name="Source",exact=True).click()
+            area = page.get_by_role("textbox",name="Markdown source")
+            area.wait_for()
+            page.wait_for_function("() => window.__lanternMdVisual.state.instance?.kind === 'codemirror-source'")
+            captured = []
+            def hold_first_get(route):
+                if route.request.method != "GET" or captured:
+                    return route.continue_()
+                response = route.fetch(timeout=10000)
+                captured.append((route, response, response.json()))
+            page.route("**/api/work?**", hold_first_get)
+            # Deliver the real server response later, rather than guessing the
+            # client's next poll interval or manufacturing a response body.
+            page.evaluate("""() => { const v=window.__lanternMdVisual.state;
+                const oldFetch=window.fetch.bind(window);let first=true;
+                window.fetch=async (...args)=>{
+                    if(!first || !String(args[0]).includes('/api/work?')) return oldFetch(...args);
+                    first=false; const response=await oldFetch(...args);
+                    const json=response.json.bind(response);
+                    response.json=async()=>{const data=await json();
+                       requestAnimationFrame(()=>requestAnimationFrame(()=>window._oldWorkGetConsumed=true));return data;};
+                    return response;};
+                const editor=v.instance, oldReplace=editor.replaceExternalText.bind(editor);
+                window._sourceReplacements=[];
+                editor.replaceExternalText=(...args)=>{const from=editor.getMarkdown();
+                    const ret=oldReplace(...args);window._sourceReplacements.push([from,editor.getMarkdown()]);return ret;};
+                v.lastRefreshAt=0;window.dispatchEvent(new Event('focus')); }""")
+            deadline = time.monotonic() + 8
+            while not captured and time.monotonic() < deadline:
+                page.wait_for_timeout(20)
+            self.assertEqual(len(captured), 1)
+            route, response, snapshot = captured[0]
+            self.assertEqual(snapshot["realContent"], old)
+            self.assertEqual(snapshot["saved"]["content"], old)
+            area.click()
+            page.keyboard.press("Control+Home")
+            page.keyboard.type("X")
+            page.wait_for_function("s=>window.__lanternMdVisual.state.lastSaved===s",arg=updated)
+            self.assertEqual(self.source_text(page), updated)
+            self.assert_committed_bytes(file, updated.encode(), page)
+            route.fulfill(response=response)
+            page.wait_for_function("() => window._oldWorkGetConsumed === true",timeout=4000)
+            self.assertNotIn([updated,old],page.evaluate("() => window._sourceReplacements"))
+            self.assertEqual(self.source_text(page), updated)
+            self.assertEqual(file.read_bytes(), updated.encode())
+            # Rejecting a stale GET must not switch off genuine outside edits.
+            page.unroute("**/api/work?**",hold_first_get)
+            file.write_bytes(external.encode())
+            page.evaluate("() => {window.__lanternMdVisual.state.lastRefreshAt=0;window.dispatchEvent(new Event('focus'));}")
+            page.wait_for_function("s=>window.__lanternMdVisual.state.instance.getMarkdown()===s",arg=external,timeout=12000)
+        finally:
+            ctx.close()
 
     def test_external_poll_refreshes_source_and_visual_without_accepting_temp(self):
         for mode in ("source","visual"):
@@ -575,7 +737,7 @@ class LiveMarkdownE2E(unittest.TestCase):
                         editor=page.locator(".md-visual-host .ProseMirror")
                     editor.wait_for(timeout=24000)
                     initial=page.evaluate(
-                        f"async()=>(await(await fetch('/api/work?p={name}')).json())")
+                        f"async()=>(await(await fetch('/api/work?p={name}&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
                     temp=Path(initial["tempPath"])
                     accepted_bytes=temp.read_bytes()
                     file.write_text(edited,encoding="utf-8",newline="")
@@ -588,7 +750,7 @@ class LiveMarkdownE2E(unittest.TestCase):
                             "() => document.querySelector('.md-visual-host .ProseMirror')?.textContent.includes('New block.')",
                             timeout=9000)
                     state=page.evaluate(
-                        f"async()=>(await(await fetch('/api/work?p={name}')).json())")
+                        f"async()=>(await(await fetch('/api/work?p={name}&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
                     self.assertEqual(state["saved"]["content"],original)
                     self.assertEqual(state["work"]["content"],edited)
                     self.assertEqual(temp.read_bytes(),accepted_bytes)
@@ -695,30 +857,49 @@ class LiveMarkdownE2E(unittest.TestCase):
         ctx=self.browser.new_context(viewport={"width":1100,"height":800})
         page=ctx.new_page()
         intercepted=[]
+        def is_edit(request):
+            return (request.method == "POST"
+                    and request.url.split("?", 1)[0].endswith(("/api/work/patch", "/api/work/write"))
+                    and request.post_data_json.get("path") == "external-overlap.md")
         def race(route):
-            if not intercepted:
-                intercepted.append(True)
+            if not intercepted and is_edit(route.request):
+                intercepted.append(route.request.url)
                 file.write_text(external,encoding="utf-8",newline="")
             route.continue_()
-        page.route("**/api/work/patch",race)
+        page.route("**/api/work/**", race)
         try:
-            page.goto(self.base+"/api/plugin/preview?p=external-overlap.md")
+            page.add_init_script("sessionStorage.setItem('lantern-md-lock', 'on')")
+            page.goto(self.base+"/api/plugin/preview?p=external-overlap.md&paneInstanceId=11111111-1111-4111-8111-111111111111")
             page.get_by_role("button",name="Source",exact=True).click()
             area=page.get_by_role("textbox",name="Markdown source")
             area.wait_for(timeout=12000)
-            area.fill(local)
+            with page.expect_response(lambda r: is_edit(r.request), timeout=15000):
+                area.fill(local)
+            self.assertTrue(intercepted, "external edit was injected before forwarding the actual editor request")
             page.wait_for_function(
-                "() => window.__lanternMdVisual.state.conflict === true",
+                "async () => {const s=await (await fetch('/api/work?p=external-overlap.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json(); "
+                "return s.userDraft?.content === " + json.dumps(local) + " && s.merge?.some(c=>c.kind==='conflict');}",
                 timeout=12000)
             self.assertTrue(intercepted)
             self.assertEqual(file.read_text(encoding="utf-8"),external)
             self.assertEqual(self.source_text(page),local)
             state=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=external-overlap.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=external-overlap.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(state["saved"]["content"],original)
-            self.assertEqual(state["work"]["content"],external)
-            status=page.locator("[data-md-status]").inner_text().lower()
-            self.assertIn("overlapping",status)
+            self.assertEqual(state["realContent"],external)
+            self.assertEqual(state["userDraft"]["content"],local)
+            self.assertTrue(any(c["kind"]=="conflict" for c in state["merge"]))
+            draft=Path(state["tempPath"]).parent / "panes" / "11111111-1111-4111-8111-111111111111" / ".user_draft.md"
+            self.assertEqual(draft.read_text(encoding="utf-8"),local)
+            with page.expect_response(lambda r:r.url.endswith("/api/work/save") and r.request.method=="POST",timeout=15000) as save:
+                page.keyboard.press("Control+s")
+            self.assertTrue(save.value.ok)
+            self.assertTrue(save.value.json()["conflicts"])
+            page.wait_for_function("() => document.querySelector('[data-md-status]')?.textContent.includes('same lines')")
+            self.assertEqual(file.read_text(encoding="utf-8"),external)
+            self.assertEqual(draft.read_text(encoding="utf-8"),local)
+            self.assertEqual(Path(state["tempPath"]).read_text(encoding="utf-8"),original)
+            self.assertEqual(self.source_text(page),local)
         finally:
             ctx.close()
 
@@ -784,7 +965,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             requests.clear()
             page.wait_for_timeout(3200)
             work_gets=sum(
-                method=="GET" and "/api/work?p=poll-large.md" in url
+                method=="GET" and "/api/work?p=poll-large.md&paneInstanceId=11111111-1111-4111-8111-111111111111" in url
                 for method,url in requests)
             work_posts=sum(
                 method=="POST" and (
@@ -797,7 +978,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             self.assertEqual(mutations,{"records":0,"added":0,"removed":0})
 
             initial_state=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=poll-large.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=poll-large.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             temp=Path(initial_state["tempPath"])
             accepted_bytes=temp.read_bytes()
             page.evaluate("""() => {
@@ -809,7 +990,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             requests.clear()
             page.wait_for_timeout(2900)
             hidden_gets=sum(
-                method=="GET" and "/api/work?p=poll-large.md" in url
+                method=="GET" and "/api/work?p=poll-large.md&paneInstanceId=11111111-1111-4111-8111-111111111111" in url
                 for method,url in requests)
             self.assertEqual(hidden_gets,0,requests)
 
@@ -829,7 +1010,7 @@ class LiveMarkdownE2E(unittest.TestCase):
                 timeout=2000)
             self.assertLess(time.perf_counter()-started,2.0)
             visible_gets=sum(
-                method=="GET" and "/api/work?p=poll-large.md" in url
+                method=="GET" and "/api/work?p=poll-large.md&paneInstanceId=11111111-1111-4111-8111-111111111111" in url
                 for method,url in requests)
             visible_posts=sum(
                 method=="POST" and (
@@ -839,7 +1020,7 @@ class LiveMarkdownE2E(unittest.TestCase):
             self.assertGreaterEqual(visible_gets,1,requests)
             self.assertEqual(visible_posts,0,requests)
             state=page.evaluate(
-                "async()=>(await(await fetch('/api/work?p=poll-large.md')).json())")
+                "async()=>(await(await fetch('/api/work?p=poll-large.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())")
             self.assertEqual(state["saved"]["content"],text)
             self.assertEqual(state["work"]["content"],external)
             self.assertEqual(temp.read_bytes(),accepted_bytes)

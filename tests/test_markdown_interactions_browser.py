@@ -55,7 +55,7 @@ class MarkdownInteractionsBrowser(unittest.TestCase):
             return {getMarkdown:()=>content,focus:()=>root.focus(),destroy:()=>root.remove()};
           }};
         }''', source)
-        for file in ('markdown_anchor_bridge.js', 'markdown_table_interactions.js', 'markdown_visual_shell.js'):
+        for file in ('markdown_draft_diff.js', 'markdown_anchor_bridge.js', 'markdown_table_interactions.js', 'markdown_visual_shell.js'):
             page.add_script_tag(content=(ROOT / 'static' / file).read_text(encoding='utf-8'))
         return page
 

@@ -7,9 +7,11 @@ trace, screenshot, error classification and process cleanup.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import unittest
 from pathlib import Path
+from uuid import UUID
 
 
 @unittest.skipUnless(
@@ -18,6 +20,12 @@ from pathlib import Path
 )
 class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
     def test_hybrid_draft_survives_source_preview_visual_and_explicit_save(self):
+        self._check_draft_retention(large=False)
+
+    def test_REG_large_docx_visual_lock_off_exact_save(self):
+        self._check_draft_retention(large=True)
+
+    def _check_draft_retention(self, large):
         from tests.test_md_mode_switch_e2e import MarkdownModesE2E
 
         fixture = MarkdownModesE2E
@@ -28,9 +36,17 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
         document = fixture.root / rel_path
         original = b"# Three-mode draft\n\nOriginal paragraph.\n"
         expected_saved = "# Three-mode draft\n\nEdited **paragraph**.\n"
+        if large:
+            tail = "".join(
+                f"\n## Section {i:05d}\n\nParagraph {i:05d} lorem **bold** words.\n"
+                for i in range(4200)
+            )
+            original += tail.encode("utf-8")
+            expected_saved += tail
+            self.assertGreater(len(original), 200_000)
         document.write_bytes(original)
 
-        test_id = "docx-three-mode-user-draft"
+        test_id = "large-docx-visual-lock-off" if large else "docx-three-mode-user-draft"
         viewport = {"width": 1280, "height": 900}
         context, page, observations, metadata, trace_path = fixture.start_observation(
             test_id, viewport
@@ -60,6 +76,10 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
                 ],
             }
         )
+
+        # This scenario verifies draft retention with Lock off. Lock on has
+        # its own regression: edits are meant to reach disk immediately.
+        page.add_init_script("sessionStorage.setItem('lantern-md-lock', 'off')")
 
         observations["work_api_requests"] = []
         observations["work_api_responses"] = []
@@ -98,16 +118,16 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
         page.on("request", capture_work_request)
         page.on("response", capture_work_response)
 
-        def fetch_work_state():
+        def fetch_work_state(pane_id):
             return page.evaluate(
-                """async (rel) => {
+                """async ({rel, paneId}) => {
                     const response = await fetch(
-                        '/api/work?p=' + encodeURIComponent(rel),
+                        '/api/work?' + new URLSearchParams({p: rel, paneInstanceId: paneId}),
                         {cache: 'no-store'}
                     );
                     return {status: response.status, body: await response.json()};
                 }""",
-                rel_path,
+                {"rel": rel_path, "paneId": pane_id},
             )
 
         try:
@@ -125,6 +145,8 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
             studio.wait_for(state="visible")
             surface = studio.locator(".md-docx-surface")
             surface.wait_for(state="visible")
+            self.assertFalse(page.evaluate("() => Boolean(window.__lanternMdPaged?.active)"))
+            self.assertEqual(page.evaluate("() => sessionStorage.getItem('lantern-md-lock')"), "off")
             self.assertEqual(page.locator(".ProseMirror, .milkdown").count(), 0)
 
             surface.get_by_text("Original paragraph.", exact=True).click()
@@ -150,12 +172,16 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
                 timeout=10000,
             )
 
-            work_state = fetch_work_state()
+            pane_id = wrote.value.request.post_data_json.get("paneInstanceId")
+            self.assertIsInstance(pane_id, str)
+            self.assertEqual(str(UUID(pane_id, version=4)), pane_id)
+            work_state = fetch_work_state(pane_id)
             self.assertEqual(work_state["status"], 200)
             state = work_state["body"]
             self.assertIn("Edited **paragraph**.", state["userDraft"]["content"])
             self.assertIn("Edited **paragraph**.", state["work"]["content"])
-            draft = Path(state["tempPath"]).parent / ".user_draft.md"
+            self.assertEqual(state["paneInstanceId"], pane_id)
+            draft = Path(state["tempPath"]).parent / "panes" / pane_id / ".user_draft.md"
             self.assertTrue(draft.is_file())
             draft_bytes = draft.read_bytes()
             self.assertIn(b"Edited **paragraph**.", draft_bytes)
@@ -171,7 +197,7 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
             source.wait_for(state="visible")
             self.assertIn("Edited **paragraph**.", fixture.source_text(page))
             self.assertEqual(document.read_bytes(), original)
-            source_state = fetch_work_state()
+            source_state = fetch_work_state(pane_id)
             self.assertIn(
                 "Edited **paragraph**.",
                 source_state["body"]["userDraft"]["content"],
@@ -198,7 +224,7 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
                 0,
             )
             self.assertEqual(document.read_bytes(), original)
-            preview_state = fetch_work_state()
+            preview_state = fetch_work_state(pane_id)
             self.assertIn(
                 "Edited **paragraph**.",
                 preview_state["body"]["userDraft"]["content"],
@@ -221,7 +247,7 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
                 page.evaluate("() => window.__lanternMdVisual.state.dirty")
             )
             self.assertEqual(document.read_bytes(), original)
-            visual_state = fetch_work_state()
+            visual_state = fetch_work_state(pane_id)
             self.assertIn(
                 "Edited **paragraph**.",
                 visual_state["body"]["userDraft"]["content"],
@@ -242,28 +268,52 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
             ) as saved:
                 source.press("Control+S")
             self.assertTrue(saved.value.ok, f"save returned HTTP {saved.value.status}")
+            self.assertEqual(saved.value.request.post_data_json.get("paneInstanceId"), pane_id)
 
             page.wait_for_function(
-                "async () => {"
-                " const state = await (await fetch('/api/work?p=three-mode-draft.md',"
+                "async ({rel, paneId}) => {"
+                " const qs = new URLSearchParams({p: rel, paneInstanceId: paneId});"
+                " const state = await (await fetch('/api/work?' + qs,"
                 " {cache:'no-store'})).json();"
-                " return !state.userDraft && window.__lanternMdVisual?.state?.dirty === false;"
+                " return state.paneInstanceId === paneId && state.state === 'clean'"
+                " && state.work === null && state.merge === null"
+                " && state.userDraft?.content === state.saved?.content"
+                " && state.saved?.content === state.realContent"
+                " && window.__lanternMdVisual?.state?.dirty === false;"
                 " }",
+                arg={"rel": rel_path, "paneId": pane_id},
                 timeout=15000,
             )
-            saved_state = fetch_work_state()
+            saved_state = fetch_work_state(pane_id)
             self.assertEqual(saved_state["status"], 200)
-            self.assertIsNone(saved_state["body"].get("userDraft"))
-            self.assertEqual(
-                saved_state["body"]["saved"]["content"].replace("\r\n", "\n"),
-                expected_saved,
-            )
+            clean = saved_state["body"]
+            self.assertEqual(clean["paneInstanceId"], pane_id)
+            self.assertEqual(clean["state"], "clean")
+            self.assertIsNone(clean["work"])
+            self.assertIsNone(clean["merge"])
+            retained = clean["userDraft"]
             saved_bytes = document.read_bytes()
-            self.assertEqual(
-                saved_bytes.replace(b"\r\n", b"\n"),
-                expected_saved.encode("utf-8"),
-            )
-            self.assertFalse(draft.exists())
+            self.assertEqual(saved_bytes, expected_saved.encode("utf-8"))
+            self.assertEqual(retained["content"], expected_saved)
+            self.assertEqual(clean["saved"]["content"], expected_saved)
+            self.assertEqual(clean["realContent"], expected_saved)
+            committed = hashlib.sha256(saved_bytes).hexdigest()
+            for version in (
+                retained["baseVersion"], retained["version"], retained["hash"],
+                clean["realVersion"], clean["currentVersion"],
+                clean["saved"]["version"],
+            ):
+                self.assertEqual(version, committed)
+            self.assertEqual(Path(clean["tempPath"]).read_bytes(), saved_bytes)
+            self.assertEqual(draft.read_bytes(), saved_bytes)
+            self.assertEqual(draft.with_name(".base.md").read_bytes(), saved_bytes)
+            pane_meta = json.loads(draft.with_name("draft.json").read_text(encoding="utf-8"))
+            self.assertEqual(pane_meta["paneInstanceId"], pane_id)
+            self.assertEqual(pane_meta["baseVersion"], committed)
+            self.assertEqual(pane_meta["savedVersion"], committed)
+            self.assertEqual(pane_meta["held"], [])
+            self.assertEqual({item.name for item in draft.parent.iterdir()},
+                             {".user_draft.md", ".base.md", "draft.json"})
             self.assertFalse(
                 page.evaluate("() => window.__lanternMdVisual.state.dirty")
             )
@@ -272,9 +322,10 @@ class DocxThreeModeDraftRetentionE2E(unittest.TestCase):
                     "write_response_status": wrote.value.status,
                     "save_response_status": saved.value.status,
                     "saved_sha256": hashlib.sha256(saved_bytes).hexdigest(),
-                    "user_draft_removed_after_save": not draft.exists(),
-                    "final_user_draft_absent": saved_state["body"].get("userDraft")
-                    is None,
+                    "final_user_draft_clean": clean["state"] == "clean",
+                    "user_draft_equals_disk_after_save": draft.read_bytes() == saved_bytes,
+                    "pane_files_after_save": sorted(item.name for item in draft.parent.iterdir()),
+                    "held_conflicts_after_save": pane_meta["held"],
                     "final_editor_dirty": page.evaluate(
                         "() => window.__lanternMdVisual.state.dirty"
                     ),

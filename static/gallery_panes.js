@@ -62,7 +62,8 @@
   function mdPairPlan(existingPaths, target, choice) {
     const clean = cleanPath(target);
     if (choice === 'editor-preview') {
-      return { panes: [{ path: clean, mode: 'visual' }, { path: clean, mode: 'preview' }], complementary: true };
+      // One pane, split inside: Preview left, Source right (never a second pane).
+      return { panes: [{ path: clean, mode: 'source', split: 'E-P' }], complementary: false, inPane: true };
     }
     if (choice === 'other-pane' && existingPaths.map(cleanPath).includes(clean)) {
       return { panes: [{ path: clean, mode: 'visual' }], complementary: false, deduped: true };
@@ -298,7 +299,6 @@
     headNav.setAttribute('role', 'group');
     headNav.setAttribute('aria-label', 'Folder history');
     for (const [id, text, title, run] of [
-      ['paneAHeadBackBtn', '\u2190', 'Back', () => window.navHistoryBack?.()],
       ['paneAHeadForwardBtn', '\u2192', 'Forward', () => window.navHistoryForward?.()],
       ['paneAHeadUpBtn', '\u2191', 'Parent folder', () => window.navParentFolder?.()]]) {
       const btn = document.createElement('button');
@@ -317,7 +317,6 @@
     const navA = document.createElement('div');
     navA.id = 'paneANav'; navA.className = 'pane-nav-row';
     navA.innerHTML = '<div class="split-pane-nav" role="group" aria-label="Folder history">'
-      + '<button id="paneABackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Back">&#8592;</button>'
       + '<button id="paneAForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Forward">&#8594;</button>'
       + '<button id="paneAUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Parent folder">&#8593;</button>'
       + '</div>'
@@ -351,7 +350,6 @@
       const btn = $(id), top = $(topId);
       if (btn && top) btn.disabled = Boolean(top.disabled);
     };
-    mirror('paneABackBtn', 'navBackBtn'); mirror('paneAHeadBackBtn', 'navBackBtn');
     mirror('paneAForwardBtn', 'navFwdBtn'); mirror('paneAHeadForwardBtn', 'navFwdBtn');
     const upOff = !panePath('A');
     const sort = $('paneASort'), top = $('sortSelect');
@@ -363,7 +361,6 @@
   function bindPaneANav() {
     // navHistory*/navParentFolder deal with an open file themselves.
     const go = fn => () => { fn?.(); syncPaneANav(); };
-    $('paneABackBtn')?.addEventListener('click', go(() => window.navHistoryBack?.()));
     $('paneAForwardBtn')?.addEventListener('click', go(() => window.navHistoryForward?.()));
     $('paneAUpBtn')?.addEventListener('click', go(() => window.navParentFolder?.()));
     $('paneASort')?.addEventListener('change', ev => { window.changeSort?.(ev.target); syncPaneANav(); });
@@ -615,7 +612,7 @@
   /* ---------- top bar declutter ---------- */
   // Daily: back/root/search/upload/favorites/terminal/split/settings.
   // Everything else moves (DOM node, events preserved) into overflow.
-  const KEEP_TOP = new Set(['treeToggleBtn', 'navBackBtn', 'navFwdBtn', 'navUpBtn',
+  const KEEP_TOP = new Set(['treeToggleBtn', 'navFwdBtn', 'navUpBtn',
     'addressWrap', 'searchCluster', 'favoritesBtn', 'splitPaneBtn', 'optionsBtn']);
   function declutterTopBar() {
     const header = $('topHeader'); if (!header || $('topOverflowBtn')) return;
@@ -742,10 +739,11 @@
           // Restore per-panel MD mode after (re)load.
           const cur = panelContent[panel];
           applyMdLock(panel);
-          if (cur?.kind === 'text' && frame.dataset.loadedSrc === textSrcOf(cur)) bindTextTab(panel, cur, doc);
+          if (cur?.kind === 'text' && loadedTextEditor(frame, textSrcOf(cur))) bindTextTab(panel, cur, doc);
           if (cur?.kind === 'markdown' && cur.mode && cur.mode !== 'preview') {
             doc?.querySelector('[data-action="' + (cur.mode === 'visual' ? 'visual-edit' : 'mode-source') + '"]')?.click();
           }
+          applyMarkdownSplit(panel, doc);
         } catch (_) {}
         syncSharedToolbar();
       });
@@ -811,11 +809,7 @@
       showOnly(rec.frame);
       // MD shell requires a UUID pane identity (per-panel draft isolation).
       if (!cur.paneId) {
-        cur.paneId = (crypto.randomUUID ? crypto.randomUUID()
-          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-              const r = Math.random() * 16 | 0;
-              return (c === 'x' ? r : (r & 0x3 | 0x8)).toString(16);
-            }));
+        cur.paneId = window.LanternPaneIdentity.makePaneId();
         savePanelContent();
       }
       const src = '/api/plugin/preview?p=' + encodeURIComponent(cur.path)
@@ -1004,6 +998,7 @@
       existing.kind = panelFileKind(clean, options.kind);
       const modeChanged = existing.kind === 'markdown' && Boolean(options.mode) && options.mode !== existing.mode;
       if (existing.kind === 'markdown' && options.mode) existing.mode = options.mode;
+      if (existing.kind === 'markdown' && options.split) existing.split = options.split;
       if (existing.kind !== 'markdown') existing.mode = 'preview';
       const shown = selectFileTab(target, existing);
       // The tab's page is reused (no reload), so a new mode is applied to it here.
@@ -1015,6 +1010,20 @@
     if (room === false) return false;
     void room.then(ok => { if (ok) addFileTab(target, clean, options); });
     return true;
+  }
+  // One-shot: the split is a view state owned by the page, so once the click lands it is forgotten
+  // here and a later Close inside the page is never undone by a reload of the tab.
+  function applyMarkdownSplit(panel, doc) {
+    const tab = panelContent[panel];
+    if (!tab || tab.kind !== 'markdown' || !tab.split) return;
+    try {
+      const targetDoc = doc || panelHosts[panel]?.frame?.contentDocument;
+      if (!targetDoc) return;
+      const params = new URL(targetDoc.URL).searchParams;
+      if (params.get('p') !== tab.path || params.get('paneInstanceId') !== tab.paneId) return;
+      const button = targetDoc.querySelector('[data-action="split-' + tab.split + '"]');
+      if (button) { button.click(); tab.split = ''; }
+    } catch (_) {}
   }
   function applyMarkdownMode(panel) {
     const tab = panelContent[panel];
@@ -1031,6 +1040,7 @@
       path: clean,
       kind: panelFileKind(clean, options.kind),
       mode: options.mode || prev?.mode || 'preview',
+      split: options.kind === 'markdown' || panelFileKind(clean, options.kind) === 'markdown' ? (options.split || '') : '',
       showing: true,
       used: 0,
     };
@@ -1115,10 +1125,23 @@
   /* Unsaved text: the editor's text compared with the text the file had when
    * its page loaded (or was last saved). */
   const textSrcOf = tab => fileUrlFor(tab.path) + '?edit=1&embedded=1';
+  // A pending iframe navigation changes data-src before the old document goes away.
+  // Match the committed document, including a possible Lantern machine prefix.
+  function loadedTextEditor(frame, src) {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc) return null;
+      const expected = new URL(window.LanternBase?.url(src) || src, document.baseURI);
+      const actual = new URL(doc.URL);
+      if (actual.origin !== expected.origin || actual.pathname !== expected.pathname ||
+          actual.search !== expected.search) return null;
+      return doc.getElementById('editarea');
+    } catch (_) { return null; }
+  }
   function liveText(panel, tab) {
     const rec = panelHosts[panel];
     if (panelContent[panel] !== tab || !rec || rec.frame.dataset.src !== textSrcOf(tab)) return null;
-    try { return rec.frame.contentDocument?.getElementById('editarea')?.value ?? null; } catch (_) { return null; }
+    return loadedTextEditor(rec.frame, textSrcOf(tab))?.value ?? null;
   }
   function draftOf(panel, tab) {
     if (tab.kind !== 'text') return null;
@@ -1146,9 +1169,9 @@
     const rec = panelHosts[panel];
     const src = textSrcOf(tab);
     return new Promise(resolve => {
-      if (rec.frame.dataset.loadedSrc === src && rec.frame.contentDocument?.getElementById('editarea')) { resolve(); return; }
+      if (loadedTextEditor(rec.frame, src)) { resolve(); return; }
       const onLoad = () => {
-        if (rec.frame.dataset.loadedSrc !== src) return;
+        if (!loadedTextEditor(rec.frame, src)) return;
         rec.frame.removeEventListener('load', onLoad);
         resolve();
       };
@@ -1268,22 +1291,22 @@
     if (fileShowing(target)) showPanelContent(target, false);
     else syncSharedToolbar();
   }
-  const mdLockKey = path => 'lantern-md-lock:' + cleanPath(path);
-  function mdLockOn(path) {
-    try { return localStorage.getItem(mdLockKey(path)) !== 'off'; } catch (_) { return true; }
+  // Lock is one setting per browser tab (sessionStorage: kept over reload, never shared with
+  // another tab). It covers every Markdown file open in either pane. Default on.
+  const MD_LOCK_KEY = 'lantern-md-lock';
+  function mdLockOn() {
+    try { return sessionStorage.getItem(MD_LOCK_KEY) !== 'off'; } catch (_) { return true; }
   }
   function applyMdLock(panel) {
     const cur = panelContent[panel];
     if (!cur || cur.kind !== 'markdown') return;
     try {
-      panelHosts[panel]?.frame?.contentWindow?.__lanternMdVisual?.setLock?.(mdLockOn(cur.path));
+      panelHosts[panel]?.frame?.contentWindow?.__lanternMdVisual?.setLock?.(mdLockOn());
     } catch (_) {}
   }
-  function setMdLock(path, on) {
-    try { localStorage.setItem(mdLockKey(path), on ? 'on' : 'off'); } catch (_) {}
-    for (const panel of ['A', 'B']) {
-      if (panelContent[panel]?.path === cleanPath(path)) applyMdLock(panel);
-    }
+  function setMdLock(on) {
+    try { sessionStorage.setItem(MD_LOCK_KEY, on ? 'on' : 'off'); } catch (_) {}
+    for (const panel of ['A', 'B']) applyMdLock(panel);
   }
   function focusedPanelContent() {
     const panel = activePaneId();
@@ -1337,6 +1360,16 @@
     if (!doc || scrollBoundDocs.has(doc)) return;
     scrollBoundDocs.add(doc);
     const track = scrollTrack[panel] = { last: 0, up: 0, down: 0, ignoreUntil: 0, el: doc.scrollingElement || doc.documentElement };
+    // A relayout can reset the frame to the top while scroll events are
+    // ignored. An explicit upward wheel at that boundary emits no scroll
+    // event, but should still restore the formatting controls.
+    doc.addEventListener('wheel', ev => {
+      if (!ev.isTrusted || ev.ctrlKey || ev.deltaY >= 0
+          || panel !== activePaneId() || scrollTrack[panel] !== track
+          || !row2State[panel].collapsed) return;
+      const root = doc.scrollingElement || doc.documentElement;
+      if (track.el === root && root && root.scrollTop <= 4) setRow2Collapsed(panel, false);
+    }, { capture: true, passive: true });
     doc.addEventListener('scroll', ev => {
       if (panel !== activePaneId() || scrollTrack[panel] !== track) return;
       const t = ev.target;
@@ -1466,11 +1499,19 @@
       clickInFocusedPanel('[data-action="' + action + '"]');
       syncSharedToolbar();
     }, { sharedMdMode: mode })), 'md-only');
+    const splitBtn = mk('E \u2225 P', 'Split this Markdown pane: Preview | Source', () => {
+      const f = focusedPanelContent();
+      if (!f || f.cur.kind !== 'markdown') return;
+      if (!clickInFocusedPanel('[data-action="split-E-P"]')) return;
+      f.cur.mode = 'source';
+      savePanelContent();
+      syncSharedToolbar();
+    }, { sharedMdSplit: '1' });
     // REG-MD-LOCK: Lock ON (red, default) autosyncs user edits to the original
     // file after a short debounce; AI edits stay as the green pending diff.
     const lockBtn = mk('\u{1F512} Lock', 'Lock ON: your edits autosync to the original file', () => {
       const f = focusedPanelContent(); if (!f) return;
-      setMdLock(f.cur.path, !mdLockOn(f.cur.path));
+      setMdLock(!mdLockOn());
       syncSharedToolbar();
     }, { sharedMdLock: '1' });
     lockBtn.classList.add('md-lock-btn');
@@ -1507,7 +1548,7 @@
     const status = document.createElement('span');
     status.id = 'panelSharedStatus'; status.className = 'panel-shared-status';
     status.setAttribute('role', 'status'); status.dataset.kind = 'info';
-    row1.append(back, label, modes,
+    row1.append(back, label, modes, group('Markdown split', [splitBtn], 'md-only'),
       group('Document (focused panel)', [lockBtn, saveBtn, termBtn, versionBtn, imagesBtn], 'md-only'),
       wrapGroup, imageOps, status);
 
@@ -1580,7 +1621,7 @@
     }
     const lockBtn = sharedToolbar.querySelector('[data-shared-md-lock]');
     if (lockBtn && isMd) {
-      const on = mdLockOn(f.cur.path);
+      const on = mdLockOn();
       lockBtn.textContent = on ? '\u{1F512} Lock' : '\u{1F513} Lock';
       lockBtn.setAttribute('aria-pressed', String(on));
       lockBtn.title = on
@@ -1605,11 +1646,10 @@
     const focused = activePaneId();
     const other = focused === 'A' ? 'B' : 'A';
     if (choice === 'editor-preview') {
-      if (!isSplitOpen()) void split()?.open?.(panePath('A'));
-      openInPanel(focused, path, { kind: 'markdown', mode: 'visual' });
-      openInPanel(other, path, { kind: 'markdown', mode: 'preview' });
-      activatePane(focused); syncSharedToolbar();
-      return true;
+      // Splits this one Markdown pane (Preview | Source). No second gallery pane is opened.
+      const shown = openInPanel(focused, path, { kind: 'markdown', mode: 'source', split: 'E-P' });
+      applyMarkdownSplit(focused);
+      return shown;
     }
     return openInPanel(choice === 'other-pane' ? other : focused, path,
       { kind: 'markdown' });

@@ -7,11 +7,12 @@ from pathlib import Path
 
 import plugin
 from lantern.bot_config import LanternBotConfig
-from lantern.live_markdown import LiveMarkdownStore, VERSION_COALESCE_WINDOW_SEC, _merge3_text
+from lantern.live_markdown import LiveMarkdownStore, VERSION_COALESCE_WINDOW_SEC
 from lantern.pi_chat import LanternBotManager
 from lantern.system_telemetry import get_system_telemetry
 from lantern.ws import WebSocketHub, dispatch
 
+PANE = "11111111-1111-4111-8111-111111111111"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -43,7 +44,7 @@ class V792StressAndUpgradesTests(unittest.TestCase):
 
             doc = root / "notes.md"
             doc.write_text("# v0 initial\nLine 1\n", encoding="utf-8")
-            st0 = store.get("notes.md")
+            st0 = store.get("notes.md", pane_instance_id=PANE)
             self.assertEqual(st0["state"], "clean")
 
             # Simulate 10 rapid edits + saves within the 60s coalescing window:
@@ -53,8 +54,8 @@ class V792StressAndUpgradesTests(unittest.TestCase):
             cur_h = None
             for i in range(1, 11):
                 new_text = f"# v0 initial\nLine 1 edit {i}\n"
-                w_res = store.write("notes.md", new_text, expect_hash=cur_h, base_version=base_v)
-                s_res = store.save("notes.md", expect_hash=w_res["hash"], expect_saved_version=base_v)
+                w_res = store.write("notes.md", new_text, expect_hash=cur_h, base_version=base_v, user_draft=True, pane_instance_id=PANE)
+                s_res = store.save("notes.md", expect_hash=w_res["hash"], expect_saved_version=base_v, pane_instance_id=PANE)
                 base_v = s_res["version"]
                 cur_h = None
 
@@ -69,8 +70,8 @@ class V792StressAndUpgradesTests(unittest.TestCase):
             idx_entries[-1]["windowStart"] = time.time() - (VERSION_COALESCE_WINDOW_SEC + 2.0)
             store._save_version_index(ident, idx_entries)
 
-            w_after = store.write("notes.md", "# v0 initial\nAfter 61s window\n", expect_hash=None, base_version=base_v)
-            store.save("notes.md", expect_hash=w_after["hash"], expect_saved_version=base_v)
+            w_after = store.write("notes.md", "# v0 initial\nAfter 61s window\n", expect_hash=None, base_version=base_v, user_draft=True, pane_instance_id=PANE)
+            store.save("notes.md", expect_hash=w_after["hash"], expect_saved_version=base_v, pane_instance_id=PANE)
             v_list_after = store.list_versions("notes.md")["versions"]
             self.assertEqual(len(v_list_after), 3, "Save after >60s must create a new version snapshot")
 
@@ -103,34 +104,35 @@ class V792StressAndUpgradesTests(unittest.TestCase):
             base_text = "# Title\n\nParagraph 1 original\n\nParagraph 2 original\n\nParagraph 3 original\n"
             md.write_text(base_text, encoding="utf-8", newline="\r\n")
 
-            st = store.get("shared.md")
+            pane = "11111111-1111-4111-8111-111111111111"
+            st = store.get("shared.md", pane_instance_id=pane)
             turn = store.begin_turn("shared.md", st["currentVersion"])
-            self.assertTrue(store.get("shared.md")["turnActive"])
+            self.assertTrue(store.get("shared.md", pane_instance_id=pane)["turnActive"])
 
-            # User edits Paragraph 1 concurrently while bot turn is active (allow_concurrent=True)
+            # User edits Paragraph 1 concurrently while the bot turn is active: the text stays in the pane draft.
             user_text = "# Title\n\nParagraph 1 EDITED BY USER\n\nParagraph 2 original\n\nParagraph 3 original\n"
             w_user = store.write(
                 "shared.md",
                 user_text,
                 expect_hash=st["currentVersion"],
                 base_version=st["saved"]["version"],
-                allow_concurrent=True,
+                user_draft=True, pane_instance_id=pane,
             )
-            self.assertTrue(w_user.get("concurrentStaged"))
+            self.assertEqual(w_user["state"], "pending")
             # Disk file remains untouched while bot is running so Pi Coding Agent edit tool never fails!
+            self.assertEqual(md.read_text(encoding="utf-8"), base_text)
+            # Save during the turn waits for it to end.
+            self.assertEqual(store.save("shared.md", expect_hash=w_user["hash"], expect_saved_version="",
+                                        pane_instance_id=pane)["state"], "deferred")
             self.assertEqual(md.read_text(encoding="utf-8"), base_text)
 
             # Bot edits Paragraph 3 on disk
             bot_text = "# Title\n\nParagraph 1 original\n\nParagraph 2 original\n\nParagraph 3 EDITED BY BOT\n"
             md.write_text(bot_text, encoding="utf-8", newline="\r\n")
 
-            # Bot finishes turn: release_turn performs automatic 3-way merge of User + Bot changes!
+            # Bot finishes the turn: the waiting save merges the user's and the bot's changes, CRLF kept.
             expected = user_text.replace("Paragraph 3 original", "Paragraph 3 EDITED BY BOT")
             expected_crlf = expected.replace("\n", "\r\n")
-            self.assertEqual(
-                _merge3_text(base_text.replace("\n", "\r\n"), user_text, bot_text.replace("\n", "\r\n")),
-                (expected_crlf, False),
-            )
             turn_result = store.end_turn("shared.md")
             self.assertFalse(turn_result["conflict"])
             self.assertEqual(md.read_bytes(), expected_crlf.encode("utf-8"))
@@ -281,7 +283,7 @@ class V91SevenFixesAndRegressionTests(unittest.TestCase):
             base_content = "# Agents\n\nLine 1 original\n\nLine 2 original\n"
             doc.write_text(base_content, encoding="utf-8")
 
-            st0 = store.get("AGENTS.md")
+            st0 = store.get("AGENTS.md", pane_instance_id=PANE)
             self.assertEqual(st0["state"], "clean")
             base_ver = st0["saved"]["version"]
 
@@ -293,10 +295,10 @@ class V91SevenFixesAndRegressionTests(unittest.TestCase):
                 expect_hash=None,
                 base_version=base_ver,
                 allow_concurrent=True,
-                user_draft=True,
+                user_draft=True, pane_instance_id=PANE,
             )
             self.assertEqual(w1["state"], "pending")
-            st1 = store.get("AGENTS.md")
+            st1 = store.get("AGENTS.md", pane_instance_id=PANE)
             ver_after_user = st1["currentVersion"]
             self.assertEqual(w1["currentVersion"], ver_after_user)
 
@@ -304,15 +306,17 @@ class V91SevenFixesAndRegressionTests(unittest.TestCase):
             bot_disk_content = "# Agents\n\nLine 1 original\n\nLine 2 edited by Subagent on disk\n"
             doc.write_text(bot_disk_content, encoding="utf-8")
 
-            # Issue 1 check: get() MUST return a NEW composite currentVersion (not masked by .user_draft.md!)
-            st2 = store.get("AGENTS.md")
+            # Issue 1 check: get() MUST report the disk edit at once (not masked by the pane draft!)
+            st2 = store.get("AGENTS.md", pane_instance_id=PANE)
             self.assertNotEqual(
-                st2["currentVersion"],
-                ver_after_user,
-                "Disk edit by Bot/Subagent must immediately change currentVersion even when .user_draft.md exists",
+                st2["realVersion"],
+                st1["realVersion"],
+                "Disk edit by Bot/Subagent must immediately change realVersion even when a pane draft exists",
             )
             self.assertIn("Line 1 edited by user", st2["work"]["content"])
-            self.assertIn("Line 2 edited by Subagent on disk", st2["work"]["content"])
+            self.assertIn("Line 2 edited by Subagent on disk", st2["realContent"])
+            kinds = sorted(c["kind"] for c in st2["merge"])
+            self.assertEqual(kinds, ["blue", "same"])                        # the user's line; the subagent's line is carried into the draft
 
             # 3. Issue 2 check: User crops/deletes/duplicates image or presses Ctrl+Z (calls write with user_draft=True)
             # Even when expect_hash is user_snap hash while real disk has changed, NO 409 Conflict occurs!
@@ -323,7 +327,7 @@ class V91SevenFixesAndRegressionTests(unittest.TestCase):
                 expect_hash=st2["work"]["hash"],
                 base_version=base_ver,
                 allow_concurrent=True,
-                user_draft=True,
+                user_draft=True, pane_instance_id=PANE,
             )
             self.assertEqual(w2["state"], "pending")
             self.assertIn("image deleted", w2["mergedContent"])
@@ -390,54 +394,40 @@ class V92TenFixesAndMasterChecklistTests(unittest.TestCase):
     """
 
     def test_v92_issue_a_accept_partial_cleans_user_draft_and_returns_full_state(self) -> None:
+        # Undo of the user's chunk is now the scoped save with choice "T" (accept-hunk is gone).
+        pane = "33333333-3333-4333-8333-333333333333"
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             store = LiveMarkdownStore(root, root / ".work", {".md"})
             doc = root / "AGENTS.md"
             base = "# Title\n\nPara 1 old\n\nPara 2 old\n"
             doc.write_text(base, encoding="utf-8", newline="\r\n")
-
-            st0 = store.get("AGENTS.md")
-            # Bot edits Para 1 on disk
+            st0 = store.get("AGENTS.md", pane_instance_id=pane)
             bot_real = "# Title\n\nPara 1 bot\n\nPara 2 old\n"
-            doc.write_text(bot_real, encoding="utf-8", newline="\r\n")
-
-            # User edits Para 2 in Preview (creating .user_draft.md)
+            doc.write_text(bot_real, encoding="utf-8", newline="\r\n")             # bot edits Para 1 on disk
             user_draft = "# Title\n\nPara 1 bot\n\nPara 2 user\n"
-            store.write(
-                "AGENTS.md",
-                user_draft,
-                expect_hash=None,
-                base_version=st0["saved"]["version"],
-                allow_concurrent=True,
-                user_draft=True,
-            )
-            st1 = store.get("AGENTS.md")
-            self.assertIsNotNone(st1.get("userDraft"))
-
-            # User clicks Undo on their Para 2 hunk -> next_user_content equals bot_real
-            res = store.accept_partial(
-                "AGENTS.md",
-                base,
-                expect_saved_version=st1["saved"]["version"],
-                expect_current_version=st1["currentVersion"],
-                next_real_content=bot_real,
-                next_user_content=bot_real,
-            )
-            # Must return full work state in a single round-trip and clean up userDraft
+            store.write("AGENTS.md", user_draft, expect_hash=None,
+                        base_version=store.get("AGENTS.md", pane_instance_id=pane)["realVersion"],
+                        user_draft=True, pane_instance_id=pane)
+            st1 = store.get("AGENTS.md", pane_instance_id=pane)
+            mine = [c for c in st1["merge"] if "user" in c["uText"]][0]
+            res = store.save("AGENTS.md", expect_hash=None, expect_saved_version="", pane_instance_id=pane,
+                             scope=[mine["id"]], choices={mine["id"]: "T"})                # undo the user's Para 2
             self.assertIn("saved", res)
             self.assertIn("work", res)
-            self.assertIsNone(res.get("userDraft"))
             self.assertIn("Para 1 bot", res["work"]["content"])
             self.assertIn("Para 2 old", res["work"]["content"])
+            self.assertNotIn("Para 2 user", res["userDraft"]["content"])
 
     def test_v92_issues_a_b_c_d_e_f_g_in_frontend_assets(self) -> None:
         shell_js = (ROOT / "static" / "markdown_visual_shell.js").read_text(encoding="utf-8")
         shell_css = (ROOT / "static" / "markdown_visual_shell.css").read_text(encoding="utf-8")
         anchor_js = (ROOT / "static" / "markdown_anchor_bridge.js").read_text(encoding="utf-8")
 
-        # Issue A: Base-space applyHunksToBaseText & optimistic 0ms UI update in actionHunk
-        self.assertIn("function applyHunksToBaseText(", shell_js)
+        # Issue A: the per-hunk Save/Undo now goes through the one scoped save (owner 2026-12-20);
+        # the client-side hunk splicing helpers and the accept-hunk call are gone.
+        self.assertNotIn("function applyHunksToBaseText(", shell_js)
+        self.assertNotIn("/api/work/accept-hunk", shell_js)
         self.assertIn("function splitMultiImageAddHunks(", shell_js)
 
         # Issue B: Fenced code block 1-click editing (Case A2: pre.md-code[data-l])
@@ -506,7 +496,7 @@ if __name__ == "__main__":
             store = LiveMarkdownStore(root, root / ".work", {".md"})
             doc = root / "AGENTS.md"
             doc.write_bytes(b"# Title\r\n\r\n| Col1 | Col2 |\r\n| --- | --- |\r\n| r1 | v1 |\r\n| r2 | v2 |\r\n| r3 | v3 |\r\n")
-            st0 = store.get("AGENTS.md")
+            st0 = store.get("AGENTS.md", pane_instance_id=PANE)
             # Write LF user draft onto CRLF file: write() and get() must return identical currentVersion!
             w1 = store.write(
                 "AGENTS.md",
@@ -514,9 +504,9 @@ if __name__ == "__main__":
                 expect_hash=None,
                 base_version=st0["saved"]["version"],
                 allow_concurrent=True,
-                user_draft=True,
+                user_draft=True, pane_instance_id=PANE,
             )
-            st1 = store.get("AGENTS.md")
+            st1 = store.get("AGENTS.md", pane_instance_id=PANE)
             self.assertEqual(w1["currentVersion"], st1["currentVersion"])
             # Also verify during an active bot turn
             store.begin_turn("AGENTS.md", st1["currentVersion"])
@@ -526,9 +516,9 @@ if __name__ == "__main__":
                 expect_hash=None,
                 base_version=st0["saved"]["version"],
                 allow_concurrent=True,
-                user_draft=True,
+                user_draft=True, pane_instance_id=PANE,
             )
-            st2 = store.get("AGENTS.md")
+            st2 = store.get("AGENTS.md", pane_instance_id=PANE)
             self.assertEqual(w2["currentVersion"], st2["currentVersion"])
 
         # Verify parseTableRowCells respects pipes inside inline code backticks

@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORACLE = ROOT / "tests" / "fixtures" / "foundation_http_oracle.json"
+PANE = "11111111-1111-4111-8111-111111111111"
 
 
 def probe(entry: Path):
@@ -74,7 +75,7 @@ def probe(entry: Path):
                 ("info", "/api/info"), ("terminal_auth", "/api/terminal/auth"),
                 ("plugin_info", "/api/plugin/info"),
                 ("list", "/api/list?p=/"),
-                ("work", "/api/work?p=doc.md"),
+                ("work", "/api/work?p=doc.md&paneInstanceId=" + PANE),
                 ("md_document", "/api/md/document?p=doc.md"),
                 ("plugin_preview", "/api/plugin/preview?p=doc.md"),
                 ("browse", "/"),
@@ -113,20 +114,21 @@ def probe(entry: Path):
                 if name in ("browse", "plugin_preview"):
                     rep["has_chat_script"] = b"/static/chatbot.js" in item["body"]
                 record[name] = rep
-            first = request("GET", "/api/work?p=doc.md")
+            first = request("GET", "/api/work?p=doc.md&paneInstanceId=" + PANE)
             state = json.loads(first["body"])
             before = b"# Test heading\n\nOriginal body.\n"
             edited = "# Test heading\n\nUpdated body.\n"
             written = request("POST", "/api/work/write", {
                 "path": "doc.md", "content": edited, "baseVersion": state["saved"]["version"],
                 "expectHash": state.get("work", {}).get("hash") if state.get("work") else None,
+                "userDraft": True, "paneInstanceId": PANE,
             })
             record["write"] = {
                 "status": written["status"],
                 "top_keys": sorted(json.loads(written["body"])),
                 "disk_updated": (root / "doc.md").read_text(encoding="utf-8") == edited,
             }
-            current = json.loads(request("GET", "/api/work?p=doc.md")["body"])
+            current = json.loads(request("GET", "/api/work?p=doc.md&paneInstanceId=" + PANE)["body"])
             record["before_accept"] = {
                 "state": current["state"],
                 "md_temp_unchanged": current["saved"]["content"].encode("utf-8") == before,
@@ -135,8 +137,9 @@ def probe(entry: Path):
                 "path": "doc.md",
                 "expectHash": json.loads(written["body"])["hash"],
                 "expectSavedVersion": current["saved"]["version"],
+                "paneInstanceId": PANE,
             })
-            after = json.loads(request("GET", "/api/work?p=doc.md")["body"])
+            after = json.loads(request("GET", "/api/work?p=doc.md&paneInstanceId=" + PANE)["body"])
             record["accept"] = {
                 "status": saved["status"],
                 "top_keys": sorted(json.loads(saved["body"])),
@@ -164,10 +167,11 @@ class AppHttpContractTests(unittest.TestCase):
         # chatbot.js commit (819fd2c), the 2026-12-17 Esc-close commit
         # (5d4db49) the 2026-12-18 bot-above-status-bar change and the
         # 2026-12-18 integration (bot push/status + relay unlock popup) and
-        # the 2026-12-19 in-page dialogs;
+        # the 2026-12-19 in-page dialogs and the 2026-12-22 pane-scoped Markdown diff read
+        # and the 2026-12-24 phone-dense Lanbot (class on the "Context is OFF" hint);
         # preserve the historical observation.
         frozen_chat_hash = "b38fde99881fb14126fcd83225ce2b27eded3c5049bcfc3566eba9a324ed2de0"
-        committed_chat_hash = "0f24191cb9f5a5c48c58535d1d281a3d0e748fddabd967f5f1ca5b334a0eacc6"
+        committed_chat_hash = "36ea14f6f22cd71e69ca93cbc999221d10072c618852053611f77884a7c343d9"
         self.assertEqual(expected["chat_asset"]["sha256"], frozen_chat_hash)
         # Normalize CRLF checkouts (Windows) to the committed LF bytes.
         raw_chat_bytes = (ROOT / "static" / "chatbot.js").read_bytes()
@@ -186,6 +190,18 @@ class AppHttpContractTests(unittest.TestCase):
                 set(expected["terminal_auth"]["top_keys"]) | {
                     "accessRole", "accessScopes", "fullPasswordConfigured",
                     "accessLockEngaged"})
+        # Intentional 2026-12-21 one save function: every /api/work call names a pane;
+        # typing stages a draft (the file changes on Save) and Save answers with the full
+        # pane state, merge clusters included.
+        pane_keys = ["currentVersion", "live", "merge", "ok", "paneInstanceId", "path", "realContent",
+                     "realPath", "realVersion", "saved", "state", "tempPath", "turnActive",
+                     "userDraft", "work"]
+        expected["work"]["top_keys"] = pane_keys
+        expected["write"] = {**expected["write"], "disk_updated": False, "top_keys": [
+            "baseVersion", "currentVersion", "hasConflict", "hash", "mergedContent", "ok",
+            "paneInstanceId", "path", "realVersion", "state", "updatedAt", "userDraft"]}
+        expected["accept"]["top_keys"] = sorted(set(pane_keys) | {
+            "bytes", "conflicts", "resolved", "version", "written"})
         for key in expected:
             with self.subTest(key=key):
                 if key == "chat_asset":

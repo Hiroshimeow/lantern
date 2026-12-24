@@ -99,6 +99,7 @@ class AppConfig:
     title: str
     cache_dir: Path
     config_path: Path
+    roots: tuple = ()  # every served root, in CLI order; empty means just ``root``
     show_hidden: bool = False
     show_system: bool = False
     default_sort: str = "name-asc"
@@ -325,10 +326,54 @@ def norm_root(p: str) -> Path:
         return Path(p).resolve()
     return Path(p).resolve()
 
+def normalise_roots(values) -> list[Path]:
+    """Turn repeated ``--root`` values into distinct, non-nested absolute paths.
+
+    Windows quirks handled here: a trailing quote (``"E:\\"`` passed through cmd
+    arrives as ``E:"``), trailing slashes, spaces, and case-insensitive
+    duplicates.  Anything ambiguous raises ValueError rather than guessing,
+    because a root decides what the whole server may read and write.
+    """
+    roots: list[Path] = []
+    seen: set[str] = set()
+    for raw in values:
+        text = str(raw).strip().strip('"').strip()
+        if not text:
+            raise ValueError("--root needs a folder path")
+        if os.name == "nt" and len(text) == 2 and text[1] == ":":
+            text += "\\"                      # bare "E:" would mean the drive's cwd
+        path = Path(text).expanduser().resolve(strict=False)
+        key = os.path.normcase(str(path))
+        if key in seen:
+            continue                           # same root given twice
+        seen.add(key)
+        roots.append(path)
+    for a in roots:
+        for b in roots:
+            if a is not b and (b == a or a in b.parents):
+                raise ValueError(f"--root folders must not be nested: {a} contains {b}")
+    return roots
+
+
+def root_labels(roots) -> list[str]:
+    """Display name per root: the folder name ("Downloads"), or the drive ("E:").
+
+    Equal names get a numeric suffix so a root tile is always unique.
+    """
+    labels: list[str] = []
+    for path in roots:
+        name = path.name or path.drive or str(path)
+        label, n = name, 2
+        while label.casefold() in {x.casefold() for x in labels}:
+            label, n = f"{name} ({n})", n + 1
+        labels.append(label)
+    return labels
+
+
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="One-file LAN/Tailscale web file manager")
     p.add_argument("--config", default=str(config_file_default_path()), help="YAML config path, default: lan_drive_config.yaml next to script")
-    p.add_argument("--root", default=None, help="Root folder. Linux default: /. Windows default: current drive root")
+    p.add_argument("--root", action="append", default=None, help="Root folder; repeat for several roots (they replace the YAML root for this run). Linux default: /. Windows default: current drive root")
     p.add_argument("--port", type=int, default=None)
     p.add_argument("--host", default=None)
     p.add_argument("--title", default=None)
@@ -361,7 +406,8 @@ def build_config(args: argparse.Namespace) -> AppConfig:
                 loc_cfg["selection"]["lock_model"] = False
     data.update({k: v for k, v in loaded.items() if v is not None})
 
-    if args.root is not None: data["root"] = args.root
+    cli_roots = normalise_roots(args.root) if getattr(args, "root", None) else []
+    if cli_roots: data["root"] = str(cli_roots[0])   # runtime only; the YAML file is untouched
     if args.port is not None: data["port"] = args.port
     if args.host is not None: data["host"] = args.host
     if args.title is not None: data["title"] = args.title
@@ -375,6 +421,7 @@ def build_config(args: argparse.Namespace) -> AppConfig:
     root = norm_root(str(data.get("root") or DEFAULT_ROOT))
     return AppConfig(
         root=root,
+        roots=tuple(cli_roots) if len(cli_roots) > 1 else (),
         port=int(data.get("port") or DEFAULT_PORT),
         host=str(data.get("host") or DEFAULT_HOST),
         title=str(data.get("title") or "LAN Drive"),

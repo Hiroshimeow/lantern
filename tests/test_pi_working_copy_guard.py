@@ -126,7 +126,7 @@ class PiWorkingCopyGuardTests(unittest.TestCase):
             real.write_text("# Test\n", encoding="utf-8")
             private = base / "work"
             store = LiveMarkdownStore(project, private, {".md"})
-            store.get("doc.md")
+            store.get("doc.md", pane_instance_id="11111111-1111-4111-8111-111111111111")
             cfg = LanternBotConfig.from_mapping({"access": {
                 "localhost": {"tools": ["*"], "extensions": True},
                 "lan": {"tools": ["read", "grep", "find", "ls"], "extensions": False},

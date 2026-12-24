@@ -398,7 +398,6 @@
       swapButton: byId('splitPaneSwapBtn'),
       pane: byId('splitPaneB'),
       address: byId('splitPaneAddress'),
-      backButton: byId('splitPaneBackBtn'),
       forwardButton: byId('splitPaneForwardBtn'),
       upButton: byId('splitPaneUpBtn'),
       sort: byId('splitPaneSort'),
@@ -598,9 +597,6 @@
     if (!model || !elements) return;
     const state = secondary();
     const files = window.LanternPanes;
-    if (elements.backButton) {
-      elements.backButton.disabled = state.historyIndex <= 0 && !files?.fileShowing?.('B');
-    }
     if (elements.forwardButton) {
       elements.forwardButton.disabled = state.historyIndex >= state.history.length - 1
         && !files?.canReopenFile?.('B');
@@ -645,12 +641,15 @@
   }
 
   // Same card anatomy as pane A: badge, name, "size - date" and detail columns.
+  // Back is the first tile of every folder in this pane, hidden at the root and shown for empty folders too.
+  function backTileHTML() {
+    return '<article class="split-parent" data-split-parent="1" data-name=".." role="button" tabindex="0" aria-label="Back"><div class="split-item-main"><div class="split-thumbwrap">'
+      + renderThumb({ special: 'back' }) + '</div>'
+      + '<div class="split-meta"><div class="split-name">Back</div><div class="split-sub">Previous folder</div></div>'
+      + '<div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>';
+  }
   function renderItem(item) {
-    if (item.special === 'back') {
-      return '<article class="split-parent" data-split-parent="1" data-name=".."><div class="split-item-main"><div class="split-thumbwrap">' + renderThumb(item) + '</div>'
-        + '<div class="split-meta"><div class="split-name">.. (Parent folder)</div><div class="split-sub">Up</div></div>'
-        + '<div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>';
-    }
+    if (item.special === 'back') return backTileHTML();
     const rel = cleanPath(item.rel);
     const name = item.name || titleForPath(rel);
     const selected = selection?.has?.(rel);
@@ -676,7 +675,7 @@
     if (runtime.error && !runtime.items.length) {
       elements.grid.innerHTML = `<div class="split-empty" role="alert"><b>Unable to load pane</b><span>${esc(runtime.error)}</span><button type="button" class="btn small" data-split-retry="1">Retry</button></div>`;
     } else if (!items.length && !runtime.loading) {
-      elements.grid.innerHTML = '<div class="split-empty">This folder is empty</div>';
+      elements.grid.innerHTML = (secondary().path ? backTileHTML() : '') + '<div class="split-empty">This folder is empty</div>';
     } else {
       const state = secondary();
       const signature = [state.sort, state.path,
@@ -685,11 +684,13 @@
           item.sizeText || item.size_text || '', item.thumb || ''].join(':')).join('|')].join('#');
       if (signature !== lastRenderSignature || !elements.grid.querySelector('.split-item')) {
         elements.grid.innerHTML = (window.LanternExplorerCards?.listHeaderHTML?.(state.sort, 'B') || '')
+          + (state.path ? backTileHTML() : '')
           + window.LanternIcons.rows(items, renderItem, { sort: state.sort, foldersFirst: adapter?.display?.().foldersFirst !== false });
         lastRenderSignature = signature;
         window.LanternExplorerCards?.setupFolderPreviews?.();
       }
       elements.grid.dataset.cacheKey = 'B:' + state.path;
+      window.LanternMdStatus?.refresh?.(elements.grid, state.path, '.split-item[data-rel]');
     }
     elements.loadMoreButton?.classList?.toggle('hidden', !runtime.hasMore);
     if (elements.loadMoreButton) elements.loadMoreButton.disabled = runtime.loading;
@@ -823,6 +824,12 @@
   function forwardInPane() {
     if (window.LanternPanes?.fileForward?.('B')) return Promise.resolve(true);
     return showHistoryStep(() => model.forwardSecondary());
+  }
+  // The Back tile steps back through this pane's history; with no history it goes up one folder.
+  function backFromTile() {
+    const state = secondary();
+    if (state.historyIndex > 0 || window.LanternPanes?.fileShowing?.('B')) return backInPane();
+    return parentInPane();
   }
   function parentInPane() {
     const path = secondary().path;
@@ -1004,7 +1011,7 @@
         return;
       }
       if (target.closest('[data-split-parent]')) {
-        void parentInPane();
+        void backFromTile();
         return;
       }
       const card = target.closest('.split-item[data-rel]');
@@ -1057,6 +1064,12 @@
         event.preventDefault();
         event.stopPropagation();
         selectAll();
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element
+          && event.target.closest('[data-split-parent]')) {
+        event.preventDefault();
+        void backFromTile();
         return;
       }
       const values = selection.values();
@@ -1140,7 +1153,6 @@
     elements.copyButton?.addEventListener('click', () => void transferToOther('copy'));
     elements.moveButton?.addEventListener('click', () => void transferToOther('move'));
     elements.swapButton?.addEventListener('click', () => void swap());
-    elements.backButton?.addEventListener('click', () => void backInPane());
     elements.forwardButton?.addEventListener('click', () => void forwardInPane());
     elements.upButton?.addEventListener('click', () => void parentInPane());
     elements.sort?.addEventListener('change', () => void setSecondary({ sort: elements.sort.value }));

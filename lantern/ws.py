@@ -777,7 +777,11 @@ def same_origin(handler):
         return False
     # Lantern serves plain HTTP only (no TLS/proxy scheme handling), so an
     # https Origin is cross-origin here and must not pass as same-origin.
-    return (parsed.scheme == "http" and parsed.netloc.lower() == host
+    # The one exception is a configured tunnel hostname: the tunnel ends TLS
+    # in front of Lantern, so the browser's page really is https://<host>.
+    tunnel = getattr(handler, "_tunnel_host", None)
+    schemes = ("http", "https") if (callable(tunnel) and tunnel()) else ("http",)
+    return (parsed.scheme in schemes and parsed.netloc.lower() == host
             and not parsed.path.strip("/") and not parsed.query
             and not parsed.fragment)
 

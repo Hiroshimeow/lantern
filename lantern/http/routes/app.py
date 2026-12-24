@@ -132,7 +132,7 @@ class AppRoutes:
         data = {
             "app": APP_NAME,
             # Paired-read gets the root name, not host filesystem paths.
-            "root": str(self.app.config.root) if is_admin else self.app.config.root.name,
+            "root": " | ".join(str(r) for r in self.app.files.roots.roots) if is_admin else ("Roots" if self.app.files.roots.multi else self.app.config.root.name),
             "platform": platform.platform(),
             "pillow": HAS_PIL,
             "ffmpeg": bool(FFMPEG),
@@ -168,18 +168,46 @@ class AppRoutes:
         self.send_json(200, data)
 
     # --- Settings auto-update (REG-SETTINGS-AUTO-UPDATE) ---
+    def _update_via_tunnel(self) -> bool:
+        """A configured tunnel hostname is this machine's own address: the owner
+        guards it in front (Cloudflare Zero Trust), so it counts like localhost."""
+        return bool(getattr(self, "_tunnel_host", lambda: False)())
+
+    def _update_loopback_authority(self) -> bool:
+        from lantern import updater
+        return self._update_via_tunnel() or updater.is_loopback_host_authority(self.headers.get("Host"))
+
     def _update_has_proxy_forwarding_headers(self) -> bool:
         """Fail closed on forwarding metadata; values are never trusted.
 
         Header presence counts even when the value is empty/whitespace-only.
         Host/proto/port are included because proxies commonly rewrite request
         authority and transport metadata alongside client-address headers.
+        The configured tunnel always adds them, and is treated as localhost.
         """
+        if self._update_via_tunnel():
+            return False
         names = (
             "X-Forwarded-For", "X-Real-IP", "Forwarded",
             "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port",
         )
         return any(name in self.headers for name in names)
+
+    def _update_origin_refusal(self, origin: str) -> str:
+        """Say why the same-origin check failed; the check itself never relaxes.
+
+        The G6 relay (/m/...) drops the browser Origin and rewrites Host, so
+        the target never sees a same-origin POST. That cannot be verified here,
+        so it stays refused and points at direct, authenticated access.
+        (A present but wrong Origin, including https behind a TLS proxy, is
+        already refused earlier by the server's POST Origin gate.)
+        """
+        via_relay = (not origin) and (self._relayed()
+                                      or (self.headers.get("Authorization") or "").lower().startswith("bearer "))
+        if via_relay:
+            return ("Update cannot be verified through another Lantern (relay). "
+                    "Open this machine at its own address and update from there.")
+        return "Update requires a same-origin browser request (Origin header)."
 
     def _update_authorized(self):
         """(ok, reason). Origin required + same-origin for POST update
@@ -190,9 +218,10 @@ class AppRoutes:
         host = (self.headers.get("Host") or "").strip().lower()
         parsed = _up.urlsplit(origin)
         request_scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
-        if (not origin or parsed.scheme != request_scheme
+        schemes =("http", "https") if self._update_via_tunnel() else (request_scheme,)
+        if (not origin or parsed.scheme not in schemes
                 or parsed.netloc.lower() != host):
-            return False, "Update requires a same-origin browser request (Origin header)."
+            return False, self._update_origin_refusal(origin)
         if not self._update_has_proxy_forwarding_headers():
             # Paired-full unlock grant carries the update scope.
             info = self._access_session_info() if hasattr(self, "_access_session_info") else {}
@@ -203,8 +232,7 @@ class AppRoutes:
             self.headers.get("Cookie", ""),
             self.headers.get("X-Lantern-Update-Token", ""),
             forwarded_headers=self._update_has_proxy_forwarding_headers(),
-            loopback_host_authority=updater.is_loopback_host_authority(
-                self.headers.get("Host")))
+            loopback_host_authority=self._update_loopback_authority())
 
     def _update_status_payload(self, fetch=False):
         from lantern import updater
@@ -214,8 +242,7 @@ class AppRoutes:
             self.headers.get("Cookie", ""),
             self.headers.get("X-Lantern-Update-Token", ""),
             forwarded_headers=self._update_has_proxy_forwarding_headers(),
-            loopback_host_authority=updater.is_loopback_host_authority(
-                self.headers.get("Host")))
+            loopback_host_authority=self._update_loopback_authority())
         if not ok and not self._update_has_proxy_forwarding_headers():
             info = self._access_session_info() if hasattr(self, "_access_session_info") else {}
             if "update" in (info.get("scopes") or []):

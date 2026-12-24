@@ -1460,7 +1460,7 @@ sandbox.addEventListener = () => {};
 sandbox.removeEventListener = () => {};
 
 vm.createContext(sandbox);
-for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/gallery_tabs.js', 'static/gallery_icons.js', 'static/gallery_app.js']) {
+for (const rel of ['static/gallery_dragdrop.js', 'static/gallery_tree.js', 'static/gallery_upload.js', 'static/gallery_media.js', 'static/gallery_quicklook.js', 'static/gallery_selection.js', 'static/gallery_operations.js', 'static/markdown_draft_diff.js', 'static/gallery_tabs.js', 'static/gallery_icons.js', 'static/gallery_app.js']) {
   vm.runInContext(fs.readFileSync(ROOT + '/' + rel, 'utf8'), sandbox, { filename: rel });
 }
 

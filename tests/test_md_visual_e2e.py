@@ -38,7 +38,8 @@ class DocxVisualEditorE2E(unittest.TestCase):
         context, page, observations, metadata, trace_path = fixture.start_observation(test_id, viewport)
         metadata["test_module_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         try:
-            page.goto(fixture.base + "/api/plugin/preview?p=docx-hybrid.md", wait_until="domcontentloaded")
+            page.add_init_script("sessionStorage.setItem('lantern-md-lock', 'off')")
+            page.goto(fixture.base + "/api/plugin/preview?p=docx-hybrid.md&paneInstanceId=11111111-1111-4111-8111-111111111111", wait_until="domcontentloaded")
             preview = page.locator("article.md-preview")
             preview.get_by_text("Original paragraph.", exact=True).wait_for()
             self.assertTrue(preview.locator("p").evaluate(
@@ -61,8 +62,8 @@ class DocxVisualEditorE2E(unittest.TestCase):
                 raw_block.press("Control+Enter")
             self.assertTrue(wrote.value.ok)
             self.assertEqual(document.read_bytes(), original)
-            work_state = page.evaluate("async () => await (await fetch('/api/work?p=docx-hybrid.md')).json()")
-            draft = Path(work_state["tempPath"]).parent / ".user_draft.md"
+            work_state = page.evaluate("async () => await (await fetch('/api/work?p=docx-hybrid.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json()")
+            draft = Path(work_state["tempPath"]).parent / "panes" / "11111111-1111-4111-8111-111111111111" / ".user_draft.md"
             self.assertTrue(draft.is_file())
             self.assertIn(b"Edited **paragraph**.", draft.read_bytes())
             self.assertIn("Edited **paragraph**.", work_state["userDraft"]["content"])
@@ -78,10 +79,14 @@ class DocxVisualEditorE2E(unittest.TestCase):
             ) as saved:
                 source.press("Control+S")
             self.assertTrue(saved.value.ok)
-            saved_state = page.evaluate("async () => await (await fetch('/api/work?p=docx-hybrid.md')).json()")
-            self.assertIsNone(saved_state.get("userDraft"))
+            saved_state = page.evaluate("async () => await (await fetch('/api/work?p=docx-hybrid.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json()")
+            self.assertIsNone(saved_state.get("work"))
             self.assertIn(b"Edited **paragraph**.", document.read_bytes())
-            self.assertFalse(draft.exists())
+            self.assertEqual(saved_state["userDraft"]["content"], saved_state["saved"]["content"])
+            self.assertEqual(saved_state["realContent"], saved_state["saved"]["content"])
+            self.assertEqual(Path(saved_state["tempPath"]).read_bytes(),document.read_bytes())
+            self.assertTrue(draft.is_file())
+            self.assertEqual(draft.read_bytes(),document.read_bytes())
         finally:
             fixture.finish_observation(context, page, observations, metadata, trace_path)
 
@@ -405,7 +410,7 @@ class VisualMarkdownBrowserE2E(unittest.TestCase):
         context = self.browser.new_context()
         try:
             first = context.new_page()
-            first.route("**/api/md/save", lambda route: route.abort("failed"))
+            first.route("**/api/work/*", lambda route: route.abort("failed"))
             first.goto(self.base + "/api/plugin/preview?p=draft.md", timeout=15000)
             first.get_by_role("button", name="Edit visually").click()
             first.locator(".md-visual-host .ProseMirror[contenteditable='true']").wait_for(timeout=25000)

@@ -35,18 +35,19 @@ class PluginRoutes:
         if not acquired:
             self.send_error(503, "Preview is busy (max 2 concurrent heavy documents); retry shortly")
             return
+        mount_root, mount_prefix = self.app.files.roots.mount(target.resolve())
         try:
             if pdf_text:
-                body = self.app.plugin.render_preview_page(target, self.app.config.root, self.app.files.plugin_config_path(), self.app.config.title, pdf_text=True)
+                body = self.app.plugin.render_preview_page(target, mount_root, self.app.files.plugin_config_path(), self.app.config.title, pdf_text=True, prefix=mount_prefix)
             else:
                 # Source-line anchors enable normal Preview / Visual / Source navigation.
                 # Explicit anchor_spike=0 retains the legacy output for diagnostics.
                 include_anchors = (target.suffix.lower() in {".md", ".markdown"}
                                    and qs.get("anchor_spike", ["1"])[0] != "0")
                 body = self.app.plugin.render_preview_page(
-                    target, self.app.config.root, self.app.files.plugin_config_path(), self.app.config.title,
+                    target, mount_root, self.app.files.plugin_config_path(), self.app.config.title,
                     anchor_spike=include_anchors,
-                    embedded=qs.get("embedded", [""])[0] == "1")
+                    embedded=qs.get("embedded", [""])[0] == "1", prefix=mount_prefix)
         except Exception as e:
             self.send_error(500, f"preview error: {e}")
             return

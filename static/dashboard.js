@@ -469,7 +469,8 @@
     };
     bindConnect(addForm, () => {
       const raw = addForm.elements.address.value.trim();
-      const body = { url: /^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}` };
+      // The server picks the scheme when none is typed (https for public names).
+      const body = { url: raw };
       if (addForm.elements.name.value.trim()) body.name = addForm.elements.name.value.trim();
       return body;
     });

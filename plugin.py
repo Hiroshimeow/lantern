@@ -247,7 +247,7 @@ def _trim_c0(value: str) -> str:
     return value.strip("".join(chr(i) for i in range(33)))
 
 
-def _safe_markdown_target(url: str, source_path: Path, root: Path, image: bool = False) -> Optional[str]:
+def _safe_markdown_target(url: str, source_path: Path, root: Path, image: bool = False, prefix: str = "") -> Optional[str]:
     raw = re.sub(r"[\t\r\n]", "", url)
     raw = _trim_c0(html.unescape(raw)).replace("\\", "/")
     if not raw or raw.startswith("//"):
@@ -283,7 +283,9 @@ def _safe_markdown_target(url: str, source_path: Path, root: Path, image: bool =
     except ValueError:
         return None
 
-    encoded = "/" + "/".join(quote(segment, safe="") for segment in rel.split("/") if segment)
+    # With several roots the served path starts with the root's name (prefix).
+    logical = "/".join(x for x in (prefix, rel) if x and x != ".")
+    encoded = "/" + "/".join(quote(segment, safe="") for segment in logical.split("/") if segment)
     if split.query:
         encoded += "?" + split.query
     if split.fragment:
@@ -296,7 +298,7 @@ _MD_PROTECTED_INLINE_RE = re.compile(
 )
 
 
-def _md_inline(text: str, source_path: Path, root: Path) -> str:
+def _md_inline(text: str, source_path: Path, root: Path, prefix: str = "") -> str:
     stash: List[str] = []
 
     def keep(fragment: str) -> str:
@@ -319,7 +321,7 @@ def _md_inline(text: str, source_path: Path, root: Path) -> str:
 
     def image_repl(match: re.Match[str]) -> str:
         alt = match.group(1)
-        target = _safe_markdown_target(match.group(2), source_path, root, image=True)
+        target = _safe_markdown_target(match.group(2), source_path, root, image=True, prefix=prefix)
         if target is None:
             return alt
         return keep(f'<img src="{h(target)}" alt="{h(alt)}">')
@@ -328,7 +330,7 @@ def _md_inline(text: str, source_path: Path, root: Path) -> str:
 
     def link_repl(match: re.Match[str]) -> str:
         label = match.group(1)
-        target = _safe_markdown_target(match.group(2), source_path, root, image=False)
+        target = _safe_markdown_target(match.group(2), source_path, root, image=False, prefix=prefix)
         if target is None:
             return label
         if target.startswith("#") or (target.startswith("/") and not target.startswith("//")):
@@ -357,12 +359,12 @@ def _md_inline(text: str, source_path: Path, root: Path) -> str:
     return escaped
 
 
-def _flush_md_paragraph(out: List[str], lines: List[str], source_path: Path, root: Path) -> None:
+def _flush_md_paragraph(out: List[str], lines: List[str], source_path: Path, root: Path, prefix: str = "") -> None:
     if not lines:
         return
     text = " ".join(x.strip() for x in lines).strip()
     if text:
-        out.append(f"<p>{_md_inline(text, source_path, root)}</p>")
+        out.append(f"<p>{_md_inline(text, source_path, root, prefix)}</p>")
     lines.clear()
 
 
@@ -479,6 +481,7 @@ def _render_markdown_text(
     *,
     anchors: bool = False,
     truncated: bool = False,
+    prefix: str = "",
 ) -> Tuple[str, str]:
     text = str(text).replace("\x00", "")
     if len(text) > MAX_TEXT_CHARS:
@@ -500,7 +503,7 @@ def _render_markdown_text(
         if not para:
             return
         before = len(out)
-        _flush_md_paragraph(out, para, path, root)
+        _flush_md_paragraph(out, para, path, root, prefix)
         if len(out) > before:
             out[-1] = out[-1].replace("<p>", f'<p{marker(para_start + 1)}>', 1)
 
@@ -563,7 +566,7 @@ def _render_markdown_text(
             close_quote()
             headers = _split_table_row(line)
             table_header_line = i + 1
-            head = "".join(f"<th>{_md_inline(cell, path, root)}</th>" for cell in headers)
+            head = "".join(f"<th>{_md_inline(cell, path, root, prefix)}</th>" for cell in headers)
             i += 2
             # Keep a bounded row batch for DOM/layout cost, but do not leave
             # table mode when the batch fills. Each continuation repeats the
@@ -580,7 +583,7 @@ def _render_markdown_text(
                     cells = row + [""] * max(0, len(headers) - len(row))
                     body_rows.append(
                         f'<tr{marker(source_line)}>' + "".join(
-                            f"<td>{_md_inline(cell, path, root)}</td>"
+                            f"<td>{_md_inline(cell, path, root, prefix)}</td>"
                             for cell in cells[:len(headers)]
                         ) + "</tr>"
                     )
@@ -608,7 +611,7 @@ def _render_markdown_text(
             close_list()
             close_quote()
             level = len(heading.group(1))
-            out.append(f'<h{level}{marker(i+1)}>{_md_inline(heading.group(2), path, root)}</h{level}>')
+            out.append(f'<h{level}{marker(i+1)}>{_md_inline(heading.group(2), path, root, prefix)}</h{level}>')
             i += 1
             continue
 
@@ -627,7 +630,7 @@ def _render_markdown_text(
             if not in_quote:
                 out.append("<blockquote>")
                 in_quote = True
-            out.append(f'<p{marker(i+1)}>{_md_inline(quote_match.group(1), path, root)}</p>')
+            out.append(f'<p{marker(i+1)}>{_md_inline(quote_match.group(1), path, root, prefix)}</p>')
             i += 1
             continue
 
@@ -649,11 +652,11 @@ def _render_markdown_text(
                     f'<li class="task-item"{marker(i+1)}><input type="checkbox" disabled aria-label="task"'
                     + checked
                     + ">"
-                    + _md_inline(task.group(2), path, root)
+                    + _md_inline(task.group(2), path, root, prefix)
                     + "</li>"
                 )
             else:
-                out.append(f'<li{marker(i+1)}>{_md_inline(item, path, root)}</li>')
+                out.append(f'<li{marker(i+1)}>{_md_inline(item, path, root, prefix)}</li>')
             i += 1
             continue
 
@@ -670,18 +673,18 @@ def _render_markdown_text(
     return "Markdown preview", note + "<article class='md-preview'>" + "\n".join(out) + "</article>"
 
 
-def _render_markdown(path: Path, root: Path, *, anchors: bool = False) -> Tuple[str, str]:
+def _render_markdown(path: Path, root: Path, *, anchors: bool = False, prefix: str = "") -> Tuple[str, str]:
     data, truncated = _read_limited_bytes(path)
     text = _decode_text(data)
-    return _render_markdown_text(text, path, root, anchors=anchors, truncated=truncated)
+    return _render_markdown_text(text, path, root, anchors=anchors, truncated=truncated, prefix=prefix)
 
 
-def render_markdown_draft(content: str, path: Path | str, root: Path | str) -> str:
+def render_markdown_draft(content: str, path: Path | str, root: Path | str, prefix: str = "") -> str:
     """Render an unsaved Markdown draft using the same safe parser and source anchors."""
     p = Path(path).resolve()
     rootp = Path(root).resolve()
     p.relative_to(rootp)
-    _title, body = _render_markdown_text(content, p, rootp, anchors=True)
+    _title, body = _render_markdown_text(content, p, rootp, anchors=True, prefix=prefix)
     return body
 
 
@@ -1220,11 +1223,11 @@ def _render_pdf(path: Path) -> Tuple[str, str]:
     return "PDF preview", note + f"<pre class='text-preview'>{h(text)}</pre>"
 
 
-def render_content(path: Path | str, config_path: Optional[Path | str] = None, root: Optional[Path | str] = None) -> Tuple[str, str]:
+def render_content(path: Path | str, config_path: Optional[Path | str] = None, root: Optional[Path | str] = None, prefix: str = "") -> Tuple[str, str]:
     p = Path(path)
     kind = _kind(p, config_path)
     if kind == "markdown":
-        return _render_markdown(p, Path(root) if root is not None else p.parent)
+        return _render_markdown(p, Path(root) if root is not None else p.parent, prefix=prefix)
     if kind == "pdf":
         return _render_pdf(p)
     if kind == "docx":
@@ -1236,13 +1239,14 @@ def render_content(path: Path | str, config_path: Optional[Path | str] = None, r
     return _render_text(p)
 
 
-def render_preview_page(path: Path | str, root: Path | str, config_path: Optional[Path | str] = None, app_title: str = "LAN Drive", *, pdf_text: bool = False, anchor_spike: bool = False, embedded: bool = False) -> bytes:
+def render_preview_page(path: Path | str, root: Path | str, config_path: Optional[Path | str] = None, app_title: str = "LAN Drive", *, pdf_text: bool = False, anchor_spike: bool = False, embedded: bool = False, prefix: str = "") -> bytes:
     p = Path(path)
     rootp = Path(root)
     try:
         rel = p.resolve().relative_to(rootp.resolve()).as_posix()
     except Exception:
         rel = p.name
+    rel = "/".join(x for x in (prefix, rel) if x)     # several roots: the served path starts with the root's name
     visual_markdown = p.suffix.lower() in {".md", ".markdown"} and _kind(p, config_path) == "markdown"
     is_pdf = p.suffix.lower() == ".pdf" and _kind(p, config_path) == "pdf"
     raw_url = "/" + "/".join([quote_component(x) for x in rel.split("/")])
@@ -1262,9 +1266,9 @@ def render_preview_page(path: Path | str, root: Path | str, config_path: Optiona
         )
     elif visual_markdown and anchor_spike:
         # Render once. Source-line metadata is required by normal mode switching.
-        title, body = _render_markdown(p, rootp, anchors=True)
+        title, body = _render_markdown(p, rootp, anchors=True, prefix=prefix)
     else:
-        title, body = render_content(p, config_path, rootp)
+        title, body = render_content(p, config_path, rootp, prefix)
     nonce = secrets.token_urlsafe(24)
     csp = (
         "default-src 'none'; "

@@ -68,6 +68,31 @@ def _clean_route(value: Any, *, strict: bool = True) -> str:
     return "auto"
 
 
+_LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa")
+
+
+def _default_scheme(text: str) -> str:
+    """Scheme for an address typed without one.
+
+    A public DNS name with no port (``lantern.example.com``) is a web site
+    behind TLS, typically a tunnel that answers plain http with a redirect the
+    proxy never follows, so it gets https.  Everything else (IPs, bare LAN
+    names, ``host:port``) keeps http, as Lantern itself serves plain http.
+    """
+    host_port = text.split("/", 1)[0].rsplit("@", 1)[-1]
+    if host_port.startswith("[") or ":" in host_port:
+        return "http"                              # IPv6 literal or explicit port
+    host = host_port.strip().lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return "http"
+    except ValueError:
+        pass
+    if "." not in host or host.endswith(_LOCAL_SUFFIXES):
+        return "http"
+    return "https"
+
+
 def normalize_url(raw: str, *, allow_loopback: bool = False) -> str:
     """Canonical ``scheme://host[:port]`` or :class:`RegistryError`.
 
@@ -82,7 +107,7 @@ def normalize_url(raw: str, *, allow_loopback: bool = False) -> str:
     if not text:
         raise RegistryError("url is empty")
     if "://" not in text:
-        text = "http://" + text
+        text = _default_scheme(text) + "://" + text
     parts = urllib.parse.urlsplit(text)
     if parts.scheme not in ("http", "https"):
         raise RegistryError("url must be http or https")

@@ -27,11 +27,11 @@ class MarkdownPaneSaveVersionE2E(unittest.TestCase):
         import urllib.request
         self.file = self.root / name
         self.file.write_bytes(text.encode())
-        urllib.request.urlopen(f"{self.base}/api/work?p={name}").read()
+        urllib.request.urlopen(f"{self.base}/api/work?p={name}&paneInstanceId=11111111-1111-4111-8111-111111111111").read()
         p = self.page(width, 850)
         self.errors = []
         p.on("pageerror", lambda e: self.errors.append(str(e)))
-        p.evaluate("([n, v]) => localStorage.setItem('lantern-md-lock:' + n, v)", [name, lock])
+        p.evaluate("(v) => sessionStorage.setItem('lantern-md-lock', v)", lock)
         return p
 
     def show(self, p, name, panel="A"):
@@ -71,14 +71,47 @@ class MarkdownPaneSaveVersionE2E(unittest.TestCase):
         self.button(p, "Save").click()
         self.until(f, "saved", lambda s: not s["hunks"] and not s["dirty"] and not s["saving"], 8)
 
+    def test_reg_lock_toggle_does_not_accept_outside_diff(self):
+        name = "toggle.md"
+        p = self.open(name, "# Toggle\n\nalpha\n\nmiddle\n\nomega\n", lock="off")
+        f = self.show(p, name)
+        self.mode(p, f, "source")
+        outside = b"# Toggle\n\nalpha by outside\n\nmiddle\n\nomega\n"
+        self.file.write_bytes(outside)
+        self.until(f, "outside diff", lambda s: s["hunks"] == 1)
+        lock = p.locator("#panelSharedToolbar .md-lock-btn")
+        lock.click()
+        self.assertEqual(lock.get_attribute("aria-pressed"), "true")
+        p.wait_for_timeout(1800)
+        self.assertEqual(f.evaluate(STATE)["hunks"], 1,
+                         "Lock toggle alone must not accept green outside changes")
+        self.assertEqual(self.file.read_bytes(), outside)
+
+        f.locator(".cm-content").click()
+        p.keyboard.press("Control+End")
+        p.keyboard.type("MINE")
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and self.file.read_bytes() == outside:
+            p.wait_for_timeout(100)
+        self.assertEqual(self.file.read_bytes(), outside + b"MINE")
+        self.until(f, "green diff retained after Lock-on typing", lambda s: s["hunks"] == 1)
+        self.button(p, "Save").click()
+        self.until(f, "explicitly accepted", lambda s: not s["hunks"] and not s["dirty"])
+        self.assertEqual(self.file.read_bytes(), outside + b"MINE")
+        self.assertEqual(self.errors, [])
+
     def test_reg_undo_all_reverts_a_change_made_outside_the_panel(self):
+        # Owner decision (Dec 2026): "Undo All" is gone. The outside change stays a pending
+        # diff, nothing on disk is reverted behind the user's back, and Version keeps history.
         p = self.open("undoext.md", "# Ext\n\nalpha\n")
         self.file.write_bytes(b"# Ext\n\nalpha by bot\n")
         f = self.show(p, "undoext.md")
         self.until(f, "diff", lambda s: s["hunks"] == 1)
-        f.locator("#mdStickyDiffBar button", has_text="Undo All").click()
-        self.until(f, "undone", lambda s: not s["hunks"] and not s["dirty"])
-        self.assertEqual(self.file.read_bytes(), b"# Ext\n\nalpha\n")
+        self.assertEqual(f.locator("#mdStickyDiffBar button", has_text="Undo All").count(), 0)
+        self.assertEqual(f.locator("#mdStickyDiffBar button", has_text="Accept All").count(), 1)
+        p.wait_for_timeout(500)
+        self.assertEqual(f.evaluate(STATE)["hunks"], 1)
+        self.assertEqual(self.file.read_bytes(), b"# Ext\n\nalpha by bot\n")
 
     def test_reg_source_typing_after_a_save_is_saved_again(self):
         p = self.open("again.md", "# Again\n\nalpha\n")
@@ -121,6 +154,65 @@ class MarkdownPaneSaveVersionE2E(unittest.TestCase):
         self.button(p, "Save").click()
         self.until(f, "saved", lambda s: not s["hunks"] and not s["dirty"] and not s["saving"])
         self.assertEqual(self.file.read_text(), "# Unseen\n\nalpha by bot\n\nmiddle\n\nomega\nmine")
+
+    def test_reg_unknown_stale_base_keeps_source_recovery_and_external_bytes(self):
+        import hashlib
+        import json
+        import urllib.request
+        name = "stale-unknown.md"
+        p = self.open(name, "# Stale\n\nalpha original\n", lock="on")
+        observer = f"{self.base}/api/work?p={name}&paneInstanceId=22222222-2222-4222-8222-222222222222"
+        b = b"# Stale\n\nalpha observed\n"
+        c = b"# Stale\n\nalpha external\n"
+        self.file.write_bytes(b)
+        with urllib.request.urlopen(observer) as response:
+            self.assertEqual(json.load(response)["realVersion"], hashlib.sha256(b).hexdigest())
+        f = self.show(p, name)
+        self.mode(p, f, "source")
+        self.until(f, "observed base", lambda s: "alpha observed" in s["text"])
+        requests = []
+        responses = []
+        p.on("response", lambda res: responses.append(res.status)
+             if "/api/work/patch" in res.url else None)
+
+        # Interpose the file change immediately before the first real editor
+        # patch, not by sleeping or changing the app. An independent observer
+        # makes the version window coalesce B into C before the stale patch.
+        def outside_edit(route):
+            if not requests:
+                requests.append(route.request.post_data_json)
+                self.file.write_bytes(c)
+                with urllib.request.urlopen(observer) as response:
+                    self.assertEqual(json.load(response)["realVersion"], hashlib.sha256(c).hexdigest())
+            route.continue_()
+
+        p.route("**/api/work/patch", outside_edit)
+        try:
+            f.locator(".cm-content").click()
+            p.keyboard.press("Control+End")
+            p.keyboard.press("ArrowUp")
+            p.keyboard.press("End")
+            p.keyboard.insert_text(" mine")
+            self.until(f, "conflict reported", lambda s: s["conflict"], 12)
+            self.assertEqual(requests[0]["baseVersion"], hashlib.sha256(b).hexdigest())
+            self.assertIn(409, responses)
+            self.assertEqual(self.file.read_bytes(), c)
+            self.assertIn("alpha observed mine", f.locator(".cm-content").inner_text())
+            recovered = f.evaluate("""() => new Promise((resolve, reject) => {
+              const request = indexedDB.open('lantern-md-drafts', 1);
+              request.onerror = () => reject(request.error);
+              request.onsuccess = () => {
+                const db = request.result;
+                const tx = db.transaction('drafts','readonly');
+                const get = tx.objectStore('drafts').getAll();
+                get.onsuccess = () => { db.close(); resolve(get.result); };
+                get.onerror = () => reject(get.error);
+              };
+            })""")
+            self.assertTrue(any("alpha observed mine" in row.get("content", "") for row in recovered))
+            self.assertEqual(self.errors, [])
+        finally:
+            p.unroute("**/api/work/patch", outside_edit)
 
     def test_reg_overlapping_edits_are_kept_and_reported(self):
         p = self.open("over.md", "# Over\n\nalpha\n", lock="off")

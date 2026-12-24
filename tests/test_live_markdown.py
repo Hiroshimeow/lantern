@@ -7,6 +7,8 @@ from pathlib import Path
 from lantern.live_markdown import LiveMarkdownStore
 from lantern.working_copy import WorkingCopyError
 
+PANE = "11111111-1111-4111-8111-111111111111"
+
 
 class LiveMarkdownTests(unittest.TestCase):
     def setUp(self):
@@ -21,59 +23,84 @@ class LiveMarkdownTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_browser_writes_real_immediately_and_accept_only_changes_md_temp(self):
-        initial = self.store.get("report.md")
+    def test_browser_draft_stays_in_the_pane_and_save_accepts_it(self):
+        initial = self.store.get("report.md", pane_instance_id=PANE)
         self.assertEqual(initial["state"], "clean")
         self.assertEqual(initial["saved"]["content"].replace("\r\n", "\n"), "# Report\n\nOriginal\n")
         temp = Path(initial["tempPath"])
         original_temp = temp.read_bytes()
 
-        changed = self.store.write("report.md", "# Report\n\nEdited\n",
-                                   expect_hash=None, base_version=initial["saved"]["version"])
-        self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nEdited\n")
+        changed = self.store.write("report.md", "# Report\n\nEdited\n", expect_hash=None,
+                                   base_version=initial["saved"]["version"], user_draft=True,
+                                   pane_instance_id=PANE)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nOriginal\n")   # typing never touches the file
         self.assertEqual(temp.read_bytes(), original_temp)
-        self.assertEqual(self.store.get("report.md")["work"]["hash"], changed["hash"])
+        self.assertEqual(self.store.get("report.md", pane_instance_id=PANE)["work"]["hash"], changed["hash"])
 
         accepted = self.store.save("report.md", expect_hash=changed["hash"],
-                                   expect_saved_version=initial["saved"]["version"])
+                                   expect_saved_version=initial["saved"]["version"], pane_instance_id=PANE)
         self.assertEqual(accepted["state"], "clean")
         self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nEdited\n")
         self.assertEqual(temp.read_bytes(), self.target.read_bytes())
-        self.assertIsNone(self.store.get("report.md")["work"])
+        self.assertIsNone(self.store.get("report.md", pane_instance_id=PANE)["work"])
+
+    def test_every_call_names_its_pane(self):
+        for call in (lambda: self.store.get("report.md", pane_instance_id=None),
+                     lambda: self.store.write("report.md", "x\n", expect_hash=None, base_version="",
+                                              user_draft=True, pane_instance_id=""),
+                     lambda: self.store.save("report.md", expect_hash=None, expect_saved_version="",
+                                             pane_instance_id=None),
+                     lambda: self.store.discard("report.md", expect_hash=None, pane_instance_id=None)):
+            with self.assertRaises(WorkingCopyError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.status, 400)
 
     def test_vscode_change_is_detected_without_lantern_save(self):
-        initial = self.store.get("report.md")
+        initial = self.store.get("report.md", pane_instance_id=PANE)
         self.target.write_text("# Report\n\nVS Code edit\n", encoding="utf-8")
-        new = self.store.get("report.md")
+        new = self.store.get("report.md", pane_instance_id=PANE)
         self.assertEqual(new["state"], "pending")
         self.assertEqual(new["work"]["content"].replace("\r\n", "\n"), "# Report\n\nVS Code edit\n")
         self.assertEqual(new["saved"], initial["saved"])
         with self.assertRaises(WorkingCopyError) as ctx:
             self.store.write("report.md", "stale Lantern", expect_hash=None,
-                             base_version=initial["saved"]["version"])
+                             base_version=initial["saved"]["version"], user_draft=True,
+                             pane_instance_id=PANE)
         self.assertEqual(ctx.exception.details["reason"], "stale")
         self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nVS Code edit\n")
 
     def test_restore_all_requires_exact_real_version(self):
-        initial = self.store.get("report.md")
-        change = self.store.write("report.md", "Changed\n", expect_hash=None,
-                                  base_version=initial["saved"]["version"])
+        initial = self.store.get("report.md", pane_instance_id=PANE)
+        self.target.write_text("Changed\n", encoding="utf-8")                       # an outside program
+        changed = self.store.get("report.md", pane_instance_id=PANE)
         with self.assertRaises(WorkingCopyError):
-            self.store.discard("report.md", expect_hash="f" * 64)
+            self.store.discard("report.md", expect_hash="f" * 64, pane_instance_id=PANE)
         self.assertEqual(self.target.read_text(encoding="utf-8"), "Changed\n")
-        self.store.discard("report.md", expect_hash=change["hash"])
+        self.store.discard("report.md", expect_hash=changed["currentVersion"], pane_instance_id=PANE)
         self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nOriginal\n")
+        self.assertEqual(initial["saved"]["version"],
+                         self.store.get("report.md", pane_instance_id=PANE)["saved"]["version"])
+
+    def test_discard_of_a_pane_draft_never_touches_the_file(self):
+        initial = self.store.get("report.md", pane_instance_id=PANE)
+        change = self.store.write("report.md", "Typed\n", expect_hash=None, user_draft=True,
+                                  base_version=initial["saved"]["version"], pane_instance_id=PANE)
+        with self.assertRaises(WorkingCopyError):
+            self.store.discard("report.md", expect_hash="f" * 64, pane_instance_id=PANE)
+        self.store.discard("report.md", expect_hash=change["hash"], pane_instance_id=PANE)
+        self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nOriginal\n")
+        self.assertIsNone(self.store.get("report.md", pane_instance_id=PANE)["work"])
 
     def test_pi_edits_same_real_path_with_no_private_copy(self):
-        state = self.store.get("report.md")
+        state = self.store.get("report.md", pane_instance_id=PANE)
         turn = self.store.begin_turn("report.md", None)
         self.assertTrue(Path(turn["workingPath"]).samefile(self.target))
-        self.assertTrue(self.store.get("report.md")["turnActive"])
+        self.assertTrue(self.store.get("report.md", pane_instance_id=PANE)["turnActive"])
         self.target.write_text("Edited by LanternBot\n", encoding="utf-8")
         self.assertNotEqual(self.store.peek_hash("report.md"), state["currentVersion"])
         ended = self.store.end_turn("report.md")
         self.assertTrue(ended["realTouched"])
-        self.assertEqual(self.store.get("report.md")["work"]["content"].replace("\r\n", "\n"),
+        self.assertEqual(self.store.get("report.md", pane_instance_id=PANE)["work"]["content"].replace("\r\n", "\n"),
                          "Edited by LanternBot\n")
 
     def test_does_not_silently_lose_legacy_pending_draft(self):
@@ -84,7 +111,7 @@ class LiveMarkdownTests(unittest.TestCase):
         legacy.write_text("old unsaved edit\n", encoding="utf-8")
         (legacy_dir / "meta.json").write_text('{"v":1}', encoding="utf-8")
         with self.assertRaises(WorkingCopyError) as ctx:
-            self.store.get("report.md")
+            self.store.get("report.md", pane_instance_id=PANE)
         self.assertEqual(ctx.exception.details["reason"], "legacy_pending")
         self.assertEqual(self.target.read_text(encoding="utf-8"), "# Report\n\nOriginal\n")
         self.assertTrue(legacy.exists())
@@ -98,7 +125,7 @@ class LiveMarkdownTests(unittest.TestCase):
 
         original = "# Real\n\nunsaved working copy\n"
         self.target.write_text(original, encoding="utf-8", newline="")
-        initial = self.store.get("report.md")
+        initial = self.store.get("report.md", pane_instance_id=PANE)
         events = []
         settled = threading.Event()
 
@@ -127,7 +154,7 @@ class LiveMarkdownTests(unittest.TestCase):
             self.assertTrue(settled.wait(4))
             self.assertIn("fake Pi working edit",
                           self.target.read_text(encoding="utf-8"))
-            state = self.store.get("report.md")
+            state = self.store.get("report.md", pane_instance_id=PANE)
             self.assertEqual(state["saved"]["content"].replace("\r\n", "\n"), original)
             self.assertIn("fake Pi working edit", state["work"]["content"])
             guard = json.loads(self.store.guard_path.read_text(encoding="utf-8"))
@@ -138,26 +165,25 @@ class LiveMarkdownTests(unittest.TestCase):
             manager.close()
 
     def test_newline_and_bom_are_preserved_on_browser_write_and_accept(self):
-        self.target.write_bytes(b"\\xef\\xbb\\xbf# Title\\r\\n\\r\\nBefore\\r\\n".decode("unicode_escape").encode("latin1"))
-        state = self.store.get("report.md")
-        result = self.store.write("report.md", "# Title\n\nAfter\n",
-                                  expect_hash=None, base_version=state["saved"]["version"])
-        self.assertEqual(self.target.read_bytes(), b"\\xef\\xbb\\xbf# Title\\r\\n\\r\\nAfter\\r\\n".decode("unicode_escape").encode("latin1"))
+        self.target.write_bytes(b"\xef\xbb\xbf# Title\r\n\r\nBefore\r\n")
+        state = self.store.get("report.md", pane_instance_id=PANE)
+        result = self.store.write("report.md", "# Title\n\nAfter\n", expect_hash=None, user_draft=True,
+                                  base_version=state["saved"]["version"], pane_instance_id=PANE)
         self.store.save("report.md", expect_hash=result["hash"],
-                        expect_saved_version=state["saved"]["version"])
+                        expect_saved_version=state["saved"]["version"], pane_instance_id=PANE)
+        self.assertEqual(self.target.read_bytes(), b"\xef\xbb\xbf# Title\r\n\r\nAfter\r\n")
         self.assertEqual(Path(state["tempPath"]).read_bytes(), self.target.read_bytes())
-
 
     def test_accept_copies_external_mixed_eol_bytes_exactly_without_rewriting_real(self):
         original = b"\xef\xbb\xbf# Title\r\n\nBefore\r\nTail"
         changed = b"\xef\xbb\xbf# Title\r\n\nAfter\r\nTail"
         self.target.write_bytes(original)
-        initial = self.store.get("report.md")
+        initial = self.store.get("report.md", pane_instance_id=PANE)
         temp = Path(initial["tempPath"])
         self.assertEqual(temp.read_bytes(), original)
 
         self.target.write_bytes(changed)
-        pending = self.store.get("report.md")
+        pending = self.store.get("report.md", pane_instance_id=PANE)
         self.assertEqual(pending["state"], "pending")
         self.assertEqual(temp.read_bytes(), original)
 
@@ -165,6 +191,7 @@ class LiveMarkdownTests(unittest.TestCase):
             "report.md",
             expect_hash=pending["currentVersion"],
             expect_saved_version=initial["saved"]["version"],
+            pane_instance_id=PANE,
         )
         self.assertEqual(accepted["state"], "clean")
         self.assertEqual(self.target.read_bytes(), changed)
@@ -180,7 +207,7 @@ class LiveMarkdownTests(unittest.TestCase):
             b"Tail"
         )
         self.target.write_bytes(original)
-        state = self.store.get("report.md")
+        state = self.store.get("report.md", pane_instance_id=PANE)
         temp = Path(state["tempPath"])
         self.assertEqual(temp.read_bytes(), original)
 
@@ -208,15 +235,20 @@ class LiveMarkdownTests(unittest.TestCase):
             ],
             expect_hash=state["currentVersion"],
             base_version=state["saved"]["version"],
+            user_draft=True, pane_instance_id=PANE,
         )
         expected = (
             b"\xef\xbb\xbfHEAD\r\n" +
             "日本語🏮 HERE\n新行\n".encode("utf-8") +
             b"TailX"
         )
-        self.assertEqual(self.target.read_bytes(), expected)
+        self.assertEqual(self.target.read_bytes(), original)                      # the patch is a draft until Save
         self.assertEqual(temp.read_bytes(), original)
-        self.assertEqual(result["currentVersion"], self.store.get("report.md")["currentVersion"])
+        self.assertEqual(result["currentVersion"],
+                         self.store.get("report.md", pane_instance_id=PANE)["currentVersion"])
+        self.store.save("report.md", expect_hash=result["hash"], expect_saved_version="",
+                        pane_instance_id=PANE)
+        self.assertEqual(self.target.read_bytes(), expected)
 
         before_stale = self.target.read_bytes()
         with self.assertRaises(WorkingCopyError) as ctx:
@@ -230,6 +262,7 @@ class LiveMarkdownTests(unittest.TestCase):
                 }],
                 expect_hash="0" * 64,
                 base_version=state["saved"]["version"],
+                user_draft=True, pane_instance_id=PANE,
             )
         self.assertEqual(ctx.exception.status, 409)
         self.assertEqual(self.target.read_bytes(), before_stale)
@@ -237,8 +270,8 @@ class LiveMarkdownTests(unittest.TestCase):
     def test_patch_uses_local_newline_policy_and_rejects_surrogate_split(self):
         self.assertTrue(hasattr(self.store, "patch"), "LiveMarkdownStore.patch is required")
         self.target.write_bytes(b"A\r\nB\r\n")
-        state = self.store.get("report.md")
-        self.store.patch(
+        state = self.store.get("report.md", pane_instance_id=PANE)
+        done = self.store.patch(
             "report.md",
             [{
                 "from": {"line": 2, "column": 1},
@@ -248,11 +281,14 @@ class LiveMarkdownTests(unittest.TestCase):
             }],
             expect_hash=state["currentVersion"],
             base_version=state["saved"]["version"],
+            user_draft=True, pane_instance_id=PANE,
         )
+        self.store.save("report.md", expect_hash=done["hash"], expect_saved_version="",
+                        pane_instance_id=PANE)
         self.assertEqual(self.target.read_bytes(), b"A\r\nB\r\nC\r\n")
 
         self.target.write_bytes("X🏮Y\n".encode("utf-8"))
-        state2 = self.store.get("report.md")
+        state2 = self.store.get("report.md", pane_instance_id=PANE)
         before = self.target.read_bytes()
         with self.assertRaises(WorkingCopyError) as ctx:
             self.store.patch(
@@ -264,7 +300,8 @@ class LiveMarkdownTests(unittest.TestCase):
                     "expected": "",
                 }],
                 expect_hash=state2["currentVersion"],
-                base_version=state2["saved"]["version"],
+                base_version=state2["realVersion"],
+                user_draft=True, pane_instance_id=PANE,
             )
         self.assertEqual(ctx.exception.status, 400)
         self.assertEqual(self.target.read_bytes(), before)
@@ -319,7 +356,7 @@ class LiveMarkdownTests(unittest.TestCase):
 
             # Verify md_temp baseline was created BEFORE the bot edited the file, so opening it now shows diff!
             self.assertTrue(temp_path.is_file())
-            state = self.store.get("docs/unopened.md")
+            state = self.store.get("docs/unopened.md", pane_instance_id=PANE)
             self.assertEqual(state["state"], "pending")
             self.assertEqual(state["saved"]["content"], original_md)
             self.assertIn("fake Pi working edit", state["work"]["content"])
@@ -333,7 +370,7 @@ class LiveMarkdownTests(unittest.TestCase):
                 scope="local",
             )
             self.assertTrue(settled.wait(4))
-            state_after_second = self.store.get("docs/unopened.md")
+            state_after_second = self.store.get("docs/unopened.md", pane_instance_id=PANE)
             self.assertEqual(state_after_second["state"], "pending")
             self.assertEqual(state_after_second["saved"]["content"], original_md)
 
@@ -342,6 +379,7 @@ class LiveMarkdownTests(unittest.TestCase):
                 "docs/unopened.md",
                 expect_hash=state_after_second["currentVersion"],
                 expect_saved_version=state_after_second["saved"]["version"],
+                pane_instance_id=PANE,
             )
             self.assertEqual(saved_res["state"], "clean")
 

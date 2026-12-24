@@ -179,12 +179,17 @@ class ExplorerViewsE2E(unittest.TestCase):
         self.assertEqual(page.errors, [])
 
     def test_reg_phone_back_lives_in_the_tab_row(self):
-        """Owner 2026-12-20: the breadcrumb 'Back' goes; the ← in the row of tabs does the job."""
+        """Owner 2026-12-20: the breadcrumb 'Back' goes. (Later the same day: the tab-row ← goes
+        too and Back becomes the first tile of the file grid, as large as a folder tile.)"""
         page = self.page(390, 844)
         page.evaluate("navigateToFolder('sub-a')")
         page.wait_for_function("() => currentPath() === 'sub-a'")
-        self.assertFalse(page.locator(".crumbs a.crumb-back").first.is_visible())
-        self.assertTrue(page.locator("#paneAHeadBackBtn").is_visible())
+        self.assertEqual(page.locator(".crumbs a.crumb-back").count(), 0)
+        self.assertEqual(page.locator("#paneAHeadBackBtn").count(), 0)
+        tile = page.locator("#grid .card").first
+        self.assertTrue(tile.evaluate("e => e.classList.contains('special-back')"))
+        box = tile.bounding_box()
+        self.assertGreaterEqual(min(box["width"], box["height"]), 44, box)
         page.locator('#grid .card[data-rel="sub-a/shot.png"] .card-main').click()
         page.wait_for_selector(".lantern-pane-head .panel-file-tab")
         tab = page.locator(".lantern-pane-head .panel-file-tab .explorer-tab-main").first.bounding_box()

@@ -393,8 +393,10 @@ class ListRefreshE2E(unittest.TestCase):
         self.assertEqual(self.page.evaluate("state.offset"), len(expected))
         cached = self.page.evaluate("JSON.parse(sessionStorage.getItem(cacheKey())).items.filter(x=>!x.special).map(x=>x.rel)")
         self.assertEqual(cached, expected)
-        # Owner round 2026-12-19: no ".." row in either pane; the Up arrow does it.
-        self.assertEqual(self.page.locator('#grid .card[data-name=".."]').count(), 0)
+        # Owner round 2026-12-19: no ".." parent row in either pane; the Up arrow does it.
+        # Owner 2026-12-20: the only ".." entry is the single Back tile (first card, hidden at the root).
+        self.assertEqual(self.page.locator('#grid .card[data-name=".."]:not(.special-back)').count(), 0)
+        self.assertLessEqual(self.page.locator('#grid .card.special-back').count(), 1)
 
     def grid_hit_point(self) -> tuple[float, float]:
         point = self.page.evaluate("""() => {
@@ -1134,7 +1136,7 @@ class ListRefreshE2E(unittest.TestCase):
         )
         after_sibling = snapshot()
         self.assertEqual(after_sibling["scrollY"], 0, "fresh navigation must reset pane scroll")
-        self.page.locator("#navBackBtn").click()
+        self.page.keyboard.press("Alt+ArrowLeft")  # Back is a tile now; Alt+Left is the same history step
         self.page.wait_for_function(
             "path => window.APP.currentPath === path && !state.loading",
             arg=self.case,

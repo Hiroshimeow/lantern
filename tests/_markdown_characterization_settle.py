@@ -66,6 +66,7 @@ def wait_for_stable_markdown_write(
     expected_content: str,
     requests: list[tuple[str, str]],
     expected_saved_version: str,
+    lock_on: bool = False,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
     """Return one stable final server/file sample or fail closed.
@@ -100,7 +101,7 @@ def wait_for_stable_markdown_write(
             and browser.get("lastSavedMatchesExpected")
             and browser.get("currentVersion") == file_sha
             and browser.get("workHash") == file_sha
-            and browser.get("savedVersion") == expected_saved_version
+            and browser.get("savedVersion") == (file_sha if lock_on else expected_saved_version)
             and not browser.get("saving")
             and not browser.get("loading")
             and not browser.get("conflict")
@@ -130,7 +131,7 @@ def wait_for_stable_markdown_write(
             quiet_ms = (now - stable_since) * 1000 if stable_since is not None else 0
             if quiet_ms >= QUIET_MS:
                 server = page.evaluate(
-                    """rel => fetch('/api/work?p=' + encodeURIComponent(rel))
+                    """rel => fetch('/api/work?p=' + encodeURIComponent(rel) + '&paneInstanceId=11111111-1111-4111-8111-111111111111')
                        .then(response => response.json())""",
                     rel,
                 )
@@ -144,13 +145,18 @@ def wait_for_stable_markdown_write(
                     and final_posts == write_posts
                     and browser_text(current.get("content")) == expected_browser
                     and server.get("currentVersion") == final_sha
-                    and (server.get("saved") or {}).get("version") == expected_saved_version
+                    and (server.get("saved") or {}).get("version") == (final_sha if lock_on else expected_saved_version)
+                    and (not lock_on or (
+                        server.get("work") is None
+                        and server.get("realVersion") == final_sha
+                        and (server.get("userDraft") or {}).get("hash") == final_sha
+                    ))
                     and final_browser
                     and final_browser.get("editorMatchesExpected")
                     and final_browser.get("lastSavedMatchesExpected")
                     and final_browser.get("currentVersion") == final_sha
                     and final_browser.get("workHash") == final_sha
-                    and final_browser.get("savedVersion") == expected_saved_version
+                    and final_browser.get("savedVersion") == (final_sha if lock_on else expected_saved_version)
                     and not final_browser.get("saving")
                     and not final_browser.get("loading")
                     and not final_browser.get("conflict")

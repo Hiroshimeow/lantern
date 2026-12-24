@@ -142,7 +142,7 @@ class LanbotV4RealUserE2ETests(unittest.TestCase):
                     self.assertEqual(len(up_data["attachments"]), 1)
 
                 # 5. User edits Markdown in Visual/Source mode (/api/work/write) without conversion popup
-                with urllib.request.urlopen(f"{base_url}/api/work?p=docs/architecture.md") as resp:
+                with urllib.request.urlopen(f"{base_url}/api/work?p=docs/architecture.md&paneInstanceId=11111111-1111-4111-8111-111111111111") as resp:
                     w_state = json.loads(resp.read().decode("utf-8"))
                 base_ver = w_state["saved"]["version"]
 
@@ -160,6 +160,8 @@ class LanbotV4RealUserE2ETests(unittest.TestCase):
                         "content": edited_md,
                         "expectHash": None,
                         "baseVersion": base_ver,
+                        "userDraft": True,
+                        "paneInstanceId": "11111111-1111-4111-8111-111111111111",
                     }).encode("utf-8"),
                     headers={"Content-Type": "application/json", "Origin": base_url},
                     method="POST",

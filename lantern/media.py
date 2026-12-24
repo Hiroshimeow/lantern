@@ -83,7 +83,7 @@ class MediaService:
         scanned = 0
 
         def add_item(p: Path, name: str, kind: str) -> Dict[str, Any]:
-            rel = p.resolve().relative_to(self.cfg.root.resolve()).as_posix()
+            rel = self.files.roots.logical(p.resolve())
             version = self.files.file_etag(p, p.stat())
             return {
                 "name": name,
@@ -365,13 +365,13 @@ class MediaService:
 
     def video_info(self, path: Path) -> Dict[str, Any]:
         st = path.stat()
-        rel = path.resolve().relative_to(self.cfg.root.resolve()).as_posix()
+        rel = self.files.roots.logical(path.resolve())
         info: Dict[str, Any] = {"ok": True, "name": path.name, "rel": rel, "size": st.st_size, "sizeText": self.files.size_fmt(st.st_size), "mtime": st.st_mtime, "mtimeText": self.files.mtime_fmt(st.st_mtime), "mime": mimetypes.guess_type(str(path))[0] or "application/octet-stream", "ffprobe": bool(FFPROBE)}
         info.update(self.ffprobe_video_info(path))
         subtitles = []
         for idx, sub in enumerate(self.video_subtitle_sidecars(path)):
             try:
-                srel = sub.resolve().relative_to(self.cfg.root.resolve()).as_posix()
+                srel = self.files.roots.logical(sub.resolve())
                 lang = sub.stem[len(path.stem):].strip("._-") or f"s{idx}"
                 subtitles.append({"name": sub.name, "rel": srel, "label": lang or sub.name, "lang": re.sub(r"[^A-Za-z0-9_-]+", "", lang)[:16] or f"s{idx}", "ext": sub.suffix.lower(), "url": f"/api/subtitle?p={urllib.parse.quote(rel)}&i={idx}"})
             except Exception:

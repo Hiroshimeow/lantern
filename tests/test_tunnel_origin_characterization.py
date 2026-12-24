@@ -91,7 +91,13 @@ class TunnelOriginTests(unittest.TestCase):
 
 
 class TunnelHostModeTests(unittest.TestCase):
-    """relay.tunnel.hosts: the public hostname works, and is never admin."""
+    """relay.tunnel.hosts: the public hostname is this machine, exactly like localhost.
+
+    Owner decision 2026-12-24: access control sits in front of the tunnel
+    (Cloudflare Zero Trust); Lantern adds none for it.  Hostnames that are not
+    configured stay refused, and a request proxied by another Lantern
+    (X-Lantern-Via) is still demoted to relay.
+    """
 
     def setUp(self) -> None:
         from lantern.relay_access import RelayAccessConfig
@@ -113,15 +119,25 @@ class TunnelHostModeTests(unittest.TestCase):
         self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=5)
         self.temp.cleanup()
 
-    def get(self, host, path):
+    def get(self, host, path, method="GET", body=b"", **headers):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            conn.putrequest("GET", path, skip_host=True)
-            conn.putheader("Host", host); conn.endheaders()
+            conn.putrequest(method, path, skip_host=True)
+            conn.putheader("Host", host)
+            for key, value in headers.items():
+                conn.putheader(key.replace("_", "-"), value)
+            if method == "POST":
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders(body if method == "POST" else None)
             r = conn.getresponse()
             return r.status, r.read()
         finally:
             conn.close()
+
+    # What cloudflared actually sends to the origin.
+    CF = {"X_Forwarded_For": "203.0.113.7", "X_Forwarded_Proto": "https",
+          "Cf_Connecting_Ip": "203.0.113.7"}
 
     def test_config_parsing(self):
         from lantern.relay_access import RelayAccessConfig
@@ -129,18 +145,34 @@ class TunnelHostModeTests(unittest.TestCase):
         self.assertEqual(cfg.tunnel_hosts, ("lantern.hcu-lab.me",))
         self.assertEqual(RelayAccessConfig.from_dict({}).tunnel_hosts, ())
 
-    def test_configured_public_host_is_served_but_not_admin(self):
-        status, body = self.get("lantern.hcu-lab.me", "/api/identity")
+    def test_reg_tunnel_host_is_admin_like_localhost(self):
+        status, body = self.get("lantern.hcu-lab.me", "/api/identity", **self.CF)
         self.assertEqual(status, 200)
         info = json.loads(body)
-        self.assertNotEqual(info["role"], "admin")
-        self.assertTrue(info["pair_required"])
+        self.assertEqual(info["role"], "admin")
+        self.assertFalse(info.get("pair_required"))
 
-    def test_admin_data_is_unreachable_through_the_public_host(self):
-        status, body = self.get("lantern.hcu-lab.me", "/api/machines/export")
-        self.assertIn(status, (401, 403), body[:80])
-        status, body = self.get("lantern.hcu-lab.me", "/api/list?path=")
-        self.assertIn(status, (401, 403))
+    def test_reg_tunnel_host_reaches_admin_data(self):
+        self.assertEqual(self.get("lantern.hcu-lab.me", "/api/list?path=", **self.CF)[0], 200)
+
+    def test_reg_tunnel_https_origin_is_same_origin(self):
+        # The browser page is https://lantern.hcu-lab.me (TLS ends at Cloudflare).
+        status, _ = self.get("lantern.hcu-lab.me", "/api/mkdir", method="POST",
+                             body=b'{"path":"", "name":"via-tunnel"}',
+                             Origin="https://lantern.hcu-lab.me", **self.CF)
+        self.assertNotEqual(status, 403)
+        status, body = self.get("lantern.hcu-lab.me", "/api/mkdir", method="POST",
+                                Origin="https://evil.example", **self.CF)
+        self.assertEqual(status, 403, body[:80])
+
+    def test_reg_https_origin_still_refused_without_tunnel_host(self):
+        status, _ = self.get("localhost", "/api/mkdir", method="POST", Origin="https://localhost")
+        self.assertEqual(status, 403)
+
+    def test_proxied_lantern_through_tunnel_is_still_relay(self):
+        status, body = self.get("lantern.hcu-lab.me", "/api/identity", X_Lantern_Via="r28", **self.CF)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(json.loads(body)["role"], "admin")
 
     def test_other_names_and_localhost_unchanged(self):
         self.assertEqual(self.get("evil.example", "/api/identity")[0], 403)

@@ -564,7 +564,10 @@
     for (const button of [trigger, sourceTrigger, previewTrigger]) button.disabled = true;
     return;
   }
-  const paneInstanceId = paneParam ? paneParam.toLowerCase() : null;
+  // A page opened on its own is a pane too (one id per tab and file, kept over reload), so every
+  // editor saves through the same pane draft and the same scoped save.
+  const paneInstanceId = paneParam ? paneParam.toLowerCase()
+    : window.LanternPaneIdentity.forSession('lantern-md-own-pane:' + path);
   const nonce = document.currentScript?.nonce || document.querySelector('script[nonce]')?.nonce || document.querySelector('script[nonce]')?.getAttribute('nonce') || '';
   // Files near 41 KiB fit in one editor; retain paged editing for larger
   // documents to cap ProseMirror work and preserve byte-exact page boundaries.
@@ -660,30 +663,29 @@
     }
   };
   // ---- Lantern 10: Lock autosync, cross-panel sync, doc undo/redo ----
-  try { view.lockOn = localStorage.getItem('lantern-md-lock:' + path) !== 'off'; } catch (_) {}
-  // AI pending = real file diverged from accepted baseline beyond the
-  // user's own acked draft (hunk source attribution is unreliable for
-  // pane drafts, so compare texts, not hunk.source).
-  // The file on disk differs from the accepted baseline only when something
-  // outside this editor changed it (Lanbot, VS Code, a restored version).
-  const hasBotHunks = () => (view.hunks || []).some(h => h && h.botText)
-    || cleanLineEndings(view.realText || view.baseline) !== cleanLineEndings(view.baseline);
+  // Lock is one setting for the whole browser tab (every .md opened in it, kept over reload).
+  // Default on, as before. The server writes locked typing straight into the file; the editor only
+  // has to take the new baseline in after the write (no extra save, no blue diff for own typing).
+  const LOCK_KEY = 'lantern-md-lock';
+  try { view.lockOn = sessionStorage.getItem(LOCK_KEY) !== 'off'; } catch (_) {}
   const scheduleLockSync = () => {
     clearTimeout(view.lockTimer);
     if (!view.lockOn) return;
     view.lockTimer = setTimeout(() => {
-      // User edits autosync to the original; pending AI (bot) hunks stay
-      // as the green diff and are never accepted by Lock autosync.
-      if (!view.lockOn || view.saving || view.conflict || view.piTurn || hasBotHunks()) return;
-      if (!view.dirty && cleanLineEndings(view.ackedText) === cleanLineEndings(view.baseline)) return;
-      void save(false);
-    }, 900);
+      if (!view.lockOn || view.saving || view.conflict || view.piTurn) return;
+      void refreshDiskBaseline({ quiet: true });
+    }, 450);
   };
   const setLock = on => {
+    if (Boolean(on) === view.lockOn) return view.lockOn;     // already so: nothing to sync or flush
     view.lockOn = Boolean(on);
-    try { localStorage.setItem('lantern-md-lock:' + path, view.lockOn ? 'on' : 'off'); } catch (_) {}
-    if (view.lockOn) scheduleLockSync();
-    else clearTimeout(view.lockTimer);
+    try { sessionStorage.setItem(LOCK_KEY, view.lockOn ? 'on' : 'off'); } catch (_) {}
+    if (view.lockOn) {
+      scheduleLockSync();
+      // Preserve the existing Lock-on behaviour for the user's staged BLUE
+      // edits, but never turn the toggle into an all-hunk Save.
+      void flushStagedOnLock();
+    } else clearTimeout(view.lockTimer);
     return view.lockOn;
   };
   let docChannel = null;
@@ -702,45 +704,16 @@
     }, 300);
   };
   if (docChannel) {
-    docChannel.onmessage = async ev => {
+    docChannel.onmessage = ev => {
       const msg = ev.data || {};
       if (msg.type !== 'doc-text' || msg.path !== path || msg.from === (paneInstanceId || 'main')) return;
-      if (typeof msg.text !== 'string' || view.loading || view.saving) return;
-      // Never discard a block the user is typing in: hold the other panel's
-      // text until the edit is committed, then merge it against the result.
-      if (view.instance?.isEditing?.()) {
-        view.pendingRemoteMsg = msg;
-        clearTimeout(view.remoteRetryTimer);
-        view.remoteRetryTimer = setTimeout(function retry() {
-          if (!view.pendingRemoteMsg) return;
-          if (view.instance?.isEditing?.()) { view.remoteRetryTimer = setTimeout(retry, 400); return; }
-          const held = view.pendingRemoteMsg; view.pendingRemoteMsg = null;
-          void docChannel.onmessage({ data: held });
-        }, 400);
-        return;
-      }
-      const local = view.active && view.instance ? getEditorText() : (view.ackedText || '');
-      if (cleanLineEndings(local) === cleanLineEndings(msg.text)) return;
-      let next = msg.text;
-      const locallyEdited = view.active && view.instance && !matchesLastSaved(local);
-      const mergeBase = typeof msg.base === 'string'
-        ? msg.base
-        : (locallyEdited ? (view.ackedText || view.baseline || '') : null);
-      if (mergeBase !== null && cleanLineEndings(local) !== cleanLineEndings(mergeBase)) {
-        const merge = diffApi()?.merge3(mergeBase, local, msg.text);
-        if (!merge || merge.conflicts?.length) {
-          status('Other panel edited the same lines; both versions retained, resolve before saving.', 'warn');
-          return;
-        }
-        next = merge.text;
-      }
-      view.applyingRemote = true;
-      try {
-        await applyWorkingText(next, view.workHash, { backed: false });
-        view.lastRecordedText = next;
-        if (view.active && view.instance) queueDraft();
-        scheduleLockSync();
-      } finally { view.applyingRemote = false; }
+      // The other pane's U is not this pane's draft. The server's published
+      // disk revision is authoritative, and the normal refresh preserves local
+      // typing. Do not echo the other pane's uncommitted text into our U.
+      clearTimeout(view.remoteRetryTimer);
+      view.remoteRetryTimer = setTimeout(() => {
+        void refreshDiskBaseline({quiet: true});
+      }, 450);
     };
   }
   const recordDocEdit = text => {
@@ -813,7 +786,8 @@
       return true;
     } finally { view.applyingUndo = false; }
   };
-  const key = location.origin + ':' + path + (paneInstanceId ? ':pane:' + paneInstanceId : '');
+  const legacyDraftKey = location.origin + ':' + path;
+  const key = legacyDraftKey + (paneInstanceId ? ':pane:' + paneInstanceId : '');
   const escapeCss = s => s.replace(/[^A-Za-z0-9_-]/g, '-');
   const cleanLineEndings = text => String(text || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
   // Embedded in a panel, this document's own bar is hidden: the panel toolbar
@@ -858,7 +832,7 @@
     // Paged documents own a separate status element; never shadow its selector.
     topStatus.classList.toggle('md-visual-status', view.active);
   };
-  const api = async (url, options = {}) => {
+  const api = async (url, options = {}, adoptPaneBase = true) => {
     const workGet = url.startsWith('/api/work?');
     const versionRestore = url === '/api/md/versions/restore';
     if (paneInstanceId && workGet) {
@@ -873,9 +847,11 @@
       if (Object.prototype.hasOwnProperty.call(payload, 'baseVersion')) {
         payload.baseVersion = view.paneBaseVersion || view.realVersion;
       }
-      if ((url === '/api/work/save' || url === '/api/work/accept-hunk') && !payload.expectHash) {
+      if (url === '/api/work/save' && !payload.expectHash) {
         payload.expectHash = view.workHash || null;
       }
+      // Lock on: the server writes each typed chunk straight into the file (about 200 ms later).
+      if (url === '/api/work/write' || url === '/api/work/patch') payload.lock = Boolean(view.lockOn);
       options = { ...options, body: JSON.stringify(payload) };
     }
     const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin', ...options });
@@ -888,12 +864,10 @@
       throw error;
     }
     if (paneInstanceId) {
-      if ((workGet || versionRestore) && data.realVersion) {
+      if (((workGet && adoptPaneBase) || versionRestore) && data.realVersion) {
         view.paneBaseVersion = data.userDraft?.baseVersion || data.realVersion;
       } else if (url === '/api/work/save' && data.version) {
         view.paneBaseVersion = data.version;
-      } else if (url === '/api/work/accept-hunk' && data.realVersion) {
-        view.paneBaseVersion = data.userDraft?.baseVersion || data.realVersion;
       }
     }
     return data;
@@ -914,7 +888,11 @@
         request.onerror = () => reject(request.error);
         request.onsuccess = () => {
           const db = request.result;
-          const transaction = db.transaction('drafts', mode === 'get' ? 'readonly' : 'readwrite');
+          // Prior standalone documents used a shared non-pane recovery key.
+          // Claim it atomically only when this standalone pane has no own draft;
+          // never let a second tab steal/copy another pane's recovery text.
+          const migrateLegacy = mode === 'get' && paneParam === null && key !== legacyDraftKey;
+          const transaction = db.transaction('drafts', mode === 'get' && !migrateLegacy ? 'readonly' : 'readwrite');
           const storage = transaction.objectStore('drafts');
           let op;
           if (mode === 'get') op = storage.get(key);
@@ -923,7 +901,19 @@
             op = storage.delete(key);
           } else op = storage.put(data, key);
           let result;
-          op.onsuccess = () => { result = op.result; };
+          op.onsuccess = () => {
+            result = op.result;
+            if (migrateLegacy && result === undefined) {
+              const prior = storage.get(legacyDraftKey);
+              prior.onsuccess = () => {
+                result = prior.result;
+                if (result !== undefined) {
+                  storage.put(result, key);
+                  storage.delete(legacyDraftKey);
+                }
+              };
+            }
+          };
           op.onerror = () => reject(op.error);
           transaction.oncomplete = () => { db.close(); resolve(result); };
           transaction.onabort = () => { db.close(); reject(transaction.error); };
@@ -1212,41 +1202,6 @@
     return list;
   }
 
-  function applyHunksToBaseText(baseText, hunksToApply) {
-    const diff = diffApi();
-    const baseStr = String(baseText ?? '');
-    const list = (Array.isArray(hunksToApply) ? hunksToApply : []).filter(Boolean);
-    if (!list.length) return baseStr;
-    // Sort hunks in descending baseStart order so applying each hunk never shifts earlier base line indices
-    const sorted = [...list].sort((a, b) => {
-      const aStart = Number(a.baseStart ?? 0);
-      const bStart = Number(b.baseStart ?? 0);
-      if (bStart !== aStart) return bStart - aStart;
-      return Number(b.baseEnd ?? 0) - Number(a.baseEnd ?? 0);
-    });
-    const hasEolCrLf = baseStr.includes('\r\n');
-    const eol = hasEolCrLf ? '\r\n' : '\n';
-    const lines = baseStr.replace(/\r\n?/g, '\n').split('\n');
-    for (const h of sorted) {
-      const bStart = Math.max(0, Math.min(lines.length, Number(h.baseStart ?? 0)));
-      const bEnd = Math.max(bStart, Math.min(lines.length, Number(h.baseEnd ?? bStart)));
-      const replacement = Array.isArray(h.draftText) ? h.draftText : [];
-      lines.splice(bStart, bEnd - bStart, ...replacement);
-    }
-    return lines.join(eol);
-  }
-
-  function spliceLinesInText(targetText, startLine, endLine, replacementLines) {
-    const src = String(targetText ?? '');
-    const eol = src.includes('\r\n') ? '\r\n' : '\n';
-    const lines = src.replace(/\r\n?/g, '\n').split('\n');
-    const s = Math.max(0, Math.min(lines.length, Number(startLine ?? 0)));
-    const e = Math.max(s, Math.min(lines.length, Number(endLine ?? s)));
-    const rep = Array.isArray(replacementLines) ? replacementLines : [];
-    lines.splice(s, e - s, ...rep);
-    return lines.join(eol);
-  }
-
   const hunkButtons = (index, tier = null, source = null) => {
     const group = document.createElement('span');
     const effSource = tier || source || view.hunks?.[index]?.source || 'bot';
@@ -1379,208 +1334,72 @@
     return box;
   }
 
+  // One chunk is saved or undone by the same scoped save as Ctrl+S and the Save button:
+  // the server decides that chunk (and only that chunk) and writes the file first.
+  const clusterForHunk = (clusters, h) => {
+    const list = Array.isArray(clusters) ? clusters : [];
+    const exact = list.find(c => c.tStart === h.baseStart && c.tEnd === h.baseEnd);
+    if (exact) return exact;
+    const lo = h.baseStart, hi = Math.max(h.baseEnd, h.baseStart);
+    return list.find(c => (lo === hi && c.tStart === c.tEnd) ? c.tStart === lo
+      : (Math.max(c.tStart, lo) < Math.min(Math.max(c.tEnd, c.tStart + 1), Math.max(hi, lo + 1)))) || null;
+  };
   const actionHunk = async (index, action, tier = null) => {
     if (view.saving || view.loading) {
       status('Wait for the current operation before changing a diff hunk.', 'warn');
       return;
     }
-    pushUndoSnapshot();
-    // Only flush active editor draft if the user actually typed unsaved changes in the editor
-    if (view.active && view.instance && !matchesLastSaved(getEditorText())) {
-      if (!(await saveDraft())) return;
-    }
+    // A hunk click consents to the version shown, not whatever happens to
+    // occupy this ordinal when its GET or POST comes back.
+    const shown = view.hunks?.[index];
+    const visibleReal = view.realVersion, visibleBase = view.version;
+    const sameVisible = state => state?.realVersion === visibleReal && state?.saved?.version === visibleBase;
+    const changedElsewhere = async () => {
+      await refreshDiskBaseline({quiet: true});
+      status('File changed elsewhere. Review the updated diff before choosing this change.', 'warn');
+    };
+    if (!shown) { await changedElsewhere(); return; }
     try {
+      let state = await fetchWorkState(false);
+      if (!sameVisible(state)) { await changedElsewhere(); return; }
+      // Stage the visible local draft only after checking the displayed source.
+      if (view.active && view.instance && !matchesLastSaved(getEditorText())) {
+        if (!(await saveDraft())) return;
+        state = await fetchWorkState(false);
+        if (!sameVisible(state)) { await changedElsewhere(); return; }
+      }
       const diff = diffApi();
       if (!diff?.diffLines) throw new Error('Exact diff hunk application is unavailable');
-
-      if (!view.version || !view.baseline) {
-        const initSt = await fetchWorkState();
-        if (!initSt?.saved) return;
-        view.version = initSt.saved.version;
-        view.currentVersion = initSt.currentVersion;
-        view.realVersion = initSt.realVersion || initSt.currentVersion;
-        view.baseline = initSt.saved.content;
-        view.realText = initSt.realContent ?? initSt.work?.realContent ?? initSt.saved.content;
-        view.userDraftText = initSt.userDraft?.content ?? null;
-        view.ackedText = initSt.work?.content ?? initSt.saved.content;
+      if (!state?.saved) throw new Error('Project Markdown file is unavailable');
+      const before = String(state.saved.content ?? '');
+      const mergedNow = String(state.userDraft?.content ?? state.work?.content ?? state.realContent ?? before);
+      const hunks = annotateThreeWayHunks(diff.diffLines(before, mergedNow), before, mergedNow);
+      const h = hunks[index];
+      // The pane's U can move without I or T changing. Compare the actual
+      // visible line content and span, not only the index or palette.
+      const signature = item => JSON.stringify([item.baseStart, item.baseEnd,
+        item.baseText, item.draftText, item.botText, item.userText, item.source]);
+      if (!h || signature(h) !== signature(shown)) { await changedElsewhere(); return; }
+      const cluster = clusterForHunk(state.merge, h);
+      if (!cluster) {
+        adoptSavedBaseline(state);
+        status('That change moved while you were looking at it. Review the updated diff.', 'warn');
+        void refreshDiskBaseline({ quiet: true });
+        return;
       }
-
-      const before = String(view.baseline ?? '');
-      const real = String(view.realText !== undefined && view.realText !== null && view.realText !== '' ? view.realText : before);
-      const mergedNow = String(
-        (view.active && view.instance && !matchesLastSaved(getEditorText()))
-          ? getEditorText()
-          : (view.ackedText || view.lastRenderedPreviewText || real)
-      );
-      const hasUserDraft = (
-        view.userDraftText !== null &&
-        view.userDraftText !== undefined &&
-        cleanLineEndings(String(view.userDraftText)) !== cleanLineEndings(real)
-      ) || cleanLineEndings(mergedNow) !== cleanLineEndings(real);
-      const user = hasUserDraft ? String(view.userDraftText ?? mergedNow) : real;
-
-      const allHunks = annotateThreeWayHunks(diff.diffLines(before, mergedNow), before, mergedNow);
-      const h = allHunks[index] || view.hunks?.[index];
-      if (!h) return;
-
-      const normHunkLines = arr => (Array.isArray(arr) ? arr : []).map(l => String(l || '').trim()).filter(Boolean).join('\n');
-      const beforeLinesArr = before.replace(/\r\n?/g, '\n').split('\n');
-      const overlapsBase = (a, b) => {
-        if (!a || !b) return false;
-        if (a.baseStart === a.baseEnd && b.baseStart === b.baseEnd) {
-          if (a.baseStart === b.baseStart) {
-            if (a._isSplitSubHunk && b._isSplitSubHunk) return a.draftStart === b.draftStart;
-            return true;
-          }
-          if (Math.abs(a.baseStart - b.baseStart) === 1) {
-            const minB = Math.min(a.baseStart, b.baseStart);
-            if (!String(beforeLinesArr[minB] || '').trim() || normHunkLines(a.draftText) === normHunkLines(b.draftText)) {
-              return true;
-            }
-          }
-          return false;
-        }
-        if (a.baseStart === b.baseStart && a.baseEnd === b.baseEnd) return true;
-        return Math.max(a.baseStart, b.baseStart) < Math.min(Math.max(a.baseStart + 1, a.baseEnd), Math.max(b.baseStart + 1, b.baseEnd));
-      };
-
-      const botHunks = splitMultiImageAddHunks(diff.diffLines(before, real) || [], before, real);
-      const userHunks = splitMultiImageAddHunks(diff.diffLines(before, user) || [], before, user);
-      const effSource = tier || (h.source === 'both' ? 'user' : (h.source || 'bot'));
-
-      let nextBaseline = before;
-      let nextReal = real;
-      let nextMerged = mergedNow;
-      let nextUser = null;
-
-      if (action === 'accept') {
-        if (h.source === 'both' && tier === 'bot') {
-          const botLines = Array.isArray(h.botText) ? h.botText : (h.botHunk?.draftText || h.draftText || []);
-          nextBaseline = spliceLinesInText(before, h.baseStart, h.baseEnd, botLines);
-          nextReal = real;
-          nextMerged = spliceLinesInText(mergedNow, h.draftStart, h.draftEnd, botLines);
-          nextUser = cleanLineEndings(nextMerged) === cleanLineEndings(nextReal) ? null : nextMerged;
-        } else {
-          // Accepting a 1-tier Bot hunk, 1-tier User hunk, or User tier of a 2-tier hunk:
-          // Save h.draftText into temp_md (nextBaseline) and ensure real (file gốc) has it without duplication!
-          nextBaseline = spliceLinesInText(before, h.baseStart, h.baseEnd, h.draftText);
-          nextMerged = mergedNow;
-          if (effSource === 'bot' && h.source !== 'both') {
-            // Bot's change is already in real (file gốc)! Never splice it into real a second time!
-            nextReal = real;
-          } else if (!hasUserDraft || cleanLineEndings(mergedNow) === cleanLineEndings(nextBaseline)) {
-            nextReal = mergedNow;
-          } else if (h._isSplitSubHunk) {
-            const tokStr = (h.draftText || []).join('\n').trim();
-            if (tokStr && real.includes(tokStr)) {
-              nextReal = real;
-            } else {
-              const rLines = real.replace(/\r\n?/g, '\n').split('\n');
-              const insAt = Math.max(0, Math.min(rLines.length, h.baseStart));
-              nextReal = spliceLinesInText(real, insAt, insAt, h.draftText);
-            }
-          } else {
-            const uh = h.userHunk || userHunks.find(x => overlapsBase(h, x)) || h;
-            nextReal = applyHunksToBaseText(before, botHunks.filter(x => !overlapsBase(x, uh)).concat([uh]));
-          }
-          nextUser = cleanLineEndings(nextMerged) === cleanLineEndings(nextReal) ? null : nextMerged;
-        }
-      } else {
-        // action === 'undo'
-        nextBaseline = before;
-        if (h.source === 'both' && tier === 'user') {
-          // Undo User tier in 2-tier conflict -> restore Bot's tier (h.botText)
-          const botLines = Array.isArray(h.botText) ? h.botText : (h.botHunk?.draftText || h.baseText || []);
-          nextReal = real;
-          nextMerged = spliceLinesInText(mergedNow, h.draftStart, h.draftEnd, botLines);
-          nextUser = cleanLineEndings(nextMerged) === cleanLineEndings(nextReal) ? null : nextMerged;
-        } else if (h.source === 'both' && tier === 'bot') {
-          // Undo Bot tier in 2-tier conflict -> revert Bot's change in real to baseText, keep User's change
-          const bh = h.botHunk || botHunks.find(x => overlapsBase(h, x)) || h;
-          nextReal = applyHunksToBaseText(before, botHunks.filter(x => x !== bh && !overlapsBase(x, bh)));
-          nextMerged = mergedNow;
-          nextUser = cleanLineEndings(nextMerged) === cleanLineEndings(nextReal) ? null : nextMerged;
-        } else {
-          // Undo a 1-tier Bot hunk or 1-tier User hunk: revert h.draftStart..h.draftEnd in mergedNow to h.baseText
-          nextMerged = spliceLinesInText(mergedNow, h.draftStart, h.draftEnd, h.baseText);
-          if (effSource === 'bot') {
-            if (!hasUserDraft) {
-              nextReal = nextMerged;
-              nextUser = null;
-            } else {
-              const bh = h.botHunk || botHunks.find(x => overlapsBase(h, x)) || h;
-              nextReal = h._isSplitSubHunk
-                ? spliceLinesInText(real, Math.min(h.draftStart, real.replace(/\r\n?/g, '\n').split('\n').length), Math.min(h.draftEnd, real.replace(/\r\n?/g, '\n').split('\n').length), h.baseText)
-                : applyHunksToBaseText(before, botHunks.filter(x => x !== bh && !overlapsBase(x, bh)));
-              nextUser = cleanLineEndings(nextMerged) === cleanLineEndings(nextReal) ? null : nextMerged;
-            }
-          } else {
-            nextReal = real;
-            nextUser = cleanLineEndings(nextMerged) === cleanLineEndings(nextReal) ? null : nextMerged;
-          }
-        }
+      const choices = {};
+      if (cluster.kind === 'conflict') {
+        // The two tiers of a conflict are the file (bot / outside) and the draft (user).
+        const keepFile = (action === 'accept') === (tier === 'bot');
+        choices[cluster.id] = keepFile ? 'I' : 'U';
+      } else if (action !== 'accept') {
+        choices[cluster.id] = 'T';                       // undo: file and draft return to the accepted text
       }
-
-      const prevSavedVersion = view.version;
-      const prevCurrentVersion = view.currentVersion;
-
-      // Optimistic state & DOM update (<10ms instant response before network call!)
-      view.baseline = nextBaseline;
-      view.realText = nextReal;
-      view.userDraftText = nextUser;
-      view.ackedText = nextMerged;
-      view.lastSaved = nextMerged;
-      view.dirty = cleanLineEndings(nextMerged) !== cleanLineEndings(nextBaseline);
-      restoreButtons();
-
-      if (view.active && view.instance) {
-        if (nextMerged !== getEditorText()) {
-          await applyWorkingText(nextMerged, view.workHash, { backed: true });
-        } else {
-          renderDraftDiff();
-        }
-      } else {
-        if (cleanLineEndings(nextMerged) === cleanLineEndings(view.lastRenderedPreviewText || '')) {
-          const nextHunks = annotateThreeWayHunks(diff.diffLines(nextBaseline, nextMerged), nextBaseline, nextMerged);
-          view.hunks = nextHunks;
-          renderPreviewDiff(nextHunks, nextMerged);
-          updateStickyDiffBar(nextHunks);
-          document.documentElement.dataset.mdPendingHunks = String(nextHunks.length);
-        } else {
-          void renderDraftPreview(nextMerged);
-        }
+      const saved = await save(false, false, { scope: [cluster.id], choices,
+        realVersion: state.realVersion, savedVersion: state.saved.version, draftHash: paneDraftHash(state) });
+      if (saved && !view.conflict && !view.saving) {
+        status(action === 'accept' ? 'Saved this change.' : 'Reverted this change; other edits remain.', 'info');
       }
-
-      status(action === 'accept'
-        ? 'Merged & saved this hunk into the real .md and History baseline.'
-        : 'Reverted this hunk; other edits remain.', 'info');
-
-      const fresh = await api('/api/work/accept-hunk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path,
-          content: nextBaseline,
-          nextRealContent: nextReal,
-          nextUserContent: nextUser,
-          expectSavedVersion: prevSavedVersion,
-          expectCurrentVersion: prevCurrentVersion,
-        }),
-      });
-      if (fresh?.saved) {
-        view.version = fresh.saved.version;
-        view.currentVersion = fresh.currentVersion;
-        view.realVersion = fresh.realVersion || fresh.currentVersion;
-        view.workHash = paneDraftHash(fresh);
-        view.workState = fresh.state || (view.workHash ? 'pending' : 'clean');
-        view.userDraftText = fresh.userDraft?.content ?? nextUser;
-      } else if (fresh?.version) {
-        view.version = fresh.version;
-        view.currentVersion = fresh.currentVersion || view.currentVersion;
-        view.realVersion = fresh.realVersion || view.realVersion;
-        view.workState = fresh.state || view.workState;
-      }
-      void refreshImageAudit();
     } catch (error) {
       status('Diff action refused: ' + error.message, 'error');
       void refreshDiskBaseline({ quiet: true });
@@ -2573,7 +2392,10 @@
     updateStickyDiffBar(hunks);
     syncParallelSecondaryPane(text, hunks);
     if (flickerHadFocus) {
-      if (flickerAnchor?.isConnected && flickerFocusNode?.isConnected
+      // CodeMirror's selection is in document coordinates. Its diff redraw may
+      // split/reuse a DOM text node; restoring the old DOM offset moves the
+      // caret even if that node is still connected. Leave CM in charge.
+      if (view.instance?.kind !== 'codemirror-source' && flickerAnchor?.isConnected && flickerFocusNode?.isConnected
           && (flickerSel.anchorNode !== flickerAnchor || flickerSel.anchorOffset !== flickerAnchorOff)) {
         try { flickerSel.setBaseAndExtent(flickerAnchor, flickerAnchorOff, flickerFocusNode, flickerFocusOff); } catch (_) {}
       }
@@ -2599,7 +2421,7 @@
       : Math.max(180, 900 - idleFor);
     view.diffTimer = setTimeout(renderDraftDiff, delay);
   };
-  const fetchWorkState = () => api('/api/work?p=' + encodeURIComponent(path));
+  const fetchWorkState = (adoptPaneBase = true) => { view.lastRefreshAt = Date.now(); return api('/api/work?p=' + encodeURIComponent(path), {}, adoptPaneBase); };
 
   const adoptSavedBaseline = state => {
     if (!state?.saved) return false;
@@ -2626,9 +2448,20 @@
     // REG-MD-409: stale/missing working copy must not retry-storm /api/work.
     if (view.workRetryAfter && Date.now() < view.workRetryAfter) return false;
     if (activeLiveEditorCleanup || preview.querySelector('[contenteditable="true"]')) return false;
+    // Capture the Source editor generation before the GET. Its snapshot may
+    // arrive after another keystroke or PATCH acknowledgement; never adopt its
+    // content or base version over more recent local edits. A later normal
+    // refresh still picks up genuine remote writes.
+    const source = view.instance?.kind === 'codemirror-source' && view.active ? view.instance : null;
+    const revision = view.revision, observedVersion = view.currentVersion;
+    if (source && (writingReal || source.hasPendingPatches())) return false;
     refreshingReal = true;
     try {
-      const state = await fetchWorkState();
+      const state = await fetchWorkState(!source);
+      if (source && (view.instance !== source || !view.active || view.revision !== revision ||
+          view.currentVersion !== observedVersion || writingReal || source.hasPendingPatches())) return false;
+      if (source && paneInstanceId && state?.realVersion)
+        view.paneBaseVersion = state.userDraft?.baseVersion || state.realVersion;
       view.workRetryStreak = 0; view.workRetryAfter = 0;
       if (!state?.saved) return false;
       // The check at the top ran before this request. If the user clicked into a
@@ -2985,7 +2818,7 @@
   // Every edit goes to the project .md, not md_temp. A CAS rejects writes
   // based on stale file versions (VS Code, bot, or another browser).
   let writingReal = null;
-  const PANE_OVERLAP = 'The file changed on disk in the same lines you edited. Your text is kept here; Undo All loads the disk text.';
+  const PANE_CONFLICT = 'The file changed on disk in the same lines you edited. Your text is kept; choose the green or blue version of that hunk, then Save.';
 
   // The .md changed outside this pane while it held its own draft. Merge both
   // and rebase the draft (the server checks draft hash and new base). Returns
@@ -3086,7 +2919,7 @@
             if (paneInstanceId) {
               if (await rebasePaneDraft(local).catch(() => false)) continue;
               view.conflict = true;
-              status(PANE_OVERLAP, 'error');
+              status(PANE_CONFLICT, 'error');
               return false;
             }
             try {
@@ -3172,7 +3005,7 @@
               return true;
             }
             view.conflict = true;
-            status(PANE_OVERLAP, 'error');
+            status(PANE_CONFLICT, 'error');
             await drafts.write(text).catch(() => {});
             return false;
           }
@@ -3231,6 +3064,26 @@
     if (matchesLastSaved(text)) return true;
     return flushWorkingCopy(text);
   };
+  async function flushStagedOnLock() {
+    try {
+      if (!view.lockOn) return;
+      if (view.active && view.instance && !(await saveDraft())) return;
+      if (writingReal) await writingReal;
+      const state = await fetchWorkState();
+      if (!view.lockOn || !state.userDraft || state.userDraft.hash === state.realVersion) return;
+      // Re-stage the exact existing draft with Lock on. The same server
+      // write path schedules its BLUE-only debounce; no green approval.
+      const result = await api('/api/work/write', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({path, content:state.userDraft.content, expectHash:state.userDraft.hash,
+          baseVersion:state.userDraft.baseVersion, userDraft:true}),
+      });
+      view.workHash = result.hash || view.workHash;
+      scheduleLockSync();
+    } catch (error) {
+      status('Lock on: staged text retained; ' + error.message, 'warn');
+    }
+  }
   const queueDraft = () => {
     clearTimeout(view.draftTimer);
     view.draftTimer = setTimeout(() => { void saveDraft(); }, 110);
@@ -4226,13 +4079,13 @@
 
   // Ctrl+S accepts a diff checkpoint; it never commits edits to the real
   // .md because every prior edit has already been written there.
-  async function save(manual, _retried = false) {
+  async function save(manual, _retried = false, request = null) {
     if (window.__lanternMdPaged?.active) {
       return window.__lanternMdPaged.save(true);
     }
     if (view.loading || view.saving) return;
     if (view.conflict) {
-      if (manual) status(paneInstanceId && view.workState !== 'missing' ? PANE_OVERLAP
+      if (manual) status(paneInstanceId && view.workState !== 'missing' ? PANE_CONFLICT
         : 'Not saved: resolve the file conflict first.', 'error');
       return;
     }
@@ -4245,22 +4098,20 @@
     // reply describing the OLD draft never overwrites what the user did meanwhile.
     let editorAtSaveStart = view.active && view.instance ? getEditorText() : null;
     try {
-      let state = await fetchWorkState();
+      let state = await fetchWorkState(!request);
       if (!state.saved) throw new Error('Project Markdown file is unavailable');
-      if (paneInstanceId && state.work?.hasConflict) {
-        if (!(await rebasePaneDraft(editorAtSaveStart ?? state.work.content))) throw new Error(PANE_OVERLAP);
-        if (editorAtSaveStart !== null)
-          editorAtSaveStart = view.mode === 'source' ? view.ackedText.replace(/\r\n?/g, '\n') : view.ackedText;
-        state = await fetchWorkState();
+      if (request && (state.realVersion !== request.realVersion ||
+          state.saved.version !== request.savedVersion || paneDraftHash(state) !== request.draftHash)) {
+        throw Object.assign(new Error('File changed elsewhere. Review the updated diff.'), {status:409});
       }
-      if (paneInstanceId && !state.work && state.userDraft?.hash === state.realVersion
+      if (!request && paneInstanceId && !state.work && state.userDraft?.hash === state.realVersion
           && state.saved.version === state.realVersion) {
         view.dirty = false;
         if (manual) status('Already saved.', 'info');
         return;
       }
       const curCheck = state.work?.content ?? state.userDraft?.content ?? state.realContent ?? state.saved.content;
-      if (!state.work && !state.userDraft && cleanLineEndings(curCheck) === cleanLineEndings(state.saved.content)) {
+      if (!request && !state.work && !state.userDraft && cleanLineEndings(curCheck) === cleanLineEndings(state.saved.content)) {
         view.dirty = false;
         if (manual) status('No changes to save (already matches latest version).', 'info');
         return;
@@ -4270,19 +4121,28 @@
         body:JSON.stringify({
           path, expectHash: paneDraftHash(state),
           expectSavedVersion:state.saved.version,
+          ...(request ? { scope: request.scope, choices: request.choices } : {}),
         }),
       });
-      const current = typeof result.mergedContent === 'string'
-        ? result.mergedContent
-        : (state.work?.content ?? state.saved.content);
-      view.version = result.version;
-      view.currentVersion = result.version;
-      view.realVersion = result.version;
-      view.baseline = current;
-      view.realText = current;
-      view.userDraftText = null;
-      view.workHash = null;
-      view.workState = 'clean';
+      if (result.state === 'deferred') {
+        // LanternBot is writing this very file: the text stays in the draft and is written when it ends.
+        status('LanternBot is editing this file. Your text is kept and will be saved when it finishes.', 'info');
+        return;
+      }
+      // The server merged I, T and U; ask it what each one is now instead of assuming.
+      const fresh = typeof result.mergedContent === 'string' ? null : await fetchWorkState();
+      const current = fresh
+        ? (fresh.userDraft?.content ?? fresh.realContent ?? fresh.saved.content)
+        : result.mergedContent;
+      if (fresh) adoptSavedBaseline(fresh);
+      view.version = fresh ? fresh.saved.version : result.version;
+      view.currentVersion = fresh ? fresh.currentVersion : result.version;
+      view.realVersion = fresh ? fresh.realVersion : result.version;
+      view.baseline = fresh ? fresh.saved.content : current;
+      view.realText = fresh ? (fresh.realContent ?? current) : current;
+      view.userDraftText = fresh ? (fresh.userDraft?.content ?? null) : null;
+      view.workHash = fresh ? paneDraftHash(fresh) : null;
+      view.workState = fresh ? (fresh.state || 'clean') : 'clean';
       view.ackedText = current;
       view.lastSaved = current;
       const editedDuringSave = editorAtSaveStart !== null && view.active && view.instance
@@ -4307,13 +4167,21 @@
       } else {
         await renderDraftPreview(current);
       }
-      if (manual) status('Saved version.', 'info');
+      if (result.conflicts?.length) status(PANE_CONFLICT, 'error');
+      else if (manual) status('Saved version.', 'info');
       void refreshImageAudit();
+      return true;
     } catch (error) {
+      if (request && error.status === 409) {
+        view.saving = false;
+        await refreshDiskBaseline({quiet:true});
+        status('File changed elsewhere. Review the updated diff before choosing this change.', 'warn');
+        return false; // A scoped human decision must not be replayed automatically.
+      }
       if (error.status === 409 && !_retried) {
         view.saving = false;
         await refreshDiskBaseline();
-        if (!view.conflict) return save(manual, true);
+        if (!view.conflict) return save(manual, true, request);
       }
       status('Not saved: ' + error.message, 'error');
     } finally {
@@ -4848,7 +4716,8 @@
           document.head.appendChild(script);
         });
         const paged=await loadPaged();
-        await paged.open({doc,path,preview,trigger,nonce,loadBundle,
+        await paged.open({doc,path,preview,trigger,nonce,loadBundle,paneInstanceId,
+          baseVersion: view.paneBaseVersion || view.realVersion,
           onClosed: (changed) => {
             view.mode = 'preview';
             if (changed) view.savedSincePreview = true;
@@ -4960,54 +4829,6 @@
     return bar;
   }
 
-  async function discardAllDiff() {
-    if (view.saving) return;
-    pushUndoSnapshot();
-    try {
-      const state = await fetchWorkState();
-      if (!state?.saved) return;
-      if (paneDraftHash(state)) {
-        await api('/api/work/discard', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path, expectHash: paneDraftHash(state) }),
-        });
-      }
-      const refreshed = paneInstanceId ? await fetchWorkState() : state;
-      // Dropping this pane's own draft can leave changes made outside it; show
-      // those as still pending instead of pretending the file is clean.
-      const next = paneInstanceId ? (refreshed.work?.content ?? refreshed.saved.content)
-        : state.saved.content;
-      view.version = refreshed.saved.version;
-      view.currentVersion = paneInstanceId ? refreshed.currentVersion : state.saved.version;
-      if (paneInstanceId) {
-        view.paneBaseVersion = refreshed.realVersion;
-        view.realVersion = refreshed.realVersion;
-      }
-      view.baseline = refreshed.saved.content;
-      view.realText = paneInstanceId ? (refreshed.realContent ?? next) : next;
-      view.userDraftText = null;
-      view.conflict = false;
-      view.workHash = paneInstanceId ? paneDraftHash(refreshed) : null;
-      view.workState = view.workHash ? 'pending' : 'clean';
-      view.ackedText = next;
-      view.lastSaved = next;
-      view.dirty = Boolean(paneInstanceId && refreshed.work);
-      await drafts.clear().catch(() => {});
-      if (view.active) {
-        await applyWorkingText(next, view.workHash, { backed: true });
-        view.instance?.focus?.();
-      } else {
-        await renderDraftPreview(next);
-      }
-      renderDraftDiff();
-      status(view.dirty ? 'Your edits are undone. Changes made outside this panel are still pending; Undo All again removes them.'
-        : 'Reverted pending changes.', 'info');
-    } catch (err) {
-      status('Cannot discard diff: ' + err.message, 'error');
-    }
-  }
-
   function jumpToDiffHunk(targetIdx) {
     const hunks = Array.isArray(view.hunks) ? view.hunks : [];
     if (!hunks.length) return;
@@ -5047,7 +4868,7 @@
         flashFocusSyncTarget(node, lineNo);
       }
     }
-    hunkDropdownOpen = false;
+    closeHunkDropdown();
     updateStickyDiffBar(hunks);
   }
 
@@ -5189,9 +5010,12 @@
       navBadgeBtn.title = 'Click to view all diff hunks and jump directly';
       navBadgeBtn.textContent = `${safeIdx}/${count} ▾`;
 
+      // The bar is a paint-contained overlay, so a list inside it is clipped.
+      // The list lives on <body> and is anchored to the badge with fixed coordinates.
+      const reopenHunkDropdown = closeHunkDropdown();
       const dropdown = document.createElement('div');
       dropdown.className = 'md-diff-hunk-dropdown';
-      dropdown.hidden = !hunkDropdownOpen;
+      dropdown.setAttribute('role', 'listbox');
       hunks.forEach((h, idx) => {
         const opt = document.createElement('button');
         opt.type = 'button';
@@ -5204,18 +5028,23 @@
         snip.className = 'md-diff-hunk-option-snip';
         snip.textContent = summarizeHunkSnippet(h);
         opt.append(meta, snip);
+        opt.setAttribute('role', 'option');
         opt.addEventListener('click', ev => {
           ev.stopPropagation();
+          closeHunkDropdown();
           jumpToDiffHunk(idx);
         });
         dropdown.appendChild(opt);
       });
 
+      navBadgeBtn.setAttribute('aria-haspopup', 'listbox');
+      navBadgeBtn.setAttribute('aria-expanded', 'false');
       navBadgeBtn.addEventListener('click', ev => {
         ev.stopPropagation();
-        hunkDropdownOpen = !hunkDropdownOpen;
-        dropdown.hidden = !hunkDropdownOpen;
+        if (hunkDropdownOpen) closeHunkDropdown();
+        else openHunkDropdown(navBadgeBtn, dropdown);
       });
+      if (reopenHunkDropdown) openHunkDropdown(navBadgeBtn, dropdown);
 
       const nextBtn = document.createElement('button');
       nextBtn.type = 'button';
@@ -5224,7 +5053,7 @@
       nextBtn.title = 'Next diff hunk (Alt+])';
       nextBtn.addEventListener('click', () => jumpToDiffHunk((view.currentHunkIdx || 0) + 1));
 
-      navGroup.append(prevBtn, navBadgeBtn, nextBtn, dropdown);
+      navGroup.append(prevBtn, navBadgeBtn, nextBtn);
       actions.append(navGroup);
 
       const diffModeBtn = document.createElement('button');
@@ -5247,15 +5076,7 @@
       acceptAllBtn.textContent = '✓ Accept All (Ctrl+S)';
       acceptAllBtn.addEventListener('click', () => { void save(true); });
 
-      const undoAllBtn = document.createElement('button');
-      undoAllBtn.type = 'button';
-      undoAllBtn.className = 'md-hunk-button';
-      undoAllBtn.style.background = '#3c1d24';
-      undoAllBtn.style.borderColor = '#eb6c75';
-      undoAllBtn.textContent = '↶ Undo All';
-      undoAllBtn.addEventListener('click', () => { void discardAllDiff(); });
-
-      actions.append(acceptAllBtn, undoAllBtn);
+      actions.append(acceptAllBtn);
     }
 
     if (view.botUndoStack.length > 0) {
@@ -5275,13 +5096,52 @@
     bar.style.marginBottom = `-${bar.offsetHeight}px`;
   }
 
-  document.addEventListener('click', () => {
-    if (hunkDropdownOpen) {
-      hunkDropdownOpen = false;
-      const dd = document.querySelector('.md-diff-hunk-dropdown');
-      if (dd) dd.hidden = true;
-    }
+  let hunkDropdownAnchor = null;
+  let hunkDropdownEl = null;
+
+  function placeHunkDropdown() {
+    if (!hunkDropdownEl || !hunkDropdownAnchor || !hunkDropdownAnchor.isConnected) return;
+    const r = hunkDropdownAnchor.getBoundingClientRect();
+    const width = Math.min(440, Math.max(260, window.innerWidth - 16));
+    const room = Math.max(120, window.innerHeight - r.bottom - 14);
+    hunkDropdownEl.style.width = width + 'px';
+    hunkDropdownEl.style.maxHeight = Math.min(280, room) + 'px';
+    hunkDropdownEl.style.left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) + 'px';
+    hunkDropdownEl.style.top = (r.bottom + 6) + 'px';
+  }
+
+  function openHunkDropdown(anchor, list) {
+    hunkDropdownOpen = true;
+    hunkDropdownAnchor = anchor;
+    hunkDropdownEl = list;
+    list.hidden = false;
+    document.body.appendChild(list);
+    anchor.setAttribute('aria-expanded', 'true');
+    placeHunkDropdown();
+  }
+
+  function closeHunkDropdown() {
+    const was = hunkDropdownOpen;
+    hunkDropdownOpen = false;
+    document.querySelectorAll('.md-diff-hunk-dropdown').forEach(node => node.remove());
+    hunkDropdownAnchor?.setAttribute?.('aria-expanded', 'false');
+    hunkDropdownEl = null;
+    return was;
+  }
+
+  document.addEventListener('click', ev => {
+    if (hunkDropdownOpen && !ev.target?.closest?.('.md-diff-hunk-dropdown')) closeHunkDropdown();
   });
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && hunkDropdownOpen) {
+      ev.stopPropagation();
+      const anchor = hunkDropdownAnchor;
+      closeHunkDropdown();
+      anchor?.focus?.();
+    }
+  }, true);
+  window.addEventListener('resize', placeHunkDropdown);
+  window.addEventListener('scroll', placeHunkDropdown, true);
 
   function renderSourceHunkChips(hunks = []) {
     const bar = view.sourceHunkBar;
@@ -5621,12 +5481,45 @@
     }
   }
 
+  // "E ∥ P" splits THIS Markdown pane in two: Preview on the left, Source on the right.
+  // It reuses the Source + Preview layout with the sides swapped; it never opens another pane.
+  function syncSplitControls(isSplit) {
+    let box = document.getElementById('mdSplitControls');
+    if (!isSplit) { box?.remove(); return; }
+    if (box) return;
+    box = document.createElement('div');
+    box.id = 'mdSplitControls';
+    box.className = 'md-split-controls';
+    const mk = (id, label, title, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.id = id; b.className = 'md-split-control-btn';
+      b.textContent = label; b.title = title; b.setAttribute('aria-label', title);
+      b.addEventListener('click', fn);
+      return b;
+    };
+    box.append(
+      mk('mdSplitSwapBtn', '⇄ Swap', 'Swap Preview and Source', () => {
+        splitSwap = !splitSwap;
+        if (root) root.dataset.splitSwap = String(splitSwap);
+      }),
+      mk('mdSplitCloseBtn', '✕ Close split', 'Close the split and keep this one pane', () => {
+        document.querySelectorAll('.md-split-group [data-split-mode]').forEach(b =>
+          b.setAttribute('aria-pressed', String(b.dataset.splitMode === 'off')));
+        void applySplitMode('off');
+      }));
+    (document.body || document.documentElement).appendChild(box);
+  }
+
   async function applySplitMode(nextSplit) {
+    if (root) root.dataset.splitLayout = nextSplit === 'E-P' ? 'preview-source' : '';
+    if (nextSplit === 'E-P') { nextSplit = 'S-P'; splitSwap = true; }
+    else if (nextSplit === 'S-P' || nextSplit === 'S-E') splitSwap = false;
     splitMode = nextSplit;
     const isSplit = splitMode !== 'off';
     ensureShellStyle();
     root?.classList.toggle('md-split-active', isSplit);
     if (root) root.dataset.splitSwap = String(splitSwap);
+    syncSplitControls(isSplit);
 
     if (!isSplit) {
       if (secondaryVisualInstance) {
@@ -6992,7 +6885,7 @@
     const startBlock = anchorEl?.closest?.('[data-l]') || block;
     return { sel, preview, cell, block, endBlock: block, startBlock, text: String(sel.toString()) };
   }
-  document.addEventListener('selectionchange', () => {
+  const applySelectionFocus = () => {
     const found = selectionFocusTarget();
     document.querySelectorAll('.md-selection-focus')
       .forEach(el => el.classList.remove('md-selection-focus'));
@@ -7004,7 +6897,11 @@
       view.lastActiveLine = line;
       document.documentElement.dataset.mdSelectionLine = String(line);
     }
-  });
+  };
+  document.addEventListener('selectionchange', applySelectionFocus);
+  // The server renders the preview before this deferred script runs, so a drag-select
+  // made in that gap fired no selectionchange/mouseup handler. Adopt it now.
+  applySelectionFocus();
   document.addEventListener('keydown', ev => {
     // Esc with focus inside the embedded MD frame exits the panel file
     // (parent owns the panel). Editors/menus/lightbox keep their own Esc:
@@ -7037,7 +6934,7 @@
       restored.removeAllRanges(); restored.addRange(range);
     }
   }, true);
-  document.addEventListener('keydown', ev => {
+  document.addEventListener('keydown', async ev => {
     const isDelete = ev.key === 'Delete' || ev.key === 'Backspace';
     const isTyping = ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
     if (!isDelete && !isTyping) return;
@@ -7088,7 +6985,9 @@
       }));
       return;
     }
-    // Preview: remove the selected text from the source lines it spans.
+    // Preview: remove the selected text from the source lines it spans.  Right after a load the
+    // Markdown is still being fetched; wait for it instead of failing to find the text.
+    if (!getWorkingPreviewMarkdown().trim() && view.hydrating) await view.hydrating;
     const currentMd = getWorkingPreviewMarkdown();
     const lines = String(currentMd || '').replace(/\r\n?/g, '\n').split('\n');
     const lineA = Math.max(1, Number(found.startBlock?.getAttribute('data-l') || block?.getAttribute('data-l') || 1));
@@ -7902,14 +7801,20 @@
     e.preventDefault();
     e.returnValue = '';
   });
+  // Focus and visibility changes fire right after a load (and again on every panel click): the
+  // file was just read, so only look again when the last look is not fresh.
+  const refreshWhenStale = () => {
+    if (Date.now() - (view.lastRefreshAt || 0) < 2500) return;
+    void refreshDiskBaseline();
+  };
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && view.active && getEditorText() !== view.ackedText) {
       void saveDraft();
       return;
     }
-    if (!document.hidden) void refreshDiskBaseline();
+    if (!document.hidden) refreshWhenStale();
   });
-  window.addEventListener('focus', () => { void refreshDiskBaseline(); });
+  window.addEventListener('focus', refreshWhenStale);
   const scheduleDiskPoll = () => {
     setTimeout(async () => {
       if (!document.hidden) {
@@ -7930,13 +7835,16 @@
     sessionStorage.removeItem(anchorKey);
     try { if (priorAnchor) initialBookmark = JSON.parse(priorAnchor); } catch { /* obsolete entry */ }
   }
-  void hydratePendingPreview().finally(() => {
+  view.hydrating = hydratePendingPreview().finally(() => {
     if (initialBookmark || priorScroll) {
       requestAnimationFrame(() => {
         void restorePosition('preview', initialBookmark, Number(priorScroll) || 0);
       });
     }
   });
+  if (new URLSearchParams(location.search || '').has('edit')) {
+    void view.hydrating.then(() => start('source'));
+  }
   document.body?.setAttribute('data-md-shell-ready', '1');
   window.__lanternMdVisual = { get state() { return view; }, open: start,
     show: start, save: () => save(true), preview: close, flushNow: saveDraft,

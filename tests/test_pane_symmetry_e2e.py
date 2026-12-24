@@ -1,7 +1,7 @@
 """REG-PANE-SYMMETRY (Duong 2026-12-18): balanced panes, identical nav.
 Scripted real-user: open Split, screenshot desktop/half/phone, geometry
 assert no Pane A/B labels, Grid/Details only, small icons, identical
-Back/Forward/Up/address/Parent controls, balanced default widths.
+Forward/Up/address/Parent controls (Back is the first tile of the file grid since 2026-12-20), balanced default widths.
 Run: LANTERN_E2E=1 python -m unittest tests.test_pane_symmetry_e2e -v
 """
 from __future__ import annotations
@@ -12,8 +12,8 @@ GEO="""() => {const r=e=>{if(!e)return null;const b=e.getBoundingClientRect();re
 const nav=(ids)=>ids.map(id=>r(document.getElementById(id)));
 return{innerWidth,innerHeight,body:document.body.innerText,
 a:r(document.getElementById('paneAContainer')),b:r(document.getElementById('splitPaneB')),
-navA:nav(['paneABackBtn','paneAForwardBtn','paneAUpBtn','paneAAddress','paneASort']),
-navB:nav(['splitPaneBackBtn','splitPaneForwardBtn','splitPaneUpBtn','splitPaneAddress','splitPaneSort']),
+navA:nav(['paneAForwardBtn','paneAUpBtn','paneAAddress','paneASort']),
+navB:nav(['splitPaneForwardBtn','splitPaneUpBtn','splitPaneAddress','splitPaneSort']),
 labels:[...document.querySelectorAll('.lantern-pane-label')].filter(e=>e.offsetParent).length,
 views:[...document.querySelectorAll('[data-view]')].map(e=>e.dataset.view),
 icon:(()=>{const e=document.querySelector('.fileicon,.split-fileicon');return e?e.getBoundingClientRect().width:null})(),
@@ -64,8 +64,8 @@ class PaneSymmetryE2E(unittest.TestCase):
    self.assertIsNotNone(a,(label,i,g));self.assertIsNotNone(b,(label,i,g))
    self.assertAlmostEqual(a["height"],b["height"],delta=1.5,msg=(label,i,g))
    self.assertAlmostEqual(a["top"]-g["a"]["top"],b["top"]-g["b"]["top"],delta=2,msg=(label,i,g))
-   if i<3 or i==4:self.assertAlmostEqual(a["width"],b["width"],delta=2,msg=(label,i,g))
-  self.assertEqual(g["navA"][4]["text"],g["navB"][4]["text"],g)
+   if i<2 or i==3:self.assertAlmostEqual(a["width"],b["width"],delta=2,msg=(label,i,g))
+  self.assertEqual(g["navA"][3]["text"],g["navB"][3]["text"],g)
   if w>=900:self.assertLess(abs(g["a"]["width"]-g["b"]["width"]),max(24,g["innerWidth"]*.03),g)
   self.assertGreater(g["status"]["height"],0,g)
  def test_desktop(self):self.exercise(1600,950,"desktop")

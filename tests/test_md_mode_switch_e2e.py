@@ -953,7 +953,7 @@ class MarkdownModesE2E(unittest.TestCase):
         page = context.new_page()
         saves = []
         page.on("request", lambda request: saves.append(request.url)
-                if "/api/md/save" in request.url else None)
+                if request.url.endswith(("/api/work/save","/api/work/write","/api/work/patch")) else None)
         try:
             page.goto(self.base + "/api/plugin/preview?p=41k-complete.md", wait_until="domcontentloaded")
             self.assertIn("END-OF-41K-DOCUMENT",page.locator("article.md-preview").inner_text())
@@ -1053,6 +1053,53 @@ class MarkdownModesE2E(unittest.TestCase):
             self.assertEqual(prompts, [])
         finally:
             context.close()
+    def test_reg_standalone_legacy_draft_migrates_and_lock_off_preserves_disk(self):
+        import hashlib
+        name = "legacy-recovery-pane.md"
+        path = self.root / name
+        original = "# Clean source\n\nReal disk content.\n"
+        draft = "# Clean source\n\nRECOVERED-CACHE-CONTENT\n"
+        path.write_bytes(original.encode())
+        context = self.browser.new_context()
+        page = context.new_page()
+        page.add_init_script("sessionStorage.setItem('lantern-md-lock','off')")
+        prompts = []
+        page.on("dialog", lambda dialog: (prompts.append(dialog.message), dialog.accept()))
+        try:
+            page.goto(self.base + "/api/plugin/preview?p=" + name)
+            legacy_key = self.base + ":" + name
+            page.evaluate("""([key, content, version]) => new Promise((resolve,reject)=>{
+                const req=indexedDB.open('lantern-md-drafts',1);
+                req.onupgradeneeded=()=>req.result.createObjectStore('drafts');
+                req.onerror=()=>reject(req.error);
+                req.onsuccess=()=>{
+                  const db=req.result;
+                  const tx=db.transaction('drafts','readwrite');
+                  tx.objectStore('drafts').put({content,version,at:Date.now()},key);
+                  tx.oncomplete=()=>{db.close();resolve();};
+                  tx.onerror=()=>reject(tx.error);
+                };
+            })""",[legacy_key,draft,hashlib.sha256(original.encode()).hexdigest()])
+            page.get_by_role("button",name="Source",exact=True).click()
+            page.get_by_role("textbox",name="Markdown source").wait_for()
+            self.assertEqual(self.source_text(page), draft)
+            self.assertEqual(len(prompts), 1)
+            page.wait_for_function("() => window.__lanternMdVisual.state.ackedText.includes('RECOVERED-CACHE-CONTENT')")
+            self.assertEqual(path.read_bytes(), original.encode())
+            keys=page.evaluate("""() => new Promise((resolve,reject)=>{
+                const req=indexedDB.open('lantern-md-drafts',1);
+                req.onerror=()=>reject(req.error);
+                req.onsuccess=()=>{
+                  const db=req.result;
+                  const get=db.transaction('drafts','readonly').objectStore('drafts').getAllKeys();
+                  get.onsuccess=()=>{db.close();resolve(get.result);};
+                  get.onerror=()=>reject(get.error);
+                };
+            })""")
+            self.assertNotIn(legacy_key, keys)
+        finally:
+            context.close()
+
     def test_declining_old_draft_restoration_forgets_it(self):
         path=self.root/"declined-old-cache.md"
         original="# Clean source\n\nReal disk content.\n"
@@ -1108,7 +1155,7 @@ class MarkdownModesE2E(unittest.TestCase):
             page.goto(self.base+"/api/plugin/preview?p=discard-paged.md",wait_until="domcontentloaded")
             # Hold backend writes so this specifically tests a dirty exit, not
             # an autosave that happened while Playwright was waiting on IndexedDB.
-            page.route("**/api/md/save",lambda route: route.abort())
+            page.route("**/api/work/write",lambda route: route.abort())
             page.get_by_role("button",name="Edit visually",exact=True).click()
             page.wait_for_function(
                 "() => !!window.__lanternMdPaged?.active && !window.__lanternMdPaged.loadingPage && window.__lanternMdPaged.pageNumber >= 0",
@@ -1145,7 +1192,7 @@ class MarkdownModesE2E(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"),original)
             # Restore the network, and prove close writes the real file and
             # clears the recovery cache instead of asking to discard work.
-            page.unroute("**/api/md/save")
+            page.unroute("**/api/work/write")
             page.get_by_role("button",name="Save",exact=True).click()
             page.wait_for_function(
                 "() => !!window.__lanternMdPaged?.source.includes('UNSAVED-PAGED-MARKER')"
@@ -1166,25 +1213,46 @@ class MarkdownModesE2E(unittest.TestCase):
         finally:
             context.close()
 
-    def test_legacy_editor_uses_versioned_saves(self):
+    def test_direct_edit_uses_pane_source_and_preserves_each_clients_text(self):
         path = self.root / "legacy.md"
-        path.write_text("# Legacy\n\nOriginal\n", encoding="utf-8")
-        context = self.browser.new_context()
-        a, b = context.new_page(), context.new_page()
+        original = "# Legacy\n\nOriginal\n"
+        path.write_bytes(original.encode())
+        contexts = [self.browser.new_context() for _ in range(2)]
         try:
-            for page in (a, b):
+            identities = []
+            pages = []
+            for context, who in zip(contexts, ("Client A", "Client B")):
+                # Each client stages its change before either tries to publish.
+                context.add_init_script("sessionStorage.setItem('lantern-md-lock','off')")
+                page = context.new_page()
+                pages.append(page)
                 page.goto(self.base + "/legacy.md?edit=1", wait_until="domcontentloaded")
-                page.locator("#editarea").wait_for(timeout=12000)
-                self.assertTrue(page.get_by_role("link", name="Preview").is_visible())
-            a.locator("#editarea").fill("# Legacy\n\nClient A\n")
-            a.get_by_role("button", name="Save", exact=False).click()
-            a.locator("#saveStatus").filter(has_text="Saved").wait_for(timeout=12000)
-            b.locator("#editarea").fill("# Legacy\n\nClient B\n")
-            b.get_by_role("button", name="Save", exact=False).click()
-            b.locator("#saveStatus").filter(has_text="Conflict").wait_for(timeout=12000)
+                source = page.locator(".cm-content")
+                source.wait_for(state="visible", timeout=12000)
+                self.assertFalse(page.evaluate("() => window.__lanternMdVisual.lockOn"))
+                self.assertEqual(page.locator("#editarea").count(), 0)
+                self.assertTrue(page.get_by_role("button", name="Preview", exact=True).is_visible())
+                with page.expect_response(lambda r: r.url.endswith(("/api/work/write", "/api/work/patch"))
+                                          and r.request.method == "POST" and r.ok, timeout=12000) as staged:
+                    source.click()
+                    page.keyboard.press("Control+a")
+                    page.keyboard.insert_text("# Legacy\n\n" + who + "\n")
+                identities.append(staged.value.request.post_data_json["paneInstanceId"])
+            self.assertNotEqual(identities[0], identities[1])
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+            a, b = pages
+            with a.expect_response(lambda r: r.url.endswith("/api/work/save") and r.ok) as published:
+                a.keyboard.press("Control+s")
+            self.assertEqual(published.value.json()["conflicts"], [])
             self.assertEqual(path.read_text(encoding="utf-8"), "# Legacy\n\nClient A\n")
+            with b.expect_response(lambda r: r.url.endswith("/api/work/save") and r.ok) as stale:
+                b.keyboard.press("Control+s")
+            self.assertTrue(stale.value.json()["conflicts"], "overlap must remain unresolved")
+            self.assertEqual(path.read_text(encoding="utf-8"), "# Legacy\n\nClient A\n")
+            self.assertIn("Client B", stale.value.json()["userDraft"]["content"])
         finally:
-            context.close()
+            for context in contexts:
+                context.close()
 
     def test_source_changes_stay_off_disk_until_explicit_save(self):
         initial = "# Save only\n\nOriginal disk text.\n"
@@ -1210,7 +1278,7 @@ class MarkdownModesE2E(unittest.TestCase):
             self.assertTrue(wrote.value.ok)
             page.wait_for_function("() => window.__lanternMdVisual?.state?.dirty === true")
             page.wait_for_timeout(3400)
-            state = page.evaluate("async () => await (await fetch('/api/work?p=save-only-source.md')).json()")
+            state = page.evaluate("async () => await (await fetch('/api/work?p=save-only-source.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json()")
             original_bytes = path.read_bytes()
             self.assertEqual(state["saved"]["content"].encode("utf-8"), original_bytes)
             self.assertEqual(state["userDraft"]["content"].replace("\r\n", "\n"), changed)
@@ -1228,7 +1296,7 @@ class MarkdownModesE2E(unittest.TestCase):
                 page.keyboard.press("Control+S")
             self.assertTrue(saved.value.ok)
             page.wait_for_function(
-                "async () => { const s=await (await fetch('/api/work?p=save-only-source.md')).json(); "
+                "async () => { const s=await (await fetch('/api/work?p=save-only-source.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json(); "
                 "return !s.userDraft && s.saved?.content === " + json.dumps(changed) + "; }",
                 timeout=12000,
             )

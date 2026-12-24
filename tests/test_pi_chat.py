@@ -17,7 +17,10 @@ from lantern.agent.session import (
 )
 from lantern.pi_chat import LanternBotManager
 from lantern.bot_config import LanternBotConfig
-from lantern.working_copy import WorkingCopyStore
+from lantern.live_markdown import LiveMarkdownStore
+
+
+PANE = "11111111-1111-4111-8111-111111111111"
 
 
 class LanternBotManagerTests(unittest.TestCase):
@@ -27,7 +30,7 @@ class LanternBotManagerTests(unittest.TestCase):
         self.root.mkdir()
         self.events = []
         self.settled = threading.Event()
-        self.work = WorkingCopyStore(
+        self.work = LiveMarkdownStore(
             self.root,
             Path(self.tmp.name) / "work",
             {".md", ".markdown"},
@@ -320,12 +323,13 @@ class LanternBotManagerTests(unittest.TestCase):
     def test_new_session_changes_pi_session_but_keeps_working_copy(self):
         target = self.root / "draft.md"
         target.write_text("saved\n", encoding="utf-8")
-        state = self.work.get("draft.md")
+        state = self.work.get("draft.md", pane_instance_id=PANE)
         pending = self.work.write(
             "draft.md",
             "pending\n",
             expect_hash=None,
             base_version=state["saved"]["version"],
+            user_draft=True, pane_instance_id=PANE,
         )
 
         before = self.manager.get_state()
@@ -335,18 +339,19 @@ class LanternBotManagerTests(unittest.TestCase):
         self.assertNotEqual(after["sessionId"], before["sessionId"])
         self.assertIs(self.manager.proc, proc)
         self.assertTrue(self.manager.summary()["running"])
-        self.assertEqual(self.work.get("draft.md")["work"]["hash"], pending["hash"])
+        self.assertEqual(self.work.get("draft.md", pane_instance_id=PANE)["work"]["hash"], pending["hash"])
 
     def test_prompt_wraps_logical_and_working_paths_and_streams_events(self):
         target = self.root / "docs" / "spec.md"
         target.parent.mkdir(parents=True)
         target.write_text("# Spec\n\nold text\n", encoding="utf-8")
-        state = self.work.get("docs/spec.md")
+        state = self.work.get("docs/spec.md", pane_instance_id=PANE)
         pending = self.work.write(
             "docs/spec.md",
             "# Spec\n\nunsaved working copy\n",
             expect_hash=None,
             base_version=state["saved"]["version"],
+            user_draft=True, pane_instance_id=PANE,
         )
 
         self.manager.prompt(
@@ -381,7 +386,7 @@ class LanternBotManagerTests(unittest.TestCase):
         self.assertIn("<user_request>\nFix this paragraph", prompt)
         self.assertEqual(target.read_text(encoding="utf-8"), "# Spec\n\nold text\n")
         self.assertEqual(
-            self.work.get("docs/spec.md")["work"]["content"],
+            self.work.get("docs/spec.md", pane_instance_id=PANE)["work"]["content"].replace("\r\n", "\n"),
             "# Spec\n\nunsaved working copy\n",
         )
         # Verify session .jsonl file persisted both user and assistant messages
@@ -398,33 +403,27 @@ class LanternBotManagerTests(unittest.TestCase):
         self.assertTrue(any(item.get("type") == "message_update" for item in pi_events))
         self.assertTrue(any(item.get("type") == "agent_settled" for item in pi_events))
 
-    def test_fake_pi_edits_working_copy_without_touching_real_file(self):
+    def test_fake_pi_edits_the_real_file_and_the_accepted_text_stays_old(self):
         target = self.root / "docs" / "work.md"
         target.parent.mkdir(parents=True)
-        target.write_text("# Work\n\nreal saved text\n", encoding="utf-8")
-        state = self.work.get("docs/work.md")
-        pending = self.work.write(
-            "docs/work.md",
-            "# Work\n\nunsaved working copy\n",
-            expect_hash=None,
-            base_version=state["saved"]["version"],
-        )
+        target.write_text("# Work\n\nunsaved working copy\n", encoding="utf-8", newline="")
+        self.work.get("docs/work.md", pane_instance_id=PANE)                     # the accepted text is taken here
 
         self.manager.prompt(
             "FAKE_EDIT_WORK",
             {"kind": "markdown", "path": "docs/work.md", "markdownMode": "source"},
-            work_hash=pending["hash"],
+            work_hash=None,
         )
         self.assertTrue(self.settled.wait(2))
 
         updates = [item for item in self.events if item.get("type") == "chat_work_changed"]
         self.assertTrue(any(not item["final"] for item in updates))
         self.assertTrue(updates[-1]["final"])
-        self.assertEqual(
-            self.work.get("docs/work.md")["work"]["content"],
-            "# Work\n\nfake Pi working edit\n",
-        )
-        self.assertEqual(target.read_text(encoding="utf-8"), "# Work\n\nreal saved text\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "# Work\n\nfake Pi working edit\n")
+        state_after = self.work.get("docs/work.md", pane_instance_id=PANE)
+        self.assertEqual(state_after["saved"]["content"].replace("\r\n", "\n"),
+                         "# Work\n\nunsaved working copy\n")
+        self.assertIn("fake Pi working edit", state_after["work"]["content"])
 
     def test_attachments_are_hidden_context_and_usage_is_recorded(self):
         attachment = self.root / "notes.txt"
@@ -494,7 +493,7 @@ class LanternBotManagerTests(unittest.TestCase):
         saved = Path(self.tmp.name) / "sessions2" / "saved.jsonl"
         saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text('{"type":"session"}\n', encoding="utf-8")
-        store = WorkingCopyStore(
+        store = LiveMarkdownStore(
             self.root,
             Path(self.tmp.name) / "work2",
             {".md", ".markdown"},
@@ -558,7 +557,7 @@ class LanternBotManagerTests(unittest.TestCase):
             "{\"type\":\"message\",\"sessionId\":\"01a157ff\",\"role\":\"user\",\"content\":\"corrupt_line_without_id\"}\n",
             encoding="utf-8"
         )
-        store = WorkingCopyStore(self.root, Path(self.tmp.name) / "work_repair", {".md"})
+        store = LiveMarkdownStore(self.root, Path(self.tmp.name) / "work_repair", {".md"})
         manager = LanternBotManager(self.root, lambda _event: None, work_store=store, session_dir=sdir)
         manager._persist_state({
             "sessionId": "01a157ff",

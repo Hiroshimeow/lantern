@@ -62,12 +62,11 @@ class PaneExternalChangeTests(unittest.TestCase):
     def test_reg_pane_accepts_one_external_hunk_without_a_draft(self):
         self.target.write_bytes(b"# One\n\nalpha bot\n\nbeta bot\n")
         state = self.get()
-        result = self.store.accept_partial(
-            "doc.md", "# One\n\nalpha bot\n\nbeta\n", pane_instance_id=PANE,
-            expect_hash=state["work"]["hash"], expect_saved_version=state["saved"]["version"],
-            expect_current_version=state["realVersion"])
+        first = [c for c in state["merge"] if c["tText"].strip() == "alpha"][0]
+        result = self.store.save("doc.md", expect_hash=state["work"]["hash"], expect_saved_version="",
+                                 pane_instance_id=PANE, scope=[first["id"]])
         self.assertEqual(result["saved"]["content"], "# One\n\nalpha bot\n\nbeta\n")
-        self.assertEqual(result["work"]["content"], "# One\n\nalpha bot\n\nbeta bot\n")
+        self.assertEqual(self.get()["work"]["content"], "# One\n\nalpha bot\n\nbeta bot\n")
         self.assertEqual(self.target.read_bytes(), b"# One\n\nalpha bot\n\nbeta bot\n")
 
     def test_reg_saved_pane_follows_later_external_change(self):
@@ -116,7 +115,7 @@ class PaneExternalChangeTests(unittest.TestCase):
         self.assertEqual(self.get(OTHER)["userDraft"]["content"], "# other draft\n")
         contents = []
         for item in self.store.list_versions("doc.md")["versions"]:
-            self.store.restore_version("doc.md", version_hash=item["version"])
+            self.store.restore_version("doc.md", version_hash=item["version"], pane_instance_id=PANE)
             contents.append(self.target.read_text(encoding="utf-8"))
         self.assertIn("# One\n\nunsaved typing\n\nbeta\n", contents)
         self.assertIn("# One\n\nsaved v2\n\nbeta\n", contents)

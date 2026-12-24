@@ -2543,6 +2543,7 @@
     els.contextBar.textContent = '';
     if (!prefs.autoContext) {
       const muted = document.createElement('span');
+      muted.className = 'lc-context-off';
       muted.style.color = 'var(--lc-dim)';
       muted.style.fontSize = '11px';
       muted.textContent = 'Context is OFF — sending pure prompt only.';
@@ -3662,9 +3663,11 @@
   async function appendMarkdownDiffCardIfChanged(container, mdPath) {
     if (!mdPath || !container) return;
     try {
-      const resp = await fetch(`/api/work?p=${encodeURIComponent(mdPath)}`, { cache: 'no-store', credentials: 'same-origin' });
+      // Read-only look at the accepted text vs the file: a pane id of its own, which never holds a draft.
+      const diffPane = window.LanternPaneIdentity.forSession('lantern-chat-diff-pane');
+      const resp = await fetch(`/api/work?p=${encodeURIComponent(mdPath)}&paneInstanceId=${diffPane}`, { cache: 'no-store', credentials: 'same-origin' });
       const data = await resp.json();
-      if (!data?.hasDiff || !data?.saved || !data?.work) return;
+      if (!data?.saved || !data?.work) return;
       const diffEngine = window.LanternMarkdownDiff;
       const hunks = diffEngine?.diffLines ? diffEngine.diffLines(data.saved.content || '', data.work.content || '') : [];
       if (!hunks.length) return;

@@ -174,8 +174,10 @@ class DashboardBrowserTest(unittest.TestCase):
         page.locator('#dashboardAddForm').get_by_label('Pairing code').fill('WRONG')
         page.get_by_role('button', name='Add', exact=True).click()
         page.locator('#dashboardAdd .cs-status').get_by_text('Pairing code was not accepted').wait_for()
-        self.assertEqual(hub.calls[0], ('/connect', {'url': 'http://100.1.2.3:9999'}))
-        self.assertEqual(hub.calls[1], ('/connect', {'url': 'http://100.1.2.3:9999', 'code': 'WRONG'}))
+        # Owner 2026-12-24: the typed address goes to the server as typed; the
+        # server picks the scheme (https for a public name like lantern.hcu-lab.me).
+        self.assertEqual(hub.calls[0], ('/connect', {'url': '100.1.2.3:9999'}))
+        self.assertEqual(hub.calls[1], ('/connect', {'url': '100.1.2.3:9999', 'code': 'WRONG'}))
         self.assertEqual(hub.machines, [])
         self.assertEqual(page.locator('.mc').count(), 1)
 

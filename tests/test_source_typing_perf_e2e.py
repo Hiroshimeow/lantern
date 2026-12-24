@@ -252,6 +252,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
         target = self.root / f"{name}.md"
         context = self.browser.new_context(viewport={"width": 1340, "height": 850})
         page = context.new_page()
+        page.add_init_script("sessionStorage.setItem('lantern-md-lock', 'on')")
         navigations: list[str] = []
         requests: list[tuple[str, str]] = []
         patch_payload_bytes: list[int] = []
@@ -268,7 +269,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
         page.on("pageerror", lambda err: page_errors.append(str(err)))
         try:
             page.goto(
-                self.base + f"/api/plugin/preview?p={name}.md",
+                self.base + f"/api/plugin/preview?p={name}.md&paneInstanceId=11111111-1111-4111-8111-111111111111",
                 wait_until="domcontentloaded",
                 timeout=45000,
             )
@@ -300,7 +301,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
                 }) from exc
 
             state = page.evaluate(
-                """name => fetch('/api/work?p=' + encodeURIComponent(name + '.md'))
+                """name => fetch('/api/work?p=' + encodeURIComponent(name + '.md') + '&paneInstanceId=11111111-1111-4111-8111-111111111111')
                    .then(response => response.json())""",
                 name,
             )
@@ -315,6 +316,12 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
             patch_payload_bytes.clear()
             area.click()
             page.keyboard.press("Control+Home")
+            # Independent input oracle: equal editor and disk could both have
+            # misplaced/dropped a keystroke. These synthetic fixtures begin at
+            # an explicitly verified non-selected caret at document start.
+            pos = page.evaluate("() => window.__lanternMdVisual.state.instance.selectionOffsets()")
+            self.assertEqual((pos["anchor"], pos["head"]), (0, 0))
+            before_text = target.read_bytes().decode("utf-8")
             wall_ms: list[float] = []
             text = "漢字入力試験" if name == "cjk-ime" else "benchmark"
             method = "composition-events" if name == "cjk-ime" else "playwright-keyboard"
@@ -332,13 +339,19 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
             final_value = page.evaluate(
                 "() => window.__lanternMdVisual.state.instance.getMarkdown()"
             )
+            intended = text + before_text
+            self.assertEqual(final_value == intended, True, {
+                "case": name, "expected_prefix": intended[:70], "editor_prefix": final_value[:70],
+                "expected_bytes": len(intended.encode("utf-8")), "editor_bytes": len(final_value.encode("utf-8")),
+            })
             settled = wait_for_stable_markdown_write(
                 page,
                 rel=name + ".md",
                 target=target,
-                expected_content=final_value,
+                expected_content=intended,
                 requests=requests,
                 expected_saved_version=state["saved"]["version"],
+                lock_on=True,
                 timeout_s=30.0,
             )
             final_state = settled["state"]
@@ -414,6 +427,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
             )
             write_through = real_after["sha256"] != real_before["sha256"] and post_write >= 1
             temp_unchanged = temp_after == temp_before
+            temp_synced = temp_after == real_after
             no_navigation = len(navigations) == 0
             fixed_target = name == "lines-5500"
             within_budget = (
@@ -428,7 +442,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
             contract_ok = (
                 write_through
                 and write_settled
-                and temp_unchanged
+                and temp_synced
                 and no_navigation
                 and focus_preserved
                 and viewport_bounded
@@ -490,6 +504,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
                 "current_md_temp_version": (final_state.get("saved") or {}).get("version"),
                 "write_through": write_through,
                 "md_temp_unchanged": temp_unchanged,
+                "md_temp_synced": temp_synced,
                 "within_budget": within_budget,
                 "acceptance": acceptance,
                 "page_errors": page_errors,
@@ -534,7 +549,7 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
             if expected_budget
             and measured_5500["write_through"]
             and measured_5500["write_settled"]
-            and measured_5500["md_temp_unchanged"]
+            and measured_5500["md_temp_synced"]
             and measured_5500["main_document_navigation_count"] == 0
             and measured_5500["focus_preserved"]
             and measured_5500["patch_network_ok"]
@@ -544,7 +559,8 @@ class SourceTypingPerformanceE2E(unittest.TestCase):
             self.assertGreater(case["sample_count"], 0)
             self.assertIsNotNone(case["key_wall_p95_ms"])
             self.assertEqual(case["real_before"], case["md_temp_before"])
-            self.assertEqual(case["md_temp_before"], case["md_temp_after"])
+            self.assertEqual(case["real_after"], case["md_temp_after"])
+            self.assertTrue(case["md_temp_synced"])
             self.assertEqual(case["initial_real_version"], case["real_before"]["sha256"])
             self.assertEqual(case["current_real_version"], case["real_after"]["sha256"])
             self.assertEqual(case["initial_md_temp_version"], case["md_temp_before"]["sha256"])

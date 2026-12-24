@@ -256,8 +256,8 @@ class GalleryOperationsE2E(unittest.TestCase):
             close.click()
         self.page.locator("#operationsBackdrop").wait_for(state="hidden")
         # A full reload restores the persisted active Explorer tab (still at dest).
-        # Use the visible parent breadcrumb so the actual SPA navigation path is tested.
-        back = self.page.locator("#crumbsBar a.crumb-back")
+        # Use the Back tile (first tile of the grid) so the actual SPA navigation path is tested.
+        back = self.page.locator("#grid .card.special-back").first
         back.wait_for(state="visible")
         with self.page.expect_response(
             lambda response: "/api/list?" in response.url

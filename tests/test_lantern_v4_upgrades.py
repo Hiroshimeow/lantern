@@ -12,9 +12,10 @@ from pathlib import Path
 from lantern.bot_config import LanternBotConfig
 from lantern.http.routes.chatbot import ChatbotRoutes
 from lantern.pi_chat import LanternBotManager, build_prompt
-from lantern.working_copy import WorkingCopyStore
+from lantern.live_markdown import LiveMarkdownStore
 from lantern.ws import dispatch
 
+PANE = "11111111-1111-4111-8111-111111111111"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -51,7 +52,7 @@ class LanternV4UpgradesTests(unittest.TestCase):
     def test_windows_shim_unwrapping_and_dict_attachment_normalization(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            work = WorkingCopyStore(root, root / ".lantern" / "work", {".md"})
+            work = LiveMarkdownStore(root, root / ".lantern" / "work", {".md"})
             mgr = LanternBotManager(
                 root,
                 lambda _: None,
@@ -87,7 +88,7 @@ class LanternV4UpgradesTests(unittest.TestCase):
     def test_chatbot_upload_and_settings_endpoints_work_without_client_ip_error(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            work = WorkingCopyStore(root, root / ".lantern" / "work", {".md"})
+            work = LiveMarkdownStore(root, root / ".lantern" / "work", {".md"})
             mgr = LanternBotManager(
                 root,
                 lambda _: None,
@@ -177,7 +178,7 @@ class LanternV4UpgradesTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_pi.chmod(0o755)
-            work = WorkingCopyStore(root, root / ".lantern" / "work", {".md"})
+            work = LiveMarkdownStore(root, root / ".lantern" / "work", {".md"})
             old_env = os.environ.get("LANTERN_PI_COMMAND")
             os.environ["LANTERN_PI_COMMAND"] = str(fake_pi)
             mgr = LanternBotManager(
@@ -203,7 +204,7 @@ class LanternV4UpgradesTests(unittest.TestCase):
     def test_steer_queue_and_ws_dispatch(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            work = WorkingCopyStore(root, root / ".lantern" / "work", {".md"})
+            work = LiveMarkdownStore(root, root / ".lantern" / "work", {".md"})
             events = []
             mgr = LanternBotManager(
                 root,
@@ -327,7 +328,7 @@ class LanternV4UpgradesTests(unittest.TestCase):
             skill_dir = root / ".pi" / "skills" / "demo-skill"
             skill_dir.mkdir(parents=True, exist_ok=True)
             (skill_dir / "SKILL.md").write_text("---\ndescription: Demo skill\n---\n# Demo Skill Instructions\nRun demo step.", encoding="utf-8")
-            work = WorkingCopyStore(root, root / ".lantern" / "work", {".md"})
+            work = LiveMarkdownStore(root, root / ".lantern" / "work", {".md"})
             events = []
             mgr = LanternBotManager(root, lambda ev: events.append(ev), work_store=work, session_dir=root / ".lantern" / "sessions")
             res_think = mgr.execute_slash_command("/thinking high")
@@ -579,24 +580,25 @@ class LanternV4UpgradesTests(unittest.TestCase):
             md.write_text("# Title\n\nOriginal row\n", encoding="utf-8")
 
             store = LiveMarkdownStore(root, work, {".md"})
-            state0 = store.get("spec.md")
+            state0 = store.get("spec.md", pane_instance_id="11111111-1111-4111-8111-111111111111")
             base_ver = state0["saved"]["version"]
 
             # Start bot turn
             turn_info = store.begin_turn("spec.md", None)
             self.assertEqual(turn_info["path"], "spec.md")
-            self.assertTrue(store.get("spec.md")["turnActive"])
+            self.assertTrue(store.get("spec.md", pane_instance_id="11111111-1111-4111-8111-111111111111")["turnActive"])
 
-            # Any browser HTTP write/patch/save/discard while bot turn is active must fail with 409 pi_turn
-            with self.assertRaises(WorkingCopyError) as ctx_w:
-                store.write("spec.md", "# Title\n\nBrowser overwrite\n", expect_hash=None, base_version=base_ver)
-            self.assertEqual(ctx_w.exception.status, 409)
-            self.assertEqual(ctx_w.exception.details.get("reason"), "pi_turn")
-
-            with self.assertRaises(WorkingCopyError) as ctx_p:
-                store.patch("spec.md", [], expect_hash=None, base_version=base_ver)
-            self.assertEqual(ctx_p.exception.status, 409)
-            self.assertEqual(ctx_p.exception.details.get("reason"), "pi_turn")
+            # Hard lock: while the bot turn is active nothing a pane does reaches the file.
+            # Typing stays in the pane draft; Save and the Lock flush wait for the turn to end.
+            typed = store.write("spec.md", "# Title\n\nBrowser overwrite\n", expect_hash=None,
+                                base_version=base_ver, user_draft=True, pane_instance_id="11111111-1111-4111-8111-111111111111")
+            self.assertEqual(typed["state"], "pending")
+            for held in (lambda: store.save("spec.md", expect_hash=typed["hash"], expect_saved_version=base_ver, pane_instance_id="11111111-1111-4111-8111-111111111111"),
+                         lambda: store.flush_lock("spec.md", "11111111-1111-4111-8111-111111111111")):
+                out = held()
+                self.assertEqual(out["state"], "deferred")
+                self.assertEqual(out["reason"], "bot_turn")
+            self.assertEqual(md.read_text(encoding="utf-8"), "# Title\n\nOriginal row\n")
 
             # Meanwhile Pi can edit the real file on disk directly
             md.write_text("# Title\n\nBot updated row\n", encoding="utf-8")
@@ -604,15 +606,18 @@ class LanternV4UpgradesTests(unittest.TestCase):
             # End bot turn -> unlocks file
             end_info = store.end_turn("spec.md")
             self.assertTrue(end_info["realTouched"])
-            self.assertFalse(store.get("spec.md")["turnActive"])
+            self.assertFalse(store.get("spec.md", pane_instance_id="11111111-1111-4111-8111-111111111111")["turnActive"])
+            # The saved draft ran after the turn: the bot's line changed, the draft's line conflicts and is kept.
+            self.assertEqual(md.read_text(encoding="utf-8"), "# Title\n\nBot updated row\n")
 
             # Now browser write succeeds again
-            state1 = store.get("spec.md")
+            state1 = store.get("spec.md", pane_instance_id="11111111-1111-4111-8111-111111111111")
             res = store.write(
                 "spec.md",
                 "# Title\n\nBot updated row + user edit\n",
-                expect_hash=state1["work"]["hash"],
-                base_version=state1["saved"]["version"],
+                expect_hash=state1["userDraft"]["hash"],
+                base_version=state1["userDraft"]["baseVersion"],
+                user_draft=True, pane_instance_id="11111111-1111-4111-8111-111111111111",
             )
             self.assertEqual(res["state"], "pending")
 
@@ -913,16 +918,16 @@ class LanternV4UpgradesTests(unittest.TestCase):
             md_file.write_text("# V1\n\n![ok](assets/valid.png)\n![missing](assets/ghost.png)\n", encoding="utf-8")
 
             # 1. Version Diff: initial baseline + save v2 + duplicate save check + restore v1
-            s1 = store.get("doc.md")
+            s1 = store.get("doc.md", pane_instance_id=PANE)
             v1_hash = s1["saved"]["version"]
 
-            w_res = store.write("doc.md", "# V2 Edited\n\n![ok](assets/valid.png)\n", expect_hash=None, base_version=v1_hash)
-            save_res1 = store.save("doc.md", expect_hash=w_res["hash"], expect_saved_version=v1_hash)
+            w_res = store.write("doc.md", "# V2 Edited\n\n![ok](assets/valid.png)\n", expect_hash=None, base_version=v1_hash, user_draft=True, pane_instance_id=PANE)
+            save_res1 = store.save("doc.md", expect_hash=w_res["hash"], expect_saved_version=v1_hash, pane_instance_id=PANE)
             v2_hash = save_res1["version"]
             self.assertEqual(len(store.list_versions("doc.md")["versions"]), 2)
 
             # Saving again with no content change must NOT create a duplicate version
-            save_res2 = store.save("doc.md", expect_hash=None, expect_saved_version=v2_hash)
+            save_res2 = store.save("doc.md", expect_hash=None, expect_saved_version=v2_hash, pane_instance_id=PANE)
             self.assertEqual(len(store.list_versions("doc.md")["versions"]), 2)
 
             vlist = store.list_versions("doc.md")
@@ -930,7 +935,7 @@ class LanternV4UpgradesTests(unittest.TestCase):
             self.assertTrue(any(g["dateLabel"] == "Today" for g in vlist["groups"]))
 
             # Restore V1: writes V1 into real .md while leaving md_temp at V2 so live diff triggers immediately
-            restored = store.restore_version("doc.md", version_hash=v1_hash)
+            restored = store.restore_version("doc.md", version_hash=v1_hash, pane_instance_id=PANE)
             self.assertEqual(restored["state"], "pending")
             self.assertEqual(restored["saved"]["version"], v2_hash)
             self.assertEqual(restored["currentVersion"], v1_hash)
@@ -1032,18 +1037,18 @@ class LanternV4UpgradesTests(unittest.TestCase):
             # 1. Version deduplication when restoring an older version B and saving as C
             md_file = root / "doc.md"
             md_file.write_text("# Version B (11h52)\nOriginal text.\n", encoding="utf-8")
-            st0 = store.get("doc.md")
+            st0 = store.get("doc.md", pane_instance_id=PANE)
             v_b_hash = st0["saved"]["version"]
 
-            store.write("doc.md", "# Version A (11h59)\nModified text.\n", expect_hash=None, base_version=v_b_hash)
-            saved_a = store.save("doc.md", expect_hash=store.get("doc.md")["currentVersion"], expect_saved_version=v_b_hash)
+            store.write("doc.md", "# Version A (11h59)\nModified text.\n", expect_hash=None, base_version=v_b_hash, user_draft=True, pane_instance_id=PANE)
+            saved_a = store.save("doc.md", expect_hash=store.get("doc.md", pane_instance_id=PANE)["currentVersion"], expect_saved_version=v_b_hash, pane_instance_id=PANE)
             v_a_hash = saved_a["version"]
             self.assertEqual(len(store.list_versions("doc.md")["versions"]), 2)
 
             # Now user selects older version B (11h52) and presses Save (Ctrl+S) -> becomes C (12h01)
-            store.restore_version("doc.md", version_hash=v_b_hash)
-            st_restored = store.get("doc.md")
-            saved_c = store.save("doc.md", expect_hash=st_restored["currentVersion"], expect_saved_version=v_a_hash)
+            store.restore_version("doc.md", version_hash=v_b_hash, pane_instance_id=PANE)
+            st_restored = store.get("doc.md", pane_instance_id=PANE)
+            saved_c = store.save("doc.md", expect_hash=st_restored["currentVersion"], expect_saved_version=v_a_hash, pane_instance_id=PANE)
             self.assertEqual(saved_c["version"], v_b_hash)
 
             v_list = store.list_versions("doc.md")["versions"]
@@ -1608,7 +1613,7 @@ class LanternV79HarnessTests(unittest.TestCase):
             e.get("type") == "chat_work_locked" and e.get("path") == "unopened_guide.md" and e.get("locked") is True
             for e in self.events
         ))
-        mid_state = self.store.get("unopened_guide.md")
+        mid_state = self.store.get("unopened_guide.md", pane_instance_id=PANE)
         self.assertTrue(mid_state["turnActive"])
         self.assertTrue(mid_state["turnActive"])
 
@@ -1628,7 +1633,7 @@ class LanternV79HarnessTests(unittest.TestCase):
 
         # Now user opens unopened_guide.md for the VERY FIRST TIME in Lantern:
         # Baseline (saved) must still be original_text, and work must show the pending diff!
-        first_open_state = self.store.get("unopened_guide.md")
+        first_open_state = self.store.get("unopened_guide.md", pane_instance_id=PANE)
         self.assertFalse(first_open_state["turnActive"])
         self.assertFalse(first_open_state["turnActive"])
         self.assertEqual(first_open_state["state"], "pending")

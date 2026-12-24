@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from .roots import RootSet
 from .config import AppConfig, config_file_default_path, normalize_conflict, normalize_sort, TEXT_EXTS, IMAGE_EXTS, VIDEO_EXTS, AUDIO_EXTS, ARCHIVE_EXTS, OFFICE_EXTS, SYSTEM_SKIP_NAMES, CHUNK_SIZE, MAX_ZIP_PAYLOAD
 from .files import (
     CopyOperationExecutor,
@@ -45,13 +46,15 @@ class FileService:
         moved_callback: Optional[Callable[[str, str], Any]] = None,
     ):
         self.cfg = config
-        self._root_resolved = Path(config.root).resolve(strict=False)
+        configured_cache = getattr(config, "cache_dir", None)
+        self.roots = RootSet.from_config(config)
+        self._root_resolved = self.roots.primary
         self.plugin = plugin
         self._moved_callback = moved_callback
-        self.path_policy = PathPolicy(config.root, is_protected=self.is_protected_config)
+        self.path_policy = PathPolicy(self.roots, is_protected=self.is_protected_config)
         self.mutations = FileMutationService()
         self.listings = ListingService(
-            root=config.root,
+            root=self.roots.primary,
             should_hide=self.should_hide_entry,
             classify=self.classify,
             sort_key=self.sort_key_for,
@@ -67,14 +70,21 @@ class FileService:
                 strict=False
             )
         )
-        self._search_service = SearchIndexService(
-            config.root,
-            cache_dir=cache_dir,
-            config_path=Path(configured_path) if configured_path else None,
-            on_upsert_hint=self._invalidate_listing_path,
-            on_remove_hint=self._invalidate_listing_logical,
-            on_move_hint=self._invalidate_listing_move,
-        )
+        # One metadata index per root: each stores paths relative to its own root,
+        # so a hint coming back from it is prefixed with the root's label.
+        self._search_services: Dict[Path, SearchIndexService] = {}
+        for label, root in self.roots.tiles():
+            prefix = (lambda rel, label=label: (label + "/" + rel) if rel else label) if self.roots.multi else (lambda rel: rel)
+            self._search_services[root] = SearchIndexService(
+                root,
+                cache_dir=cache_dir / hashlib.sha256(str(root).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+                if self.roots.multi else cache_dir,
+                config_path=Path(configured_path) if configured_path else None,
+                on_upsert_hint=self._invalidate_listing_path,
+                on_remove_hint=lambda rel, prefix=prefix: self._invalidate_listing_logical(prefix(rel)),
+                on_move_hint=lambda rel, new, prefix=prefix: self._invalidate_listing_move(prefix(rel), new),
+            )
+        self._search_service = self._search_services[self.roots.primary]
         # Compatibility aliases for existing diagnostics/tests. Search lifecycle
         # ownership remains inside SearchIndexService.
         self._search_database_path = self._search_service.database_path
@@ -110,18 +120,33 @@ class FileService:
         return self._search_service.ensure_index()
 
     def start_search_index(self, *, reconcile_interval_sec: float = 300.0) -> bool:
-        return self._search_service.start(
-            reconcile_interval_sec=reconcile_interval_sec
-        )
+        started = [svc.start(reconcile_interval_sec=reconcile_interval_sec)
+                   for svc in self._search_services.values()]
+        return any(started)
+
+    def _service_for_path(self, path: Path) -> Optional[SearchIndexService]:
+        found = self.roots.locate(Path(path).absolute())
+        return self._search_services.get(found[1]) if found else None
+
+    def _indexed_ready(self, path: Path) -> bool:
+        service = self._service_for_path(path)
+        return service is not None and service.index is not None and service.index.ready
+
+    def _service_for_logical(self, logical_path: str) -> tuple[Optional[SearchIndexService], str]:
+        """The index owning a logical path, and the path relative to that root."""
+        try:
+            root, rest = self.roots.root_for_parts(self.path_policy.logical_parts(logical_path))
+        except (InvalidPath, PermissionError):
+            return None, ""
+        return self._search_services.get(root), "/".join(rest)
 
     def _invalidate_listing_path(self, path: Path) -> None:
         self.listings.invalidate_path(path)
 
     def _invalidate_listing_logical(self, logical_path: str) -> None:
         try:
-            removed_path = self.cfg.root.joinpath(
-                *self.path_policy.logical_parts(logical_path)
-            )
+            root, rest = self.roots.root_for_parts(self.path_policy.logical_parts(logical_path))
+            removed_path = root.joinpath(*rest)
             self.listings.invalidate_path(removed_path)
         except (InvalidPath, PermissionError):
             self.listings.invalidate_all()
@@ -131,13 +156,26 @@ class FileService:
         self.listings.invalidate_path(new_path)
 
     def notify_search_upsert(self, path: Path) -> None:
-        self._search_service.notify_upsert(path)
+        service = self._service_for_path(path)
+        if service is not None:
+            service.notify_upsert(path)
 
     def notify_search_remove(self, logical_path: str) -> None:
-        self._search_service.notify_remove(logical_path)
+        service, rel = self._service_for_logical(logical_path)
+        if service is not None and rel:
+            service.notify_remove(rel)
 
     def notify_search_move(self, old_logical_path: str, new_path: Path) -> None:
-        self._search_service.notify_move(old_logical_path, new_path)
+        old_service, old_rel = self._service_for_logical(old_logical_path)
+        new_service = self._service_for_path(new_path)
+        if old_service is new_service:
+            if old_service is not None and old_rel:
+                old_service.notify_move(old_rel, new_path)
+            return
+        if old_service is not None and old_rel:
+            old_service.notify_remove(old_rel)          # moved to another root
+        if new_service is not None:
+            new_service.notify_upsert(new_path)
 
     def _notify_operation_move(self, old_logical_path: str, new_path: Path) -> None:
         """Publish a completed move to search and optional working-copy storage."""
@@ -146,7 +184,8 @@ class FileService:
             self._moved_callback(old_logical_path, self.rel_path_for_entry(new_path))
 
     def reconcile_search_index(self, *, cancel_event=None) -> ReconcileResult:
-        return self._search_service.reconcile(cancel_event=cancel_event)
+        results = [svc.reconcile(cancel_event=cancel_event) for svc in self._search_services.values()]
+        return results[0]
 
     def search_index_status(self) -> Dict[str, Any]:
         return self._search_service.status()
@@ -162,12 +201,12 @@ class FileService:
                     max_history=200,
                 )
                 executor = CopyOperationExecutor(
-                    self.cfg.root,
+                    self.roots.primary,
                     self.path_policy,
                     published_callback=self.notify_search_upsert,
                 )
                 move_executor = MoveOperationExecutor(
-                    self.cfg.root,
+                    self.roots.primary,
                     self.path_policy,
                     moved_callback=self._notify_operation_move,
                 )
@@ -223,6 +262,7 @@ class FileService:
             source_logicals.append(self.rel_path_for_entry(source))
 
         destination_path = self.safe_join_rel(str(destination or ""))
+        self.refuse_root_page(destination_path)
         if not destination_path.is_dir():
             raise BadRequest("destination is not a folder")
         destination_logical = self.rel_path_for_path(destination_path)
@@ -254,6 +294,7 @@ class FileService:
             source_logicals.append(self.rel_path_for_entry(source))
 
         destination_path = self.safe_join_rel(str(destination or ""))
+        self.refuse_root_page(destination_path)
         if not destination_path.is_dir():
             raise BadRequest("destination is not a folder")
         destination_logical = self.rel_path_for_path(destination_path)
@@ -311,7 +352,8 @@ class FileService:
                 if repository is not None:
                     repository.close()
             finally:
-                self._search_service.close()
+                for service in self._search_services.values():
+                    service.close()
 
     def plugin_config_path(self) -> Path:
         try:
@@ -342,7 +384,7 @@ class FileService:
         # A symlink entry is mutated as itself; only its parent is resolved.
         candidate = path.parent.resolve() / path.name if path.is_symlink() else path.resolve()
         cfg = Path(getattr(self.cfg, "config_path", config_file_default_path())).resolve()
-        if self.is_protected_config(candidate) or (candidate != self.cfg.root.resolve() and candidate in cfg.parents):
+        if self.is_protected_config(candidate) or (candidate not in self.roots.roots and candidate in cfg.parents):
             raise PermissionError("Lantern authentication configuration is local-only")
 
     def safe_join_rel(self, rel_path: str) -> Path:
@@ -380,7 +422,10 @@ class FileService:
 
     def is_root_entry(self, path: Path) -> bool:
         """True only for the real root, never for a symlink that points at it."""
-        return not path.is_symlink() and path.resolve(strict=False) == self.cfg.root.resolve(strict=False)
+        if path.is_symlink():
+            return False
+        at = path.resolve(strict=False)
+        return at in self.roots.roots or self.roots.is_virtual(at)
 
     def rel_path_for_path(self, path: Path) -> str:
         try:
@@ -441,8 +486,14 @@ class FileService:
         self.notify_search_upsert(target)
         return result
 
+    def refuse_root_page(self, path: Path) -> None:
+        """The page that lists the roots holds no files: nothing may be created or dropped there."""
+        if self.roots.is_virtual(Path(path).resolve(strict=False)):
+            raise BadRequest("Open one of the roots first; this page only lists them")
+
     def create_directory(self, parent: Path, name: str) -> Path:
         parent_path = self.ensure_under_root(parent)
+        self.refuse_root_page(parent_path)
         if not parent_path.is_dir():
             raise FileNotFoundError(parent_path)
         destination = self.destination_path(parent_path, name)
@@ -452,6 +503,7 @@ class FileService:
 
     def create_file(self, parent: Path, name: str) -> Path:
         parent_path = self.ensure_under_root(parent)
+        self.refuse_root_page(parent_path)
         if not parent_path.is_dir():
             raise FileNotFoundError(parent_path)
         destination = self.destination_path(parent_path, name)
@@ -551,6 +603,7 @@ class FileService:
     def resolve_destination_dir(self, data: Dict[str, Any], default: str = "") -> Path:
         rel = str(data.get("dest") if data.get("dest") is not None else data.get("dest_dir", default))
         dest = self.safe_join_rel(rel)
+        self.refuse_root_page(dest)
         if dest.exists() and not dest.is_dir():
             raise BadRequest("destination is not a folder")
         dest.mkdir(parents=True, exist_ok=True)
@@ -617,6 +670,7 @@ class FileService:
             path.unlink()
 
     def copy_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
+        self.refuse_root_page(dest_dir)
         self.protect_config_mutation(src)
         if self.is_special_file(src):
             return None
@@ -639,6 +693,7 @@ class FileService:
         return dest
 
     def move_item(self, src: Path, dest_dir: Path, *, name: Optional[str] = None, conflict: str = "rename") -> Optional[Path]:
+        self.refuse_root_page(dest_dir)
         old_logical = self.rel_path_for_entry(src)
         final_name = self.clean_component(name if name is not None else src.name)
         dest = self.conflict_target(dest_dir / final_name, conflict)
@@ -759,6 +814,7 @@ class FileService:
         return target
 
     def extract_archive(self, archive_path: Path, dest: Path, conflict: str = "rename") -> Dict[str, Any]:
+        self.refuse_root_page(dest)
         written = 0
         skipped = 0
         if zipfile.is_zipfile(archive_path):
@@ -942,7 +998,7 @@ class FileService:
 
     def entry_to_json(self, path: Path, dirent_name: str, st: os.stat_result, is_dir: bool, base_path: Optional[Path] = None) -> Dict[str, Any]:
         kind = self.classify(path, is_dir)
-        rel_item = os.path.relpath(path, self._root_resolved).replace(os.sep, "/")
+        rel_item = self.roots.logical(path)
         version = self.file_etag(path, st) if not is_dir and kind in ("image", "video") else ""
         thumb = f"/api/thumb?p={urllib.parse.quote(rel_item)}&v={version}" if version else ""
         raw_media_url = "/" + self.quote_path(rel_item) + "?v=" + version if kind == "image" else ""
@@ -1011,17 +1067,22 @@ class FileService:
         Missing or type-changed rows are repaired before a page is emitted so
         pagination never advances across rows removed during the same request.
         """
-        index = self.search_index
+        service = self._service_for_path(path)
+        if service is None:
+            return None                   # the root page has no index of its own
+        scope_root = service.root
+        index = service.index
         if index is None:
             # Persistent indexing is lazy: ordinary browsing should not hold an
             # idle SQLite handle. The first recursive search starts the crawler
             # and watcher, while this request safely falls back to the bounded
             # filesystem path until the initial generation is ready.
-            self.start_search_index()
-            index = self.search_index
+            service.start()
+            index = service.index
         if index is None or not index.ready:
             return None
-        scope_path = self.rel_path_for_path(path)
+        scope_path = self.path_policy.ensure_under_root(path).relative_to(scope_root).as_posix()
+        scope_path = "" if scope_path == "." else scope_path
         effective_hidden = self.cfg.show_hidden if show_hidden is None else bool(show_hidden)
         effective_system = self.cfg.show_system if show_system is None else bool(show_system)
         errors = 0
@@ -1039,7 +1100,7 @@ class FileService:
                     show_hidden=effective_hidden,
                     show_system=effective_system,
                 )
-                if page.total == 0 and self._search_service.refresh_scope_if_changed(path):
+                if page.total == 0 and service.refresh_scope_if_changed(path):
                     continue
                 stale: list[str] = []
                 changed: list[Path] = []
@@ -1048,7 +1109,7 @@ class FileService:
                     logical = str(item.get("logical_path") or "")
                     try:
                         parts = self.path_policy.logical_parts(logical)
-                        candidate = self.cfg.root.joinpath(*parts)
+                        candidate = scope_root.joinpath(*parts)
                         if candidate.is_symlink() or self.is_protected_config(candidate):
                             raise FileNotFoundError(logical)
                         stat_result = candidate.stat()
@@ -1084,7 +1145,7 @@ class FileService:
                 errors += len(stale) + len(changed)
             return None
         except Exception as exc:
-            self._search_service.record_error(exc)
+            service.record_error(exc)
             return None
 
     def list_directory_page(
@@ -1102,6 +1163,8 @@ class FileService:
         fresh: bool = False,
     ) -> DirectoryPage:
         resolved = self.ensure_under_root(path)
+        if self.roots.is_virtual(resolved):
+            return self._list_root_page(offset, limit, sort_mode, query, folders_first)
         if fresh:
             self.listings.invalidate_path(resolved)
         return self.listings.list_page(
@@ -1121,6 +1184,29 @@ class FileService:
                 media_filter=media_filter,
             )
         )
+
+    def _list_root_page(self, offset: int, limit: int, sort_mode: str, query: str,
+                        folders_first: Optional[bool]) -> DirectoryPage:
+        """The page above every root: one folder tile per served root."""
+        needle = str(query or "").strip().lower()
+        rows: List[Dict[str, Any]] = []
+        errors = 0
+        for label, root in self.roots.tiles():
+            if needle and needle not in label.lower():
+                continue
+            try:
+                row = self.entry_to_json(root, label, root.stat(), True)
+                row["fullPath"] = str(root)
+                rows.append(row)
+            except OSError:
+                errors += 1              # unavailable drive: its tile is left out, the others stay
+        mode = normalize_sort(sort_mode)
+        rows.sort(key=lambda r: r["name"].lower(), reverse=mode.endswith("desc"))
+        offset, limit = max(0, int(offset or 0)), max(20, min(int(limit or 220), 1000))
+        page = rows[offset:offset + limit]
+        return DirectoryPage(entries=page, next_offset=offset + len(page),
+                             has_more=offset + len(page) < len(rows), errors=errors,
+                             total=len(rows), generation=0, cache_hit=False, freshness="live")
 
     def list_entries_page(self, path: Path, offset: int, limit: int, sort_mode: str, query: str, folders_first: Optional[bool] = None, recursive_depth: Optional[int] = 0, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None, media_filter: str = "", fresh: bool = False) -> Tuple[List[Dict[str, Any]], int, bool, int, int]:
         offset = max(0, int(offset or 0))
@@ -1192,7 +1278,8 @@ class FileService:
             skip_heavy_dirs = set() if eff_show_hidden else {"node_modules", "__pycache__", ".git", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
             scanned_total = 0
             max_recursive_scan = 40000
-            stack: List[Tuple[Path, int]] = [(path, 0)]
+            stack: List[Tuple[Path, int]] = (
+                [(root, 0) for _label, root in self.roots.tiles()] if self.roots.is_virtual(path) else [(path, 0)])
             while stack and scanned_total < max_recursive_scan:
                 folder, depth = stack.pop()
                 try:
@@ -1214,7 +1301,8 @@ class FileService:
                     try:
                         is_dir = de.is_dir(follow_symlinks=False)
                         st = de.stat(follow_symlinks=False) if needs_stat else None
-                        rel_under_search = p.relative_to(path).as_posix()
+                        rel_under_search = (self.roots.logical(p) if self.roots.is_virtual(path)
+                                            else p.relative_to(path).as_posix())
                         maybe_add_row(p, name, is_dir, st, f"{name}\n{rel_under_search}")
                         if is_dir and (recursive_depth is None or depth < recursive_depth):
                             stack.append((p, depth + 1))
@@ -1250,7 +1338,7 @@ class FileService:
                 if st is None:
                     st = p.stat()
                 out.append(self.entry_to_json(p, name, st, is_dir, path if recursive_enabled else None))
-                if recursive_enabled and self.search_index is not None and self.search_index.ready:
+                if recursive_enabled and self._indexed_ready(path):
                     self.notify_search_upsert(p)
             except OSError:
                 errors += 1
@@ -1273,12 +1361,17 @@ class FileService:
 
     def list_tree_children(self, path: Path, *, max_children: int = 500, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None) -> Dict[str, Any]:
         """Return lazy-loadable child folders for Windows Explorer-style tree sidebar."""
-        root = self.cfg.root.resolve()
         resolved = path.resolve()
-        rel = resolved.relative_to(root).as_posix()
-        rel = "" if rel == "." else rel
+        rel = self.roots.logical(resolved)
+        root = self.roots.primary
         children: List[Dict[str, Any]] = []
         errors = 0
+        if self.roots.is_virtual(resolved):
+            for label, tile in self.roots.tiles():
+                children.append({"name": label, "rel": label, "href": "/" + self.quote_path(label) + "/",
+                                 "hasChildren": self._has_visible_subdir(tile, show_hidden=show_hidden, show_system=show_system)})
+            return {"ok": True, "path": "", "name": "Roots", "href": "/", "parent": "", "children": children,
+                    "total": len(children), "truncated": False, "errors": 0}
         try:
             with os.scandir(resolved) as it:
                 entries = list(it)
@@ -1327,24 +1420,26 @@ class FileService:
 
     def list_tree_with_ancestors(self, path: Path, *, max_children: int = 500, show_hidden: Optional[bool] = None, show_system: Optional[bool] = None) -> Dict[str, Any]:
         """Return tree nodes for root and every ancestor down to `path` in one round-trip."""
-        root = self.cfg.root.resolve()
         resolved = path.resolve()
-        rel = resolved.relative_to(root).as_posix()
-        rel = "" if rel == "." else rel
+        rel = self.roots.logical(resolved)
         parts = [p for p in rel.split("/") if p]
         nodes: Dict[str, Dict[str, Any]] = {}
+        root = self.roots.virtual if self.roots.multi else self.roots.primary
         acc = root
         nodes[""] = self.list_tree_children(acc, max_children=max_children, show_hidden=show_hidden, show_system=show_system)
         cur_rel = ""
         for part in parts:
-            acc = acc / part
+            if self.roots.multi and not cur_rel:
+                acc = self.roots.root_for_parts([part])[0]
+            else:
+                acc = acc / part
             cur_rel = f"{cur_rel}/{part}" if cur_rel else part
             if acc.is_dir():
                 nodes[cur_rel] = self.list_tree_children(acc, max_children=max_children, show_hidden=show_hidden, show_system=show_system)
         return {
             "ok": True,
-            "rootName": root.name or str(root),
-            "rootPath": str(root),
+            "rootName": "Roots" if self.roots.multi else (root.name or str(root)),
+            "rootPath": "" if self.roots.multi else str(root),
             "activePath": rel,
             "nodes": nodes,
         }

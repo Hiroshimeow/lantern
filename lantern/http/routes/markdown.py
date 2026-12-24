@@ -5,7 +5,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from lantern.md_editor import MarkdownEditorError, read_document as read_markdown_document, save_document as save_markdown_document, MAX_MARKDOWN_EDITOR_BYTES
+from lantern.md_editor import MarkdownEditorError, read_document as read_markdown_document, MAX_MARKDOWN_EDITOR_BYTES
 from lantern.working_copy import WorkingCopyError
 from lantern.live_markdown import LiveMarkdownStore
 
@@ -42,6 +42,7 @@ class MarkdownRoutes:
                 allow_concurrent=bool(data.get("allowConcurrent")),
                 user_draft=bool(data.get("userDraft")),
                 pane_instance_id=data.get("paneInstanceId"),
+                lock=bool(data.get("lock")),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -58,6 +59,7 @@ class MarkdownRoutes:
                 allow_concurrent=bool(data.get("allowConcurrent")),
                 user_draft=bool(data.get("userDraft")),
                 pane_instance_id=data.get("paneInstanceId"),
+                lock=bool(data.get("lock")),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -71,22 +73,8 @@ class MarkdownRoutes:
                 expect_hash=data.get("expectHash"),
                 expect_saved_version=data.get("expectSavedVersion"),
                 pane_instance_id=data.get("paneInstanceId"),
-            )
-            self.send_json(200, {"ok": True, **result})
-        except WorkingCopyError as exc:
-            self.send_json(exc.status, {"error": str(exc), **exc.details})
-
-    def api_work_accept_hunk(self) -> None:
-        data = self.read_json(max_bytes=MAX_MARKDOWN_EDITOR_BYTES * 5)
-        try:
-            result = self._work_store().accept_partial(
-                data.get("path"), data.get("content"),
-                expect_saved_version=data.get("expectSavedVersion"),
-                expect_current_version=data.get("expectCurrentVersion"),
-                next_real_content=data.get("nextRealContent"),
-                next_user_content=data.get("nextUserContent"),
-                expect_hash=data.get("expectHash"),
-                pane_instance_id=data.get("paneInstanceId"),
+                scope=data.get("scope"),
+                choices=data.get("choices"),
             )
             self.send_json(200, {"ok": True, **result})
         except WorkingCopyError as exc:
@@ -110,6 +98,63 @@ class MarkdownRoutes:
         try:
             result = self._work_store().list_versions(rel)
             self.send_json(200, {"ok": True, **result})
+        except WorkingCopyError as exc:
+            self.send_json(exc.status, {"error": str(exc), **exc.details})
+
+    def api_md_status(self, query: str) -> None:
+        """Dot per .md file of one folder: diff (red), new (green), clean (no dot).
+
+        Lazy and read-only: it never creates a baseline and reads nothing for
+        a file whose size and mtime are unchanged since the last answer.
+        """
+        qs = urllib.parse.parse_qs(query)
+        folder = qs.get("dir", [""])[0].strip().replace("\\", "/").strip("/")
+        try:
+            store = self._work_store()
+            base = store._real(folder)
+            store.roots.logical(base)
+            if not base.is_dir():
+                raise WorkingCopyError(404, "Folder not found")
+            names = []
+            requested = qs.get("name")
+            if requested is not None:
+                if len(requested) > 100:
+                    raise WorkingCopyError(400, "Too many Markdown status names")
+                for name in dict.fromkeys(requested):
+                    if not name or name in (".", "..") or "/" in name or "\\" in name:
+                        raise WorkingCopyError(400, "Invalid Markdown status name")
+                    item = base / name
+                    if (item.suffix.lower() in store.suffixes and not item.is_symlink()
+                            and item.is_file()):
+                        names.append((folder + "/" if folder else "") + name)
+            else:
+                with os.scandir(base) as entries:
+                    for entry in entries:
+                        if entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in store.suffixes:
+                            names.append((folder + "/" if folder else "") + entry.name)
+            self.send_json(200, {"ok": True, "dir": folder, "status": store.status_of(names)})
+        except ValueError:
+            self.send_json(403, {"error": "Folder escapes project root"})
+        except OSError:
+            self.send_json(403, {"error": "Folder cannot be read"})
+        except WorkingCopyError as exc:
+            self.send_json(exc.status, {"error": str(exc), **exc.details})
+
+    def api_md_cache(self) -> None:
+        """Snapshot: give every .md directly in a folder (or beside a file) a baseline, no age limit."""
+        data = self.read_json(max_bytes=64 * 1024)
+        target = str(data.get("path") or "").strip().replace("\\", "/").strip("/")
+        try:
+            store = self._work_store()
+            full = store._real(target)
+            logical = store.roots.logical(full)
+            if not full.exists():
+                raise WorkingCopyError(404, "Snapshot target not found")
+            folder = logical if full.is_dir() else (Path(logical).parent.as_posix() if logical else "")
+            folder = "" if folder == "." else folder
+            self.send_json(200, {"ok": True, "dir": folder, **store.cache_folder(folder, snapshot=True)})
+        except ValueError:
+            self.send_json(403, {"error": "Path escapes project root"})
         except WorkingCopyError as exc:
             self.send_json(exc.status, {"error": str(exc), **exc.details})
 
@@ -162,20 +207,9 @@ class MarkdownRoutes:
         return filtered
 
     def _compute_md_image_audit(self, target: Path) -> dict:
-        root = self.app.config.root.resolve()
+        root = self.app.files.roots.root_containing(target.resolve())
         md_dir = target.parent.resolve()
         text = target.read_text(encoding="utf-8", errors="replace")
-        try:
-            rel_doc = target.resolve().relative_to(root).as_posix()
-            if self.app.work is not None:
-                wstate = self.app.work.get(rel_doc)
-                if isinstance(wstate, dict) and isinstance(wstate.get("work"), dict):
-                    wcontent = wstate["work"].get("content")
-                    if isinstance(wcontent, str):
-                        text = wcontent
-        except Exception:
-            pass
-
         refs = self._extract_markdown_image_refs(text)
         missing: list[str] = []
         valid: list[str] = []
@@ -322,7 +356,7 @@ class MarkdownRoutes:
         target = self.app.files.safe_join("/" + self.app.files.quote_path(rel))
         if not target.is_file() or target.suffix.lower() not in {".md", ".markdown"}:
             self.send_json(404, {"error": "Markdown file not found"}); return
-        root = self.app.config.root.resolve()
+        root = self.app.files.roots.root_containing(target.resolve())
         md_dir = target.parent.resolve()
         try:
             audit = self._compute_md_image_audit(target)
@@ -402,27 +436,8 @@ class MarkdownRoutes:
         if not target.is_file() or target.suffix.lower() not in {".md", ".markdown"}:
             self.send_json(404, {"error": "Markdown file not found"}); return
         try:
-            body = self.app.plugin.render_markdown_draft(content, target, self.app.config.root)
+            mount_root, mount_prefix = self.app.files.roots.mount(target.resolve())
+            body = self.app.plugin.render_markdown_draft(content, target, mount_root, mount_prefix)
             self.send_json(200, {"ok": True, "html": body})
         except (ValueError, OSError) as exc:
             self.send_json(400, {"error": str(exc)})
-
-    def api_md_save(self) -> None:
-        data = self.read_json(max_bytes=MAX_MARKDOWN_EDITOR_BYTES * 5)
-        rel = data.get("path")
-        if not isinstance(rel, str) or not rel:
-            self.send_json(400, {"error": "Markdown path required"}); return
-        target = self.app.files.safe_join("/" + self.app.files.quote_path(rel))
-        try:
-            # Block section-editor saves while LanternBot is actively editing this file unless allowConcurrent.
-            state = self._work_store().get(rel)
-            if state.get("turnActive") and not bool(data.get("allowConcurrent")):
-                raise WorkingCopyError(409, "File is locked while LanternBot is editing it", reason="pi_turn")
-            result = save_markdown_document(target, data.get("content"), data.get("version"))
-            try:
-                self._work_store().record_version_if_changed(rel, target.read_bytes())
-            except Exception:
-                pass
-            self.send_json(200, {"ok": True, **result})
-        except (MarkdownEditorError, WorkingCopyError) as exc:
-            self.send_json(exc.status, {"error": str(exc), **exc.details})

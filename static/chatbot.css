@@ -2626,3 +2626,39 @@ body.lantern-chat-open:not(.lantern-chat-standalone) .status-bar {
     margin-right: 0;
   }
 }
+
+/* REG-LANBOT-PHONE-DENSE (owner 2026-12-24, "giao diện chật chội"): on a phone
+   the conversation gets the room. Slimmer header/sub-bar, no "Context is OFF"
+   strip (the Context: OFF button already says it), no drag handle, a prompt
+   box that starts at two lines and grows with its text, and messages that use
+   the full width (the "..." button only reserves its own corner). */
+@media (max-width: 640px) {
+  .lantern-chat-drawer .lc-header { height: 38px; padding: 0 4px 0 8px; gap: 4px; }
+  .lantern-chat-drawer .lc-header-actions { gap: 0; }
+  .lantern-chat-drawer .lc-header-actions .lc-icon-btn { min-width: 30px; padding: 0 4px; }
+  .lantern-chat-drawer .lc-subbar { padding: 2px 8px; }
+  .lantern-chat-drawer .lc-transcript { padding: 6px 6px 8px; gap: 8px; }
+  .lantern-chat-drawer .lc-msg { display: flow-root; padding: 6px 9px; border-radius: 10px; }
+  .lantern-chat-drawer .lc-msg:has(> .lc-msg-head:not(:empty))::before {
+    content: ""; float: right; width: 30px; height: 20px;
+  }
+  .lantern-chat-drawer .lc-msg-body p { margin: 0 0 6px; }
+  .lantern-chat-drawer .lc-msg-body p:last-child { margin-bottom: 0; }
+  .lantern-chat-drawer .lc-md-h { margin: 8px 0 4px; }
+  .lantern-chat-drawer .lc-md-table-scroll { margin: 6px 0; }
+  .lantern-chat-drawer .lc-md-table th,
+  .lantern-chat-drawer .lc-md-table td { padding: 4px 6px; }
+  .lantern-chat-drawer .lc-context-bar:has(> .lc-context-off:only-child) { display: none; }
+  .lantern-chat-drawer .lc-context-bar { padding: 4px 6px; min-height: 0; }
+  .lantern-chat-drawer .lc-input-resizer { display: none; }
+  .lantern-chat-drawer .lc-composer { padding: 6px 6px 6px; gap: 5px; }
+  .lantern-chat-drawer .lc-composer .lc-input {
+    field-sizing: content;
+    height: auto !important;
+    min-height: 44px;
+    max-height: 38dvh;
+    resize: none;
+    padding: 7px 9px;
+  }
+  .lantern-chat-drawer .lc-composer-foot .lc-model-pill { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

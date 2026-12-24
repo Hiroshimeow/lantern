@@ -415,14 +415,18 @@ class PanelRegressionsE2E(unittest.TestCase):
         p = self.page(); self.open_split(p)
         p.evaluate("() => window.navigateToFolder('sub-b')")
         p.wait_for_function("() => window.currentPath() === 'sub-b'")
-        for sel in ["#paneABackBtn", "#paneAForwardBtn", "#paneAUpBtn",
+        for sel in ["#paneAForwardBtn", "#paneAUpBtn",
                     "#paneAAddress", "#paneASort",
-                    "#splitPaneBackBtn", "#splitPaneUpBtn"]:
+                    "#splitPaneUpBtn"]:
             self.assertTrue(p.locator(sel).is_visible(), sel)
+        # Owner 2026-12-20: Back is the first tile of each pane's grid, not a toolbar button.
+        for sel in ["#paneABackBtn", "#paneAHeadBackBtn", "#splitPaneBackBtn", "#navBackBtn"]:
+            self.assertEqual(p.locator(sel).count(), 0, sel)
+        self.assertTrue(p.locator("#grid .card").first.evaluate("e => e.classList.contains('special-back')"))
         self.assertTrue(p.locator("#paneAUpBtn").is_enabled())
         p.locator("#paneAUpBtn").click()
         p.wait_for_function("() => window.currentPath() === ''")
-        p.locator("#paneABackBtn").click()
+        p.keyboard.press("Alt+ArrowLeft")  # same history step the old Back button took
         p.wait_for_function("() => window.currentPath() === 'sub-b'")
 
     def case_split_tree_visible_focused(self):

@@ -10,7 +10,9 @@ import os
 import sys
 import urllib.parse
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
+
+from ..roots import RootSet
 
 
 class InvalidPath(ValueError):
@@ -38,13 +40,14 @@ class PathPolicy:
 
     def __init__(
         self,
-        root: Path,
+        root: Union[Path, RootSet],
         *,
         platform: Optional[str] = None,
         is_protected: Optional[Callable[[Path], bool]] = None,
         internal_prefixes: tuple[str, ...] = _DEFAULT_INTERNAL_PREFIXES,
     ) -> None:
-        self.root = Path(root).resolve(strict=False)
+        self.roots = root if isinstance(root, RootSet) else RootSet([root])
+        self.root = self.roots.primary
         self.platform = self._normalize_platform(platform)
         self._is_protected = is_protected
         self._internal_prefixes = tuple(str(item) for item in internal_prefixes)
@@ -114,18 +117,19 @@ class PathPolicy:
         return self.from_logical_path(self.decode_url_path(url_path))
 
     def from_logical_path(self, logical_path: str) -> Path:
-        candidate = self.root.joinpath(*self.logical_parts(logical_path))
-        return self.ensure_under_root(candidate)
+        root, rest = self.roots.root_for_parts(self.logical_parts(logical_path))
+        resolved = self.ensure_under_root(root.joinpath(*rest))
+        if resolved != root and root not in resolved.parents:
+            raise PermissionError("path is outside its selected root")
+        return resolved
 
     def ensure_under_root(self, path: Path) -> Path:
         """Resolve symlinks and reject any path that escapes the configured root."""
         raw = str(path)
         self._reject_nul(raw)
         resolved = Path(path).resolve(strict=False)
-        try:
-            resolved.relative_to(self.root)
-        except ValueError as exc:
-            raise PermissionError("path is outside root") from exc
+        if not self.roots.contains(resolved):
+            raise PermissionError("path is outside root")
         if self._is_protected is not None and self._is_protected(resolved):
             raise PermissionError("Lantern configuration is local-only")
         return resolved
@@ -141,8 +145,10 @@ class PathPolicy:
         raw = str(path)
         self._reject_nul(raw)
         candidate = Path(path)
-        if not candidate.is_symlink() and candidate.resolve(strict=False) == self.root:
-            return self.root
+        if not candidate.is_symlink():
+            at = candidate.resolve(strict=False)
+            if at == self.root or at in self.roots.roots or self.roots.is_virtual(at):
+                return at
         parent = self.ensure_under_root(candidate.parent)
         entry = parent / candidate.name
         if self._is_protected is not None and not entry.is_symlink() and self._is_protected(entry):
@@ -151,17 +157,25 @@ class PathPolicy:
 
     def entry_from_logical_path(self, logical_path: str) -> Path:
         parts = self.logical_parts(logical_path)
-        if not parts:
-            return self.root
-        return self.ensure_entry_under_root(self.root.joinpath(*parts))
+        root, rest = self.roots.root_for_parts(parts)
+        if not rest:
+            return root
+        entry = self.ensure_entry_under_root(root.joinpath(*rest))
+        if entry != root and root not in entry.parents:
+            raise PermissionError("entry is outside its selected root")
+        return entry
 
     def entry_from_url_path(self, url_path: str) -> Path:
         return self.entry_from_logical_path(self.decode_url_path(url_path))
 
+    def _logical_of(self, resolved: Path) -> str:
+        try:
+            return self.roots.logical(resolved)
+        except ValueError as exc:
+            raise PermissionError("path is outside root") from exc
+
     def entry_relative_path(self, path: Path) -> str:
-        entry = self.ensure_entry_under_root(path)
-        rel = entry.relative_to(self.root).as_posix()
-        return "" if rel == "." else rel
+        return self._logical_of(self.ensure_entry_under_root(path))
 
     def entry_url_path(self, path: Path) -> str:
         rel = self.entry_relative_path(path)
@@ -169,9 +183,7 @@ class PathPolicy:
 
     def relative_path(self, path: Path) -> str:
         """Return a decoded logical path; outside-root paths are never guessed."""
-        resolved = self.ensure_under_root(path)
-        rel = resolved.relative_to(self.root).as_posix()
-        return "" if rel == "." else rel
+        return self._logical_of(self.ensure_under_root(path))
 
     @staticmethod
     def quote_logical_path(logical_path: str) -> str:

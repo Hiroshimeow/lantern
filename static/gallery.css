@@ -153,7 +153,6 @@ button, input, textarea, select { font: inherit; }
 .crumbs::-webkit-scrollbar { display: none; }
 .crumbs a { color: var(--text); padding: 4px 7px; border-radius: 7px; flex-shrink: 0; }
 .crumbs a:hover { background: rgba(255, 255, 255, 0.1); }
-.crumbs a.crumb-back { background: rgba(125, 180, 255, 0.14); color: #cfe3ff; font-weight: 700; }
 .crumbs .crumb-sep { color: #5f6c82; user-select: none; flex-shrink: 0; }
 .address-input { width: 100%; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
 
@@ -1949,7 +1948,6 @@ body:has(#mobileSearchBar:not(.hidden)) #mobileSearchBtn{display:none!important}
   /* Back / Forward / Up without another row: in front of the tabs. */
   body:not(.split-panes-open) .pane-head-nav{display:inline-flex;gap:4px;flex:0 0 auto}
   /* Owner 2026-12-20: Back lives in the row of tabs (its ← arrow), not in the breadcrumb. */
-  .crumbs a.crumb-back{display:none!important}
   .lantern-pane-head .pane-head-nav .btn,.lantern-pane-head .explorer-tab-action{min-width:44px!important;width:44px;min-height:44px!important;height:44px!important;padding:0!important}
   .pane-nav-row .pane-a-parent,.split-pane-head .pane-a-parent{display:none!important} /* the arrow stays */
   body.split-panes-open .pane-nav-row .btn,body.split-panes-open .split-pane-head .btn{width:44px;min-width:40px;height:44px;min-height:44px}
@@ -2156,3 +2154,10 @@ body.split-panes-open #subToolbar #panelSharedLabel { display: none; }
 .grid.view-details .group-head { display: block; flex: 0 0 auto; padding: 12px 10px 5px; color: var(--accent2); font-size: 13px; font-weight: 600; }
 
 .explorer-tabs-bar.drop-open-tab{outline:2px dashed var(--accent2,#7db4ff);outline-offset:-2px}
+
+/* Markdown status dot (top-right of a tile): red = has a diff, green = not cached yet. */
+.card:has(> .md-status-dot), .split-item:has(> .md-status-dot) { position: relative; }
+.md-status-dot { position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 2px rgba(10, 16, 26, .85); pointer-events: none; z-index: 3; }
+.md-status-dot.md-status-diff { background: #ef5350; }
+.md-status-dot.md-status-new { background: #4cd964; }
+.grid.view-details .md-status-dot, .split-pane-grid.view-details .md-status-dot { top: 50%; right: 8px; transform: translateY(-50%); }

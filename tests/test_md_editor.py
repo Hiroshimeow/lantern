@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 from lantern.md_editor import MarkdownEditorError, read_document, save_document, MAX_MARKDOWN_EDITOR_BYTES
@@ -118,13 +119,35 @@ class DocumentHttpTests(unittest.TestCase):
             return json.load(res)
 
     def save(self, path, content, version, origin=None):
-        data = json.dumps({"path": path, "content": content, "version": version}).encode()
+        pane = str(uuid.uuid4())
         headers = {"Content-Type": "application/json"}
         if origin:
             headers["Origin"] = origin
-        request = urllib.request.Request(self.base + "/api/md/save", data=data, method="POST", headers=headers)
-        with urllib.request.urlopen(request, timeout=4) as res:
-            return json.load(res)
+        def post(route, payload):
+            req = urllib.request.Request(self.base + route, method="POST", headers=headers,
+                                         data=json.dumps(dict(payload, paneInstanceId=pane)).encode())
+            with urllib.request.urlopen(req, timeout=4) as response:
+                return json.load(response)
+        staged = post("/api/work/write", {"path": path, "content": content,
+                                          "baseVersion": version, "userDraft": True})
+        return post("/api/work/save", {"path": path, "expectHash": staged["hash"]})
+
+    def test_direct_edit_uses_normal_markdown_editor_and_retired_route_is_absent(self):
+        with urllib.request.urlopen(self.base + "/readme.md?edit=1", timeout=4) as response:
+            page = response.read().decode("utf-8")
+        self.assertIn("/static/markdown_visual_shell.js", page)
+        self.assertIn('data-action="mode-source"', page)
+        self.assertNotIn('id="editarea"', page)
+        old = self.get("readme.md")
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            req = urllib.request.Request(self.base + "/api/md/save", method="POST",
+                                         headers={"Content-Type":"application/json"},
+                                         data=json.dumps({"path":"readme.md","version":old["version"],
+                                                          "content":"must not write"}).encode())
+            urllib.request.urlopen(req, timeout=4)
+        self.assertEqual(caught.exception.code, 404)
+        caught.exception.close()
+        self.assertEqual(self.get("readme.md")["content"], old["content"])
 
     def test_two_lan_clients_cannot_silently_overwrite(self):
         a = self.get("readme.md")

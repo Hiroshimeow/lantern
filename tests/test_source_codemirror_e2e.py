@@ -121,7 +121,7 @@ class SourceCodeMirrorE2E(unittest.TestCase):
             editor = page.get_by_role("textbox", name="Markdown source")
             editor.wait_for(timeout=12000)
             state = page.evaluate(
-                "async() => (await (await fetch('/api/work?p=patch-source.md')).json())"
+                "async() => (await (await fetch('/api/work?p=patch-source.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())"
             )
             temp = Path(state["tempPath"])
             self.assertEqual(temp.read_bytes(), before)
@@ -165,7 +165,7 @@ class SourceCodeMirrorE2E(unittest.TestCase):
             page.get_by_role("button", name="Source", exact=True).click()
             page.get_by_role("textbox", name="Markdown source").wait_for(timeout=12000)
             state = page.evaluate(
-                "async() => (await (await fetch('/api/work?p=external-source.md')).json())"
+                "async() => (await (await fetch('/api/work?p=external-source.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())"
             )
             temp = Path(state["tempPath"])
             accepted = temp.read_bytes()
@@ -214,7 +214,7 @@ class SourceCodeMirrorE2E(unittest.TestCase):
                 page.get_by_role("button", name="Source", exact=True).click()
                 page.get_by_role("textbox", name="Markdown source").wait_for(timeout=12000)
             state = a.evaluate(
-                "async() => (await (await fetch('/api/work?p=source-stale.md')).json())"
+                "async() => (await (await fetch('/api/work?p=source-stale.md&paneInstanceId=11111111-1111-4111-8111-111111111111')).json())"
             )
             temp = Path(state["tempPath"])
             accepted = temp.read_bytes()

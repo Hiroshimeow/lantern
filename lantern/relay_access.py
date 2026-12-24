@@ -269,8 +269,8 @@ def _clamp_int(value: Any, default: int, lo: int, hi: int) -> int:
 _WRITE_POST_ROUTES = frozenset({
     "/api/upload", "/api/upload/chunk", "/api/upload/complete", "/api/upload/abort",
     "/api/image/overwrite", "/api/image/undo", "/api/save", "/api/work/write",
-    "/api/work/patch", "/api/work/save", "/api/work/accept-hunk",
-    "/api/work/discard", "/api/md/save", "/api/md/versions/restore",
+    "/api/work/patch", "/api/work/save",
+    "/api/work/discard", "/api/md/versions/restore", "/api/md/cache",
     "/api/md/image-audit/move-to-old", "/api/mkdir", "/api/newfile",
     "/api/rename", "/api/operations/copy", "/api/operations/move",
     "/api/operations/pause", "/api/operations/resume", "/api/operations/cancel",
@@ -281,7 +281,7 @@ _WRITE_POST_ROUTES = frozenset({
 _READ_GET_ROUTES = frozenset({
     "/api/info", "/api/list", "/api/tree", "/api/properties", "/api/operations",
     "/api/image/version", "/api/thumb", "/api/folder_preview", "/api/video_info",
-    "/api/subtitle", "/api/work", "/api/md/document", "/api/md/versions",
+    "/api/subtitle", "/api/work", "/api/md/document", "/api/md/versions", "/api/md/status",
     "/api/md/image-audit", "/api/plugin/info", "/api/plugin/preview",
     "/api/preview", "/api/search",
     "/api/machines",  # dashboard list (public fields only, never tokens)

@@ -112,6 +112,45 @@ class PanelFileTabsE2E(unittest.TestCase):
         self.assertTrue(page.locator("#grid").is_visible(), "the folder listing comes back")
         self.assertEqual(page.errors, [])
 
+    def test_reg_close_clean_tab_while_previous_editor_navigation_is_pending(self):
+        page = self.page()
+        self.open_file(page, "tabs-one.txt")
+        editor = "#paneAContainer .panel-content iframe"
+        ready = "(v) => document.querySelector('#paneAContainer .panel-content iframe')?.contentDocument?.getElementById('editarea')?.value === v"
+        page.wait_for_function(ready, arg="one\n")
+        self.open_file(page, "tabs-two.txt")
+        page.wait_for_function(ready, arg="two\n")
+        target = "**/tabs-one.txt?edit=1&embedded=1"
+        held = []
+        def hold(route):
+            held.append(route)
+        page.route(target, hold)
+        try:
+            page.locator(f'{CHIPS_A}:has-text("tabs-two.txt") .panel-file-tab-close').click()
+            self.assertEqual(self.active_label(page), "tabs-one.txt")
+            # Playwright dispatches the held navigation while the old document remains.
+            page.wait_for_function("(sel) => document.querySelector(sel)?.dataset.src.includes('tabs-one.txt')", arg=editor)
+            page.locator(f'{CHIPS_A}:has-text("tabs-one.txt") .panel-file-tab-main').click(button="middle")
+            state = page.evaluate("""(sel) => {
+                const frame = document.querySelector(sel), doc = frame?.contentDocument;
+                return {src:frame?.dataset.src, loadedSrc:frame?.dataset.loadedSrc,
+                    url:doc?.URL, text:doc?.getElementById('editarea')?.value,
+                    prompt:document.querySelector('dialog.ask-dialog')?.textContent};
+            }""", editor)
+            self.assertTrue(held, {"navigation_not_intercepted":state})
+            self.assertEqual(self.labels(page), [], state)
+            self.assertTrue(page.locator("#grid").is_visible(), state)
+            self.assertEqual(page.locator("dialog.ask-dialog").count(), 0, state)
+            self.assertEqual((self.root/"tabs-one.txt").read_text(), "one\n")
+            self.assertEqual((self.root/"tabs-two.txt").read_text(), "two\n")
+            self.assertEqual(page.errors, [])
+            self.assertEqual(page.native, [])
+        finally:
+            for route in held:
+                try: route.continue_()
+                except Exception: pass
+            page.unroute(target, hold)
+
     def test_reg_unsaved_text_survives_a_swap_and_is_asked_before_it_closes(self):
         page = self.page()
         self.open_file(page, "tabs-one.txt")

@@ -147,7 +147,7 @@ class MarkdownSourceMappingProofE2E(unittest.TestCase):
         try:
             page.goto(self.base + "/api/plugin/preview?p=" + name, wait_until="domcontentloaded")
             state = page.evaluate(
-                """name => fetch('/api/work?p=' + encodeURIComponent(name))
+                """name => fetch('/api/work?p=' + encodeURIComponent(name) + '&paneInstanceId=11111111-1111-4111-8111-111111111111')
                    .then(response => response.json())""",
                 name,
             )

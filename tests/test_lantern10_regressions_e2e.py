@@ -544,25 +544,32 @@ class Lantern10RegressionsE2E(unittest.TestCase):
         fr.wait_for_function(
             "() => document.body.textContent.includes('CARETAFTER')", timeout=10000)
 
-    # Audit partial: split editor+preview real panel E2E (E || P)
+    # Audit partial: split editor+preview inside ONE pane (E || P)
+    # Owner decision (Dec 2026): E || P splits the single Markdown pane (Preview left, Source
+    # right) with Swap and Close always visible; it never opens a second gallery pane.
     def test_reg_editor_preview_split_panels(self):
         p = self.page()
         self.open_md(p, "ep.md")
-        # The toolbar button was removed; the editor+preview split stays reachable through openMarkdown.
         p.evaluate("() => LanternPanes.openMarkdown('ep.md', 'editor-preview')")
-        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open", timeout=15000)
-        p.wait_for_timeout(2500)
-        frames = [f for f in p.frames if f != p.main_frame]
-        self.assertGreaterEqual(len(frames), 2, "editor + preview = two panel frames")
-        texts = []
-        for f in frames[:2]:
-            try: texts.append(f.evaluate("() => document.body.innerText.slice(0, 400)"))
-            except Exception: texts.append("")
-        joined = " ".join(texts)
-        self.assertIn("EP", joined)
-        has_editor = any("md-docx" in (f.evaluate(
-            "() => document.body.innerHTML.slice(0, 20000)") or "") for f in frames[:2])
-        self.assertTrue(has_editor, "one panel must be the visual editor")
+        p.wait_for_function(
+            "() => [...document.querySelectorAll('.panel-content iframe')].some(f => f.contentDocument?.querySelector('.content.md-split-active'))",
+            timeout=15000)
+        p.wait_for_timeout(1500)
+        self.assertFalse(p.evaluate("() => window.LanternSplitPanes.snapshot().open"),
+                         "E || P must not open a second gallery pane")
+        frame = [f for f in p.frames if f != p.main_frame][0]
+        info = frame.evaluate("""() => ({
+          swap: document.querySelector('.content').dataset.splitSwap,
+          preview: document.querySelector('.md-preview').getBoundingClientRect().left,
+          source: document.querySelector('.cm-editor').getBoundingClientRect().left,
+          swapBtn: !!document.getElementById('mdSplitSwapBtn'), closeBtn: !!document.getElementById('mdSplitCloseBtn')})""")
+        self.assertTrue(info["swapBtn"] and info["closeBtn"], info)
+        self.assertLess(info["preview"], info["source"], "Preview left, Source right")
+        frame.locator("#mdSplitSwapBtn").click()
+        self.assertEqual(frame.evaluate("() => document.querySelector('.content').dataset.splitSwap"), "false")
+        frame.locator("#mdSplitCloseBtn").click()
+        p.wait_for_function(
+            "() => ![...document.querySelectorAll('.panel-content iframe')].some(f => f.contentDocument?.querySelector('.content.md-split-active'))")
 
     # Audit partial: two MD side by side, full info (not width only)
     def test_reg_two_md_full_info(self):

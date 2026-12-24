@@ -116,7 +116,7 @@ class ChatbotRoutes:
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="robots" content="noindex,nofollow">
 <title>{esc(title)}</title>
 <link rel="stylesheet" href="/static/chatbot.css">
@@ -167,6 +167,7 @@ class ChatbotRoutes:
   }};
 </script>
 <script src="/static/gallery_dialogs.js"></script>
+<script src="/static/markdown_draft_diff.js"></script>
 <script src="/static/chatbot.js"></script>
 </body>
 </html>"""

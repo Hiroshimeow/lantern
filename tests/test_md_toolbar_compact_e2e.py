@@ -2,7 +2,7 @@
 
 Row 1 (always): Folder, file, Preview/Edit/Source, Lock, Save, Terminal, Version, Image, Wrap.
 Row 2 (formatting): Edit mode only; hides while scrolling down, returns on a small scroll up.
-Removed: Change nav, Other panel, E || P, Download; the duplicate-tab button in both panes.
+Removed: Change nav, Other panel, Download; the duplicate-tab button in both panes.
 Run: LANTERN_E2E=1 python -m unittest tests.test_md_toolbar_compact_e2e -v
 Mutations only inside the temp fixture root.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 import os, socket, subprocess, sys, tempfile, time, unittest, urllib.request
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
-REMOVED = ("↑ Change", "↓ Change", "Other panel", "E ∥ P", "Download")
+REMOVED = ("↑ Change", "↓ Change", "Other panel", "Download")
 
 
 def long_doc(title):
@@ -73,9 +73,27 @@ class MdToolbarCompactE2E(unittest.TestCase):
         p.wait_for_timeout(600)
         return fl
 
+    def test_reg_ep_request_targets_new_file_not_outgoing_iframe(self):
+        p = self.page()
+        first = self.open_md(p, "one.md")
+        first.locator("article.md-preview").wait_for(state="visible")
+        # The application's open action in an occupied panel switches document.
+        p.evaluate("() => LanternPanes.openMarkdown('two.md','editor-preview')")
+        frame = p.frame_locator("#paneAContainer .panel-content iframe")
+        p.wait_for_function("""() => {
+          const f=document.querySelector('#paneAContainer .panel-content iframe');
+          return f && new URL(f.contentWindow.location.href).searchParams.get('p') === 'two.md';
+        }""")
+        frame.locator(".content.md-split-active").wait_for(state="visible")
+        self.assertFalse(p.evaluate("() => window.LanternSplitPanes.snapshot().open"))
+        frame.locator("#mdSplitCloseBtn").click()
+        frame.locator(".content.md-split-active").wait_for(state="hidden")
+
     def frame_of(self, p, panel="A"):
-        frames = [f for f in p.frames if f != p.main_frame]
-        return frames[0] if panel == "A" else frames[-1]
+        host = "#paneAContainer" if panel == "A" else "#splitPaneB"
+        frame = p.locator(f"{host} .panel-content:not([hidden]) iframe").element_handle().content_frame()
+        self.assertIsNotNone(frame)
+        return frame
 
     def visible_labels(self, p):
         return p.evaluate("""() => [...document.querySelectorAll('#panelSharedToolbar button')]
@@ -109,10 +127,46 @@ class MdToolbarCompactE2E(unittest.TestCase):
             texts = self.visible_labels(p)
             for bad in REMOVED:
                 self.assertFalse(any(bad in t for t in texts), f"{bad!r} still in toolbar ({mode}): {texts}")
-        # The programmatic editor+preview split stays available.
-        p.evaluate("() => LanternPanes.openMarkdown('one.md', 'editor-preview')")
-        p.wait_for_function("() => window.LanternSplitPanes.snapshot().open", timeout=15000)
-        p.wait_for_function("() => document.querySelectorAll('.panel-content iframe').length >= 2")
+        # The editor+preview split stays available; since the owner's Dec 2026 decision it splits
+        # the one pane (Preview | Source) instead of opening a second gallery pane.
+        p.locator("[data-shared-md-split]").click()
+        p.wait_for_function(
+            "() => [...document.querySelectorAll('.panel-content iframe')].some(f => f.contentDocument?.querySelector('.content.md-split-active'))",
+            timeout=15000)
+        self.assertFalse(p.evaluate("() => window.LanternSplitPanes.snapshot().open"))
+
+    def test_reg_ep_real_button_swap_close_in_one_pane(self):
+        # REG-EP-ONE-PANE: exercise the user-visible entry and controls.
+        for w in (1400, 900, 390):
+            p = self.page(w=w,h=900)
+            frame = self.open_md(p)
+            p.locator("[data-shared-md-split]").click()
+            content = frame.locator(".content.md-split-active")
+            content.wait_for(state="visible")
+            frame.locator('[data-pane-role="primary"] .cm-editor:visible').wait_for()
+            frame.locator('article.md-preview[data-pane-role="secondary"]:visible').wait_for()
+            self.assertEqual(content.get_attribute("data-split-swap"), "true")
+            self.assertFalse(p.evaluate("() => window.LanternSplitPanes.snapshot().open"))
+            self.assertEqual(p.locator(".panel-content:not([hidden]) iframe").count(), 1)
+            primary = frame.locator('[data-pane-role="primary"]:visible')
+            secondary = frame.locator('[data-pane-role="secondary"]:visible')
+            self.assertLess(secondary.bounding_box()["x"], primary.bounding_box()["x"])
+            swap = frame.locator("#mdSplitSwapBtn")
+            close = frame.locator("#mdSplitCloseBtn")
+            self.assertTrue(swap.is_visible() and close.is_visible())
+            out = os.environ.get("LANTERN_TOOLBAR_SHOTS")
+            if out:
+                Path(out).mkdir(parents=True, exist_ok=True)
+                p.screenshot(path=str(Path(out) / f"ep-{w}.png"))
+            swap.click()
+            self.assertEqual(content.get_attribute("data-split-swap"), "false")
+            self.assertLess(primary.bounding_box()["x"], secondary.bounding_box()["x"])
+            if out:
+                p.screenshot(path=str(Path(out) / f"ep-swapped-{w}.png"))
+            close.click()
+            content.wait_for(state="detached")
+            self.assertFalse(p.evaluate("() => window.LanternSplitPanes.snapshot().open"))
+            self.assertEqual(p.locator(".panel-content:not([hidden]) iframe").count(), 1)
 
     # REG-MD-TOOLBAR-TAB-ADD
     def test_reg_one_tab_add_button_per_pane(self):
@@ -204,6 +258,32 @@ class MdToolbarCompactE2E(unittest.TestCase):
         self.wheel_over_frame(p, -4000)
         self.wait_row2(p, True)
 
+    def test_reg_format_row_returns_on_real_up_wheel_after_layout_resets_top(self):
+        p = self.page()
+        self.open_md(p, mode="visual")
+        self.wait_row2(p, True)
+        # Reproduce the observed iframe relayout: the scroll is reset as the
+        # toolbar collapses, before its ignore window has expired.
+        p.evaluate("""() => {
+          const r = document.getElementById('panelSharedFormatRow');
+          const frame = document.querySelector('#paneAContainer .panel-content iframe');
+          const observer = new MutationObserver(() => {
+            if (!r.classList.contains('is-collapsed')) return;
+            observer.disconnect();
+            frame.contentWindow.scrollTo(0, 0);
+          });
+          observer.observe(r, {attributes: true, attributeFilter: ['class']});
+        }""")
+        self.wheel_over_frame(p, 300)
+        self.wait_row2(p, False)
+        p.wait_for_function("""() => {
+          const frame = document.querySelector('#paneAContainer .panel-content iframe');
+          return frame.contentDocument.scrollingElement.scrollTop <= 4;
+        }""")
+        self.assertFalse(self.row2_state(p)["visible"])
+        self.wheel_over_frame(p, -40)
+        self.wait_row2(p, True)
+
     # REG-MD-TOOLBAR-NO-OSCILLATION
     def test_reg_format_row_does_not_oscillate_at_document_bottom(self):
         p = self.page(); self.open_md(p, mode="visual")
@@ -245,12 +325,11 @@ class MdToolbarCompactE2E(unittest.TestCase):
         b = p.locator(sel).bounding_box()
         return b["x"] + b["width"] / 2, b["y"] + 60
 
-    # REG-MD-TOOLBAR-IMAGES: uses the real iframe interface; skipped when it is absent.
+    # REG-MD-TOOLBAR-IMAGES: wait for the real toolbar interface; fail if it never mounts.
     def test_reg_image_button_reports_state(self):
         p = self.page(); self.open_md(p)
         fr = self.frame_of(p)
-        if not fr.evaluate("() => typeof window.__lanternMdVisual?.toolbarState === 'function'"):
-            self.skipTest("iframe toolbar interface (toolbarState) not present in this checkout")
+        fr.wait_for_function("() => typeof window.__lanternMdVisual?.toolbarState === 'function'")
         p.wait_for_function("() => /\\u{1F5BC}/u.test(document.querySelector('[data-shared-md-images]')?.textContent || '')")
         btn = p.locator("#panelSharedToolbar [data-shared-md-images]")
         self.assertTrue(btn.is_visible())
@@ -260,8 +339,7 @@ class MdToolbarCompactE2E(unittest.TestCase):
     def test_reg_version_and_image_popovers_open_under_their_buttons(self):
         p = self.page(); self.open_md(p)
         fr = self.frame_of(p)
-        if not fr.evaluate("() => typeof window.__lanternMdVisual?.toggleToolPopover === 'function'"):
-            self.skipTest("iframe toggleToolPopover interface not present in this checkout")
+        fr.wait_for_function("() => typeof window.__lanternMdVisual?.toggleToolPopover === 'function'")
         for sel in ("[data-shared-tool-pop='version']", "[data-shared-tool-pop='images']"):
             btn = p.locator("#panelSharedToolbar " + sel)
             btn.click()

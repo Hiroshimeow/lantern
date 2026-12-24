@@ -438,11 +438,6 @@
     const clean = String(relPath || '').replace(/^\/+|\/+$/g, '');
     const parts = clean ? clean.split('/') : [];
     const html = [];
-    if (parts.length) {
-      const parentRel = parts.slice(0, -1).join('/');
-      const parentHref = parentRel ? '/' + enc(parentRel) + '/' : '/';
-      html.push(`<a class="crumb-back" data-action="back" data-rel="${escHtml(parentRel)}" href="${parentHref}">↩ Back</a>`);
-    }
     html.push(`<a data-rel="" href="/">Root</a>`);
     const acc = [];
     for (const part of parts) {
@@ -456,11 +451,9 @@
   }
 
   function updateNavButtons() {
-    const backBtn = $('#navBackBtn');
     const fwdBtn = $('#navFwdBtn');
     const upBtn = $('#navUpBtn');
     const files = window.LanternPanes;
-    if (backBtn) backBtn.disabled = state.navIndex <= 0 && !files?.fileShowing?.('A');
     if (fwdBtn) fwdBtn.disabled = state.navIndex >= state.navHistory.length - 1 && !files?.canReopenFile?.('A');
     if (upBtn) upBtn.disabled = !currentPath();
     files?.syncPaneANav?.();
@@ -640,6 +633,12 @@
     const targetIdx = state.navIndex + 1;
     const target = state.navHistory[targetIdx];
     void navigateToFolder(target, { skipHistory: true, commitNavIndex: targetIdx });
+  }
+
+  // The Back tile steps back through this pane's history; with no history it goes up one folder.
+  function navBackFromTile() {
+    if (window.LanternPanes?.fileShowing?.('A') || state.navIndex > 0) navHistoryBack();
+    else navParentFolder();
   }
 
   function navParentFolder() {
@@ -976,10 +975,14 @@
     return `<div class="list-head"><span></span><button onclick="sortByHeader('name'${p})">Name${sortArrow('name', sort)}</button><button class="col-mtime" onclick="sortByHeader('mtime'${p})">Date modified${sortArrow('mtime', sort)}</button><button class="col-type" onclick="sortByHeader('type'${p})">Type${sortArrow('type', sort)}</button><button class="col-size" onclick="sortByHeader('size'${p})">Size${sortArrow('size', sort)}</button></div>`;
   }
 
+  // Back is the first tile of every folder (same card as a folder), hidden at the root.
+  // One delegated click handler on the grid runs it; there is no inline onclick.
+  function backTileHTML() {
+    return `<article class="card special-back" data-name=".." data-action="back-tile" role="button" tabindex="0" aria-label="Back"><div class="card-main"><div class="thumbwrap"><span class="fileicon">${window.LanternIcons.html({ special: 'back' })}</span></div><div class="meta"><div class="name">Back</div><div class="sub">Previous folder</div></div><div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>`;
+  }
+
   function cardHTML(it) {
-    if (it.special === 'back') {
-      return `<article class="card special-back" data-name=".."><div class="card-main" onclick="navParentFolder()"><div class="thumbwrap"><span class="fileicon">${window.LanternIcons.html(it)}</span></div><div class="meta"><div class="name">.. (Parent folder)</div><div class="sub">Up</div></div><div class="detail-col col-mtime"></div><div class="detail-col col-type">Folder</div><div class="detail-col col-size"></div></div></article>`;
-    }
+    if (it.special === 'back') return backTileHTML();
     const rel = it.rel || '';
     const isDir = it.is_dir ? '1' : '0';
     const kind = it.kind || 'other';
@@ -1044,19 +1047,19 @@
         updateSelectionUI();
         return;
       }
-      grid.innerHTML = `<div class="empty"><div><div style="font-size:38px;margin-bottom:8px">📂</div><b>${escHtml(t('emptyFolder'))}</b><div class="sub" style="margin-top:4px">${escHtml(t('emptyDropHint'))}</div></div></div>`;
+      grid.innerHTML = (currentPath() ? backTileHTML() : '') + `<div class="empty"><div><div style="font-size:38px;margin-bottom:8px">📂</div><b>${escHtml(t('emptyFolder'))}</b><div class="sub" style="margin-top:4px">${escHtml(t('emptyDropHint'))}</div></div></div>`;
       ensureLoader();
       updateSelectionUI();
       return;
     }
     const signature = renderSignature(visibleList);
-    if (signature !== lastRenderSignature || !grid.querySelector('.card')) {
+    if (signature !== lastRenderSignature || !grid.querySelector('.card[data-rel]')) {
       lastRenderSignature = signature;
       const token = ++renderChunkToken;
       // Sync render up to 1000 cards (scroll-restore/selection read the
       // DOM immediately); chunk only huge restores to avoid one long task.
       const CHUNK = visibleList.length;
-      grid.innerHTML = listHeaderHTML() + rowsHTML(visibleList.slice(0, CHUNK));
+      grid.innerHTML = listHeaderHTML() + (currentPath() ? backTileHTML() : '') + rowsHTML(visibleList.slice(0, CHUNK));
       if (visibleList.length > CHUNK) {
         let at = CHUNK;
         const step = () => {
@@ -1079,6 +1082,7 @@
     updateSelectionUI();
     setupFolderPreviews();
     wireGridCardDropTargets();
+    window.LanternMdStatus?.refresh?.(grid, currentPath(), '.card[data-rel]');
   }
 
   function appendRender(newItems) {
@@ -1086,7 +1090,7 @@
     const old = $('#loader');
     if (old) old.remove();
     const added = newItems || [];
-    if (!grid.querySelector('.list-head')) grid.innerHTML = listHeaderHTML();
+    if (!grid.querySelector('.list-head')) grid.innerHTML = listHeaderHTML() + (currentPath() ? backTileHTML() : '');
     if (added.length) grid.insertAdjacentHTML('beforeend', rowsHTML(added, lastGroup()));
     lastRenderSignature = renderSignature(getVisibleItems());
     ensureLoader();
@@ -1094,6 +1098,7 @@
     updateSelectionUI();
     setupFolderPreviews();
     wireGridCardDropTargets();
+    window.LanternMdStatus?.refresh?.(grid, currentPath(), '.card[data-rel]');
   }
 
   let listWork = null;
@@ -1246,7 +1251,7 @@
       // REG-SEARCH-MODE / REG-DIFF-NO-FLICKER: a search refresh keeps the
       // current listing on screen until results land (no blank flicker,
       // no full rescan flash per keystroke).
-      if (!grid.querySelector('.card')) {
+      if (!grid.querySelector('.card[data-rel]')) {
         grid.innerHTML = `<div class="loader" role="status">${escHtml(t('loading'))}</div>`;
       }
     }
@@ -1956,6 +1961,7 @@
     show('share', n === 1);
     show('properties', n <= 1);
     show('favorite', n === 1);
+    show('snapshot', isDirectory || Boolean(isFile && /\.(md|markdown)$/i.test(one.dataset.rel || '')));
     show('delete', n >= 1);
     m.classList.remove('hidden');
     positionMenuInViewport(m, ev.clientX, ev.clientY);
@@ -1973,13 +1979,14 @@
     ctxTriggerEl = ev.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
     const m = $('#ctxMenu');
     if (!m) return;
-    ['selectAll', 'clearSel', 'openOtherPane', 'preview', 'edit', 'rename', 'download', 'copy', 'cut', 'move', 'duplicate', 'batch', 'archive', 'extract', 'share', 'delete'].forEach(a => m.querySelector(`[data-act="${a}"]`)?.classList.add('hidden'));
+    ['selectAll', 'clearSel', 'openOtherPane', 'preview', 'edit', 'rename', 'download', 'copy', 'cut', 'move', 'duplicate', 'batch', 'archive', 'extract', 'share', 'delete', 'snapshot'].forEach(a => m.querySelector(`[data-act="${a}"]`)?.classList.add('hidden'));
     m.querySelector('[data-act="open"]')?.classList.remove('hidden');
     m.querySelector('[data-act="openTab"]')?.classList.remove('hidden');
     m.querySelector('[data-act="openOtherPane"]')?.classList.remove('hidden');
     m.querySelector('[data-act="paste"]')?.classList.toggle('hidden', !(state.clipboard && state.clipboard.paths.length));
     m.querySelector('[data-act="properties"]')?.classList.remove('hidden');
     m.querySelector('[data-act="favorite"]')?.classList.remove('hidden');
+    m.querySelector('[data-act="snapshot"]')?.classList.remove('hidden');
     m.classList.remove('hidden');
     positionMenuInViewport(m, ev.clientX, ev.clientY);
     focusFirstMenuItem(m);
@@ -2026,6 +2033,7 @@
       else if (act === 'paste') void pasteClipboard(treeTarget);
       else if (act === 'properties') void openPropertiesModal(treeTarget);
       else if (act === 'favorite') window.LanternFavorites?.toggle?.(treeTarget, {kind:'folder'});
+      else if (act === 'snapshot') void snapshotMarkdown(treeTarget);
       return;
     }
     const rel = focusedSelection()[0];
@@ -2048,7 +2056,23 @@
     else if (act === 'share') void shareOne();
     else if (act === 'properties') void openPropertiesModal();
     else if (act === 'favorite' && rel) window.LanternFavorites?.toggle?.(rel, {kind: card?.dataset.isdir === '1' ? 'folder' : 'file'});
+    else if (act === 'snapshot' && rel) void snapshotMarkdown(rel);
     else if (act === 'delete') void deleteSel();
+  }
+
+  // Right-click a folder or a Markdown file > Snapshot: every .md directly in that folder gets an
+  // accepted baseline (newest 50, no age limit, never overwriting an existing baseline).
+  async function snapshotMarkdown(rel) {
+    try {
+      const r = await api('/api/md/cache', { path: rel });
+      toast(`Snapshot: ${r.created} cached, ${r.existing} already cached`
+        + (r.skippedOverLimit ? `, ${r.skippedOverLimit} over the 50-file limit skipped` : '')
+        + (r.failed ? `, ${r.failed} could not be read` : ''));
+      window.LanternMdStatus?.invalidate?.();
+      window.LanternMdStatus?.refreshAll?.();
+    } catch (err) {
+      toast('Snapshot failed: ' + err.message);
+    }
   }
 
   // ---------------- Folder Preview Mosaic ----------------
@@ -2157,6 +2181,23 @@
   }
 
   // ---------------- Global Keyboard Shortcuts (Windows File Explorer Parity) ----------------
+  // Ctrl+Shift+F belongs to the gallery only. It must never fire from a file viewer or editor
+  // (Preview / Edit / Source): there the browser keeps its own shortcuts, and Ctrl+F / Ctrl+K are
+  // never touched anywhere.
+  function galleryHasFocus() {
+    if (!$('#ctxMenu')?.classList.contains('hidden') || !$('#optionsMenu')?.classList.contains('hidden')
+        || $('#propsModal')?.classList.contains('show')) return false;
+    const el = document.activeElement;
+    if (el && el !== document.body && el.tagName === 'IFRAME') return false;
+    if (isTypingTarget(el) && el !== q) return false;
+    const files = window.LanternPanes;
+    const inB = Boolean(el?.closest?.('#splitPaneB'));
+    const inA = Boolean(el?.closest?.('#paneAContainer'));
+    if (inB) return !files?.fileShowing?.('B');
+    if (inA) return !files?.fileShowing?.('A');
+    return !files?.fileShowing?.('A') && !files?.fileShowing?.('B');
+  }
+
   function isTypingTarget(el) { return Boolean(el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)); }
 
   document.addEventListener('keydown', (e) => {
@@ -2174,6 +2215,10 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') { e.preventDefault(); openAddressEditor(); return; }
     if (e.altKey && e.key.toLowerCase() === 'd') { e.preventDefault(); openAddressEditor(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+      if (galleryHasFocus()) { e.preventDefault(); enterSearchMode(); }
+      return;
+    }
     if (e.key === '/' && !isTypingTarget(document.activeElement)
         && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); enterSearchMode(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); window.LanternTree?.togglePane?.(); return; }
@@ -2242,6 +2287,11 @@
   // Internal drag source plus background folder/OS upload target.
   if (grid) {
     grid.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof Element && e.target.matches('.card.special-back')) {
+        e.preventDefault();
+        navBackFromTile();
+        return;
+      }
       // Split mode: Page keys scroll only pane A, instantly like pane B.
       // The native default animates (smooth) and can escape to siblings.
       if (!explorerUsesPaneScroll()) return;
@@ -2659,7 +2709,7 @@
         return;
       }
       const backCard = target.closest('.card.special-back');
-      if (backCard) { navParentFolder(); return; }
+      if (backCard) { navBackFromTile(); return; }
       const main = target.closest('.card[data-rel] .card-main');
       if (main) {
         const card = main.closest('.card[data-rel]');

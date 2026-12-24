@@ -5,8 +5,8 @@ that same real path through its native edit tool; VS Code changes are observed
 by reading the real file. Ctrl+S accepts the current bytes into md_temp only.
 
 v7.92 upgrades:
-- 60-second save window coalescing (saves within 60s of the current save window update
-  the latest version snapshot in-place; saves >= 60s open a new version snapshot).
+- 90-second idle-timer coalescing: a change within 90s of the previous change updates the
+  latest version in place (timer restarts on every change); after 90s idle a new version opens.
 - Automatic migration of md_temp baseline and md_versions history when a .md file is
   renamed or moved (via inode + SHA-256 tracking and explicit Explorer hooks).
 - Automatic garbage collection of orphaned / ghost md_temp and md_versions folders.
@@ -15,7 +15,6 @@ v7.92 upgrades:
 from __future__ import annotations
 
 import datetime
-import difflib
 import hashlib
 import json
 import os
@@ -31,9 +30,14 @@ from .text_file import (
     MAX_TEXT_FILE_BYTES, TextFileError, read_text_snapshot,
     patch_text_cas, save_text_cas, snapshot_from_bytes,
 )
+from . import markdown_merge as merge3
+from .roots import RootSet
 from .working_copy import WorkingCopyError
 
-VERSION_COALESCE_WINDOW_SEC = 60.0
+VERSION_COALESCE_WINDOW_SEC = 90.0
+AUTO_CACHE_MAX_AGE_SEC = 72 * 3600.0     # opening a file caches siblings changed in the last 72 h
+CACHE_MAX_FILES = 50                    # per action, newest first
+AUTO_CACHE_REPEAT_SEC = 30.0
 ORPHAN_GC_INTERVAL_SEC = 60.0
 
 
@@ -41,100 +45,15 @@ def _normalize_line_endings(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _use_disk_line_endings(text: str, disk: str) -> str:
-    crlf_count = disk.count("\r\n")
-    ending_counts = {
-        "\r\n": crlf_count,
-        "\n": disk.count("\n") - crlf_count,
-        "\r": disk.count("\r") - crlf_count,
-    }
-    endings = [ending for ending, count in ending_counts.items() if count]
-    if len(endings) == 1:
-        return _normalize_line_endings(text).replace("\n", endings[0])
-    # Mixed files retain the original separators of the merged segments.
-    return text
-
-
-def _merge3_text(base: str, user: str, bot: str) -> tuple[str, bool]:
-    """Perform a line-based 3-way merge between base, user, and bot texts.
-    Returns (merged_text, has_conflict).
-    """
-    if user == bot:
-        return user, False
-    if user == base:
-        return bot, False
-    if bot == base:
-        return _use_disk_line_endings(user, bot), False
-
-    base_lines = base.splitlines(keepends=True)
-    user_lines = user.splitlines(keepends=True)
-    bot_lines = bot.splitlines(keepends=True)
-
-    # A browser draft can use LF while both disk snapshots use CRLF.
-    # Compare logical lines but assemble the result from the original text.
-    base_keys = [_normalize_line_endings(line) for line in base_lines]
-    user_keys = [_normalize_line_endings(line) for line in user_lines]
-    bot_keys = [_normalize_line_endings(line) for line in bot_lines]
-    user_ops = [
-        op for op in difflib.SequenceMatcher(None, base_keys, user_keys).get_opcodes()
-        if op[0] != "equal"
-    ]
-    bot_ops = [
-        op for op in difflib.SequenceMatcher(None, base_keys, bot_keys).get_opcodes()
-        if op[0] != "equal"
-    ]
-
-    out: list[str] = []
-    bi = 0
-    ui = 0
-    ki = 0
-    conflict = False
-
-    while ui < len(user_ops) or ki < len(bot_ops):
-        u_op = user_ops[ui] if ui < len(user_ops) else None
-        k_op = bot_ops[ki] if ki < len(bot_ops) else None
-
-        if u_op and (not k_op or u_op[2] < k_op[1] or (u_op[2] == k_op[1] and u_op[1] < k_op[1])):
-            out.extend(base_lines[bi:u_op[1]])
-            out.extend(user_lines[u_op[3]:u_op[4]])
-            bi = u_op[2]
-            ui += 1
-        elif k_op and (not u_op or k_op[2] < u_op[1] or (k_op[2] == u_op[1] and k_op[1] < u_op[1])):
-            out.extend(base_lines[bi:k_op[1]])
-            out.extend(bot_lines[k_op[3]:k_op[4]])
-            bi = k_op[2]
-            ki += 1
-        else:
-            # Overlapping change region
-            assert u_op is not None and k_op is not None
-            start_b = min(u_op[1], k_op[1])
-            end_b = max(u_op[2], k_op[2])
-            if start_b > bi:
-                out.extend(base_lines[bi:start_b])
-            u_slice = user_lines[u_op[3]:u_op[4]]
-            if (u_op[1:3] == k_op[1:3]
-                    and user_keys[u_op[3]:u_op[4]] == bot_keys[k_op[3]:k_op[4]]):
-                out.extend(bot_lines[k_op[3]:k_op[4]])
-            else:
-                conflict = True
-                # Preserve user's edit in the primary text; bot's full version is also kept in botConflict
-                out.extend(u_slice)
-            bi = end_b
-            ui += 1
-            ki += 1
-
-    if bi < len(base_lines):
-        out.extend(base_lines[bi:])
-    return _use_disk_line_endings("".join(out), bot), conflict
-
 
 class LiveMarkdownStore:
     live = True
     _normalized_text = staticmethod(_normalize_line_endings)
 
-    def __init__(self, root: Path, work_dir: Path, suffixes: Iterable[str],
+    def __init__(self, root: "Path | RootSet", work_dir: Path, suffixes: Iterable[str],
                  *, max_bytes: int = MAX_TEXT_FILE_BYTES):
-        self.root = Path(root).resolve()
+        self.roots = root if isinstance(root, RootSet) else RootSet([root])
+        self.root = self.roots.primary
         self.legacy_dir = Path(work_dir).expanduser().resolve()
         self.temp_dir = self.legacy_dir / "md_temp"
         self.temp_dir.mkdir(parents=True, exist_ok=True)
@@ -144,8 +63,11 @@ class LiveMarkdownStore:
         self.suffixes = frozenset(s.lower() for s in suffixes)
         self.lock = threading.RLock()
         self.turns: dict[str, str] = {}
-        self._turn_contexts: dict[str, dict[str, Any]] = {}
-        self._bot_conflicts: dict[str, dict[str, Any]] = {}
+        self._deferred: dict[str, dict[str, dict[str, Any]]] = {}   # saves waiting for the bot to finish
+        self._lock_timers: dict[tuple[str, str], threading.Timer] = {}
+        self._auto_cache_seen: dict[str, float] = {}
+        self._status_cache: dict[str, tuple[tuple, str]] = {}
+        self.lock_flush_delay = 0.2
         self._last_gc_ts: float = 0.0
         # Fail closed before a trusted prompt provides its origin-derived scope.
         self.active_scope = "lan"
@@ -155,27 +77,34 @@ class LiveMarkdownStore:
         self._write_guard()
 
     def _compute_identifier(self, logical: str) -> str:
-        key = os.path.normcase(str(self.root)) + "\0" + os.path.normcase(logical)
+        # Keyed by the real root and the path inside it, so a root's label never matters.
+        try:
+            root, rest = self.roots.root_for_parts([p for p in logical.split("/") if p])
+        except PermissionError:
+            root, rest = self.root, (logical,)
+        key = os.path.normcase(str(root)) + "\0" + os.path.normcase("/".join(rest))
         return hashlib.sha256(key.encode("utf-8")).hexdigest()[:20]
+
+    def _real(self, logical: str) -> Path:
+        """Resolve a logical path using the same mount policy as file operations."""
+        from .files.path_policy import PathPolicy
+        try:
+            return PathPolicy(self.roots).from_logical_path(logical.strip())
+        except (PermissionError, ValueError) as exc:
+            raise WorkingCopyError(403, "Markdown path escapes project root") from exc
 
     def _resolve(self, rel: str) -> tuple[str, Path, str, Path]:
         if not isinstance(rel, str) or not rel.strip():
             raise WorkingCopyError(400, "Markdown path is required")
-        candidate = (self.root / rel.strip().replace("\\", "/").lstrip("/")).resolve()
+        candidate = self._real(rel)
         try:
-            logical = candidate.relative_to(self.root).as_posix()
+            logical = self.roots.logical(candidate)
         except ValueError as exc:
             raise WorkingCopyError(403, "Markdown path escapes project root") from exc
         if candidate.suffix.lower() not in self.suffixes:
             raise WorkingCopyError(415, "Only Markdown files can use live diff")
         identifier = self._compute_identifier(logical)
         return logical, candidate, identifier, self.temp_dir / identifier / candidate.name
-
-    def _user_draft_path(self, identifier: str) -> Path:
-        return self.temp_dir / identifier / ".user_draft.md"
-
-    def _user_base_real_path(self, identifier: str) -> Path:
-        return self.temp_dir / identifier / ".user_base_real.md"
 
     @staticmethod
     def _pane_id(value: str) -> str:
@@ -250,10 +179,42 @@ class LiveMarkdownStore:
         self._save_pane_meta(meta_path, meta)
         return meta
 
+    def _draft_on_current(self, draft_path: Path, meta: dict[str, Any] | None,
+                          current_text: str, draft_text: str
+                          ) -> tuple[str, list[tuple[str, str]]]:
+        """The draft's text carried onto the file as it is now, plus what still conflicts.
+
+        A draft keeps the text it was typed on (its base).  Where the file moved on
+        since, outside text is taken in and only the user's own edits remain, so
+        saving a stale draft can never put older text back over newer text.  An edit
+        on the same lines as an outside change stays in the draft and is reported as
+        an (outside text, user text) pair that must be a conflict, not a write.
+        """
+        # A conflict reported by an earlier save stays held until the user chooses.
+        held = [(str(a), str(b)) for a, b in (meta or {}).get("held", [])]
+        base_file = self._pane_base_path(draft_path)
+        if not base_file.is_file():
+            return draft_text, held
+        base_text = self._read_real(base_file)["content"]
+        if merge3._norm(base_text) == merge3._norm(current_text):
+            return draft_text, held
+        carried = merge3.merge(base_text, current_text, draft_text)
+        by_id = {c.id: c for c in carried.clusters}
+        held += [(by_id[cid].i_text, by_id[cid].u_text) for cid in carried.pending
+                 if cid in by_id and by_id[cid].kind == merge3.CONFLICT]
+        return carried.new_u, held
+
     def _checkpoint_version(self, identifier: str, raw: bytes) -> None:
         """Keep text about to be replaced on disk recoverable from the Version menu."""
         version = hashlib.sha256(raw).hexdigest()
-        if any(str(e.get("version") or "") == version for e in self._load_version_index(identifier)):
+        entries = self._load_version_index(identifier)
+        if any(str(e.get("version") or "") == version for e in entries):
+            # A deliberate Restore/Discard is recoverable even if its prior real
+            # contents were still inside the current automatic version window.
+            # Do not protect ordinary observations or Save operations.
+            if entries and str(entries[-1].get("version") or "") == version and not entries[-1].get("isInitial"):
+                entries[-1]["isCheckpoint"] = True
+                self._save_version_index(identifier, entries)
             return
         # An initial-type entry is never coalesced away by a save in the next minute.
         self._record_version_snapshot(identifier, raw, is_initial=True)
@@ -263,6 +224,7 @@ class LiveMarkdownStore:
         draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
         baseline = self._baseline(real, identifier, temp, logical=logical)
         current = self._read_real(real)
+        self._observe_real(identifier, real)
         meta, draft = self._pane_open(draft_path, meta_path, pane_id, current["version"])
         stale = bool(draft and meta["baseVersion"] != current["version"]
                      and draft["version"] != current["version"])
@@ -286,8 +248,14 @@ class LiveMarkdownStore:
                 "userHash": None, "hasConflict": False,
                 "updatedAt": real.stat().st_mtime,
             }
+        merge_info = None
+        if work is not None:
+            effective, held = (self._draft_on_current(draft_path, meta, current["content"], draft["content"])
+                               if draft else (current["content"], []))
+            merge_info = [c.public() for c in merge3.analyse(baseline["content"], current["content"], effective, held)]
         return {
             "path": logical, "live": True, "paneInstanceId": pane_id,
+            "merge": merge_info,
             "realPath": str(real), "tempPath": str(temp),
             "currentVersion": draft["version"] if draft else current["version"],
             "realVersion": current["version"], "realContent": current["content"],
@@ -305,7 +273,7 @@ class LiveMarkdownStore:
                     pane_instance_id: str, *, content: str | None = None,
                     patches: list[dict[str, Any]] | None = None,
                     expect_hash: str | None, base_version: str,
-                    user_draft: bool) -> dict[str, Any]:
+                    user_draft: bool, lock: bool = False) -> dict[str, Any]:
         if not user_draft:
             raise WorkingCopyError(400, "Pane writes must stage a userDraft",
                                    reason="pane_requires_draft")
@@ -318,21 +286,46 @@ class LiveMarkdownStore:
         new_draft = meta is None
         if new_draft:
             if base_version != current["version"]:
-                raise WorkingCopyError(409, "Project file changed before pane draft",
-                                       reason="stale", currentVersion=current["version"])
-            if expect_hash not in (None, "", current["version"]):
-                raise WorkingCopyError(409, "Unexpected first pane draft hash",
-                                       reason="stale", currentVersion=current["version"])
-            meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
-                                         real.read_bytes(), current["version"])
+                if not lock:
+                    raise WorkingCopyError(409, "Project file changed before pane draft",
+                                           reason="stale", currentVersion=current["version"])
+                # Lock on, first typed chunk written on an older file: no 409 for the
+                # user.  The draft is based on the accepted text the editor was showing,
+                # so the outside change is merged in when it is written, never undone.
+                accepted = self._baseline(real, identifier, temp, logical=logical)
+                base_raw = accepted["content"].encode("utf-8")
+                if hashlib.sha256(base_raw).hexdigest() != base_version:
+                    # The editor may have loaded unaccepted external text rather
+                    # than T. Only recover bytes that match its actual revision.
+                    if (not isinstance(base_version, str) or len(base_version) != 64
+                            or any(c not in "0123456789abcdef" for c in base_version)):
+                        raise WorkingCopyError(409, "Pane source revision is unavailable",
+                                               reason="stale", currentVersion=current["version"])
+                    blob = self._version_dir_for(identifier) / f"{base_version}.md"
+                    try:
+                        base_raw = blob.read_bytes()
+                    except OSError:
+                        base_raw = b""
+                    if hashlib.sha256(base_raw).hexdigest() != base_version:
+                        raise WorkingCopyError(409, "Pane source revision is unavailable; retain the draft",
+                                               reason="stale", currentVersion=current["version"])
+                meta = self._pane_adopt_real(draft_path, meta_path, pane_id, base_raw, base_version)
+            else:
+                if expect_hash not in (None, "", current["version"]):
+                    raise WorkingCopyError(409, "Unexpected first pane draft hash",
+                                           reason="stale", currentVersion=current["version"])
+                meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
+                                             real.read_bytes(), current["version"])
         elif base_version != meta["baseVersion"]:
-            if base_version != current["version"]:
+            if base_version == current["version"]:
+                # Rebase onto the current real version: the editor took the file in before typing.
+                meta["baseVersion"] = base_version
+                self._atomic_copy_bytes(self._pane_base_path(draft_path), real.read_bytes())
+            elif not lock:
                 raise WorkingCopyError(409, "Pane source revision changed",
                                        reason="stale", currentVersion=meta["baseVersion"])
-            # Rebase onto the current real version (other panel saved
-            # first); draft-hash CAS below still guards ownership.
-            meta["baseVersion"] = base_version
-            self._atomic_copy_bytes(self._pane_base_path(draft_path), real.read_bytes())
+            # Lock on and a base the store does not hold: keep the base the draft was
+            # typed on; the outside change is merged in when the draft is written.
         before = self._read_real(draft_path)
         # After a save the kept draft holds no edits, so an editor that knows of
         # no pending draft may start the next one without naming its hash.
@@ -354,6 +347,8 @@ class LiveMarkdownStore:
         meta["updatedAt"] = time.time()
         self._save_pane_meta(meta_path, meta)
         draft = self._read_real(draft_path)
+        if lock:
+            self._schedule_lock_flush(logical, identifier, pane_id)
         return {
             "path": logical, "paneInstanceId": pane_id, "state": "pending",
             "hash": result["version"], "currentVersion": result["version"],
@@ -362,120 +357,147 @@ class LiveMarkdownStore:
             "updatedAt": meta["updatedAt"], "mergedContent": draft["content"],
         }
 
-    def _pane_save(self, logical: str, real: Path, identifier: str, temp: Path,
-                   pane_instance_id: str, *, expect_hash: str | None,
-                   expect_saved_version: str, now_ts: float | None) -> dict[str, Any]:
-        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+    def _decide_and_write(self, logical: str, real: Path, identifier: str, temp: Path,
+                          draft: "tuple[Path, dict[str, Any] | None, str] | None", *, scope, choices,
+                          kinds, now_ts: float | None = None):
+        """The one place that merges T, I and U and writes the result.
+
+        Disk first: new I is written with compare-and-swap, and when the file
+        changed meanwhile the merge is redone from the fresh disk text (never
+        rejected for an outside change).  Only after the write is verified does
+        T follow.  Returns (MergeResult, raw bytes of I now, disk_changed).
+        """
         baseline = self._baseline(real, identifier, temp, logical=logical)
+        for _attempt in range(8):
+            cur = self._read_real(real)
+            # The draft is carried onto the file as it is NOW, on every attempt: a text
+            # carried onto an older read must never be re-applied after an outside edit.
+            u_text, hold = (self._draft_on_current(draft[0], draft[1], cur["content"], draft[2])
+                            if draft else (cur["content"], []))
+            res = merge3.merge(baseline["content"], cur["content"], u_text,
+                               scope=scope, choices=choices, kinds=kinds, hold=hold)
+            # Scope ids describe selected, displayed content. Recheck the whole
+            # requested set on *each* CAS retry so a changed or moved hunk cannot
+            # be silently accepted, nor can a partial set rebase an unrelated U.
+            if scope is not None and not set(scope).issubset(c.id for c in res.clusters):
+                raise WorkingCopyError(409, "File changed elsewhere. Review the updated diff.",
+                                       reason="stale_hunk", currentVersion=cur["version"])
+            disk_changed = res.new_i != cur["content"]
+            expect = cur["version"]
+            if disk_changed:
+                try:
+                    expect = save_text_cas(real, res.new_i, cur["version"], self.max_bytes)["version"]
+                except TextFileError as exc:
+                    if exc.status == 409:
+                        continue                       # outside write won the race: merge again
+                    raise WorkingCopyError(exc.status, str(exc), reason="invalid_draft",
+                                           **exc.details) from exc
+            raw = real.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != expect:
+                continue                               # changed again before we could verify
+            if res.pending:
+                new_t = res.new_t.encode("utf-8")
+            else:
+                new_t = raw                            # everything decided: T is the file itself
+            self._atomic_copy_bytes(temp, new_t)
+            if disk_changed:
+                self._record_version_snapshot(identifier, raw, ts=now_ts, is_initial=False)
+            self._update_meta(identifier, logical, real, temp, real_sha=expect,
+                              temp_sha=hashlib.sha256(new_t).hexdigest())
+            return res, raw, disk_changed
+        raise WorkingCopyError(409, "File kept changing while saving; nothing was lost, try again",
+                               reason="stale")
+
+    def _pane_merge_save(self, logical: str, real: Path, identifier: str, temp: Path,
+                         pane_instance_id: str, *, scope=None, choices=None, kinds=None,
+                         now_ts: float | None = None,
+                         expect_seen: str | None = None) -> dict[str, Any]:
+        if scope is not None and not (isinstance(scope, list) and all(isinstance(x, str) for x in scope)):
+            raise WorkingCopyError(400, "scope must be a list of hunk ids")
+        if choices is not None and not (isinstance(choices, dict) and all(
+                isinstance(k, str) and v in (merge3.CHOICE_I, merge3.CHOICE_U, merge3.CHOICE_T)
+                for k, v in choices.items())):
+            raise WorkingCopyError(400, "choices must map hunk ids to 'I', 'U' or 'T'")
+        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
+        self._baseline(real, identifier, temp, logical=logical)
         current = self._read_real(real)
         meta, draft = self._pane_open(draft_path, meta_path, pane_id, current["version"])
-        if meta is None:
-            # Nothing typed here: the pending change was made outside the pane
-            # (Lanbot, VS Code). Save accepts exactly the revision the user saw.
-            if expect_hash != current["version"]:
-                raise WorkingCopyError(409, "Source changed before save",
-                                       reason="stale", currentVersion=current["version"])
-            meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
-                                         real.read_bytes(), current["version"])
-            draft = self._read_real(draft_path)
-        if expect_hash != draft["version"]:
-            raise WorkingCopyError(409, "Pane draft changed before save",
+        if draft is not None and expect_seen and expect_seen != draft["version"]:
+            raise WorkingCopyError(409, "Pane draft changed in another editor",
                                    reason="stale", currentVersion=draft["version"])
-        if current["version"] != meta["baseVersion"]:
-            raise WorkingCopyError(409, "Source changed after pane draft was based",
+        if identifier in self.turns:
+            # The bot is writing this very file: keep the text in the draft and
+            # write after the turn ends.  Other programs are never waited for.
+            self._deferred.setdefault(identifier, {})[pane_id] = {
+                "scope": scope, "choices": choices, "kinds": kinds}
+            return {"state": "deferred", "reason": "bot_turn", "paneInstanceId": pane_id,
+                    "path": logical}
+        if meta is None and expect_seen and expect_seen != current["version"]:
+            # Nothing was typed here, so Save would approve the file as it is on
+            # disk; refuse to approve a revision the user never saw.
+            raise WorkingCopyError(409, "Source changed before save",
                                    reason="stale", currentVersion=current["version"])
-        if expect_saved_version and expect_saved_version != baseline["version"]:
-            raise WorkingCopyError(409, "Accepted baseline changed",
-                                   reason="baseline_changed", currentVersion=baseline["version"])
-        try:
-            result = save_text_cas(real, draft["content"], current["version"], self.max_bytes)
-        except TextFileError as exc:
-            raise WorkingCopyError(exc.status, str(exc), reason="stale",
-                                   **exc.details) from exc
-        raw = real.read_bytes()
-        if hashlib.sha256(raw).hexdigest() != result["version"]:
-            raise WorkingCopyError(409, "Source changed during pane acceptance",
-                                   reason="stale", currentVersion=hashlib.sha256(raw).hexdigest())
-        self._atomic_copy_bytes(temp, raw)
-        self._record_version_snapshot(identifier, raw, ts=now_ts, is_initial=False)
-        self._update_meta(identifier, logical, real, temp,
-                          real_sha=result["version"], temp_sha=result["version"])
-        # The saved pane's draft is retained for recovery, and its source
-        # revision advances. Another pane's old baseVersion is never advanced.
-        meta.update(baseVersion=result["version"], savedVersion=result["version"],
-                    updatedAt=time.time())
-        self._atomic_copy_bytes(self._pane_base_path(draft_path), raw)
-        self._save_pane_meta(meta_path, meta)
-        return {"state": "clean", "paneInstanceId": pane_id, "version": result["version"],
-                "bytes": len(raw), "tempPath": str(temp)}
+        res, raw, disk_changed = self._decide_and_write(
+            logical, real, identifier, temp,
+            (draft_path, meta, draft["content"]) if draft else None,
+            scope=scope, choices=choices, kinds=kinds, now_ts=now_ts)
+        version = hashlib.sha256(raw).hexdigest()
+        if meta is not None:
+            self._atomic_copy_bytes(draft_path, raw if not res.pending else res.new_u.encode("utf-8"))
+            self._atomic_copy_bytes(self._pane_base_path(draft_path), raw)
+            meta.update(baseVersion=version, savedVersion=version, updatedAt=time.time(),
+                        held=[[c.i_text, c.u_text] for c in res.clusters
+                              if c.id in res.pending and c.kind == merge3.CONFLICT])
+            self._save_pane_meta(meta_path, meta)
+        out = {"state": "pending" if res.pending else "clean", "paneInstanceId": pane_id,
+               "version": version, "bytes": len(raw), "tempPath": str(temp),
+               "written": res.written, "resolved": res.resolved,
+               "conflicts": [c.public() for c in res.clusters if c.id in res.pending
+                             and c.kind == merge3.CONFLICT]}
+        if kinds is None:            # an explicit save answers with the whole state (one round trip)
+            out = {**self._pane_get(logical, real, identifier, temp, pane_instance_id), **out}
+        return out
 
-    def _pane_accept_partial(
-        self, logical: str, real: Path, identifier: str, temp: Path,
-        pane_instance_id: str, *, content: str, expect_hash: str | None,
-        expect_saved_version: str, expect_current_version: str,
-        next_real_content: str | None, next_user_content: str | None,
-    ) -> dict[str, Any]:
-        draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
-        baseline = self._baseline(real, identifier, temp, logical=logical)
-        original = self._read_real(real)
-        meta, draft = self._pane_open(draft_path, meta_path, pane_id, original["version"])
-        if meta is None:
-            if expect_hash != original["version"]:
-                raise WorkingCopyError(409, "Source changed before hunk acceptance",
-                                       reason="stale", currentVersion=original["version"])
-            meta = self._pane_adopt_real(draft_path, meta_path, pane_id,
-                                         real.read_bytes(), original["version"])
-            draft = self._read_real(draft_path)
-        if expect_hash != draft["version"]:
-            raise WorkingCopyError(409, "Pane draft changed before hunk acceptance",
-                                   reason="stale", currentVersion=draft["version"])
-        if (original["version"] != expect_current_version
-                or original["version"] != meta["baseVersion"]):
-            raise WorkingCopyError(409, "Source changed before pane hunk acceptance",
-                                   reason="stale", currentVersion=original["version"])
-        if baseline["version"] != expect_saved_version:
-            raise WorkingCopyError(409, "Accepted baseline changed before hunk",
-                                   reason="baseline_changed", currentVersion=baseline["version"])
-        for value in (content, next_real_content, next_user_content):
-            if value is None:
-                continue
-            if not isinstance(value, str):
-                raise WorkingCopyError(400, "Pane hunk content must be text")
+    def _flush_deferred(self, logical: str, real: Path, identifier: str, temp: Path) -> None:
+        for pane_id, request in list(self._deferred.pop(identifier, {}).items()):
             try:
-                byte_count = len(value.encode("utf-8"))
-            except UnicodeError as exc:
-                raise WorkingCopyError(400, "Invalid Unicode in pane hunk") from exc
-            if byte_count > self.max_bytes:
-                raise WorkingCopyError(413, "Pane hunk exceeds Markdown size limit")
-        if content is None:
-            raise WorkingCopyError(400, "Accepted baseline content is required")
-        # Validate all identities *before* mutating the shared disk or baseline.
-        # Every original-file write uses exact source CAS; no three-way merge.
-        try:
-            if next_real_content is not None:
-                save_text_cas(real, next_real_content, original["version"], self.max_bytes)
-            current = self._read_real(real)
-            baseline_result = save_text_cas(
-                temp, content, baseline["version"], self.max_bytes
-            )
-            remaining = next_user_content if next_user_content is not None else current["content"]
-            save_text_cas(draft_path, remaining, draft["version"], self.max_bytes)
-        except TextFileError as exc:
-            raise WorkingCopyError(exc.status, str(exc),
-                                   reason="stale" if exc.status == 409 else "invalid_hunk",
-                                   **exc.details) from exc
-        if baseline_result["version"] != baseline["version"]:
-            self._record_version_snapshot(identifier, temp.read_bytes(), is_initial=False)
-        meta.update(baseVersion=current["version"], updatedAt=time.time())
-        self._atomic_copy_bytes(self._pane_base_path(draft_path), real.read_bytes())
-        self._save_pane_meta(meta_path, meta)
-        self._update_meta(identifier, logical, real, temp,
-                          real_sha=current["version"], temp_sha=baseline_result["version"])
-        return {
-            **self._pane_get(logical, real, identifier, temp, pane_instance_id),
-            "version": baseline_result["version"],
-            "realVersion": current["version"],
-        }
+                self._pane_merge_save(logical, real, identifier, temp, pane_id, **request)
+            except WorkingCopyError as exc:
+                # A stale explicit hunk choice needs a fresh user decision; its
+                # draft remains unchanged. Do not replay this obsolete scope on
+                # an unrelated future bot turn.
+                if exc.details.get("reason") != "stale_hunk":
+                    self._deferred.setdefault(identifier, {})[pane_id] = request
+
+    def flush_lock(self, rel: str, pane_instance_id: str) -> dict[str, Any]:
+        """Write what the user typed (Lock on) straight to the file now."""
+        logical, real, identifier, temp = self._resolve(rel)
+        with self.lock:
+            self._lock_timers.pop((identifier, pane_instance_id), None)
+            return self._pane_merge_save(logical, real, identifier, temp, pane_instance_id,
+                                         kinds=[merge3.BLUE])
+
+    def _schedule_lock_flush(self, rel: str, identifier: str, pane_instance_id: str) -> None:
+        key = (identifier, pane_instance_id)
+        if key in self._lock_timers:
+            return                                    # chunks inside the window share one write
+        def fire() -> None:
+            try:
+                self.flush_lock(rel, pane_instance_id)
+            except (WorkingCopyError, OSError):
+                pass                                  # file gone or busy: the text stays in the draft
+        timer = threading.Timer(self.lock_flush_delay, fire)
+        timer.daemon = True
+        self._lock_timers[key] = timer
+        timer.start()
+
+    def _pane_save(self, logical: str, real: Path, identifier: str, temp: Path,
+                   pane_instance_id: str, *, expect_hash: str | None,
+                   expect_saved_version: str, now_ts: float | None,
+                   scope=None, choices=None) -> dict[str, Any]:
+        return self._pane_merge_save(logical, real, identifier, temp, pane_instance_id,
+                                     scope=scope, choices=choices, now_ts=now_ts,
+                                     expect_seen=expect_hash)
 
     def _pane_discard(self, logical: str, real: Path, identifier: str, temp: Path,
                       pane_instance_id: str, *, expect_hash: str | None) -> dict[str, Any]:
@@ -578,7 +600,7 @@ class LiveMarkdownStore:
                 temp_sha = hashlib.sha256(temp.read_bytes()).hexdigest()
             meta = {
                 "identifier": identifier,
-                "root": os.path.normcase(str(self.root)),
+                "root": os.path.normcase(str(self.roots.root_containing(real.resolve()))),
                 "logicalPath": logical,
                 "fileName": real.name,
                 "inode": int(st.st_ino) if st else 0,
@@ -636,18 +658,18 @@ class LiveMarkdownStore:
 
         best_old_id: str | None = None
         # Pass 1: Look for an orphaned entry from the SAME root with matching inode or content hash
-        norm_root = os.path.normcase(str(self.root))
+        norm_roots = {os.path.normcase(str(r)) for r in self.roots.roots}
         try:
             for vdir in self.versions_dir.iterdir():
                 if not vdir.is_dir() or vdir.name == identifier:
                     continue
                 meta = self._load_meta(vdir.name)
                 meta_root = str(meta.get("root") or "")
-                if meta_root and meta_root != norm_root:
+                if meta_root and meta_root not in norm_roots:
                     continue
                 old_logical = str(meta.get("logicalPath") or "")
                 if old_logical:
-                    old_real = (self.root / old_logical).resolve()
+                    old_real = self._real(old_logical)
                     if old_real.exists():
                         continue
                 # Check inode match first (survives external rename + edit on same filesystem)
@@ -679,8 +701,8 @@ class LiveMarkdownStore:
             if not old_clean or not new_clean:
                 return False
             # Support both single Markdown file move and parent directory move
-            old_cand = (self.root / old_clean).resolve()
-            new_cand = (self.root / new_clean).resolve()
+            old_cand = self._real(old_clean)
+            new_cand = self._real(new_clean)
             if new_cand.suffix.lower() in self.suffixes:
                 old_id = self._compute_identifier(old_clean)
                 new_id = self._compute_identifier(new_clean)
@@ -699,7 +721,7 @@ class LiveMarkdownStore:
                     if tracked_rel.startswith(prefix):
                         sub = tracked_rel[len(prefix):]
                         target_rel = new_prefix + sub
-                        target_real = (self.root / target_rel).resolve()
+                        target_real = self._real(target_rel)
                         target_id = self._compute_identifier(target_rel)
                         target_temp = self.temp_dir / target_id / target_real.name
                         if self._migrate_identifier_storage(vdir.name, target_id, target_rel, target_real, target_temp):
@@ -715,7 +737,7 @@ class LiveMarkdownStore:
             if not clean:
                 return 0
             removed = 0
-            cand = (self.root / clean).resolve()
+            cand = self._real(clean)
             if cand.suffix.lower() in self.suffixes:
                 ident = self._compute_identifier(clean)
                 if (self.temp_dir / ident).exists():
@@ -758,20 +780,20 @@ class LiveMarkdownStore:
                     seen_ids.add(child.name)
                     meta = self._load_meta(child.name)
                     meta_root = str(meta.get("root") or "")
-                    if meta_root and meta_root != os.path.normcase(str(self.root)):
+                    if meta_root and meta_root not in {os.path.normcase(str(r)) for r in self.roots.roots}:
                         continue
                     logical = str(meta.get("logicalPath") or "")
                     if logical:
-                        real_path = (self.root / logical).resolve()
+                        real_path = self._real(logical)
                         if real_path.is_file():
                             continue
                         # File is missing at its old path; check if it was renamed/moved anywhere in root
                         migrated = False
                         try:
-                            for md_cand in self.root.rglob("*"):
+                            for md_cand in (c for root in self.roots.roots for c in root.rglob("*")):
                                 if not md_cand.is_file() or md_cand.suffix.lower() not in self.suffixes:
                                     continue
-                                rel_cand = md_cand.relative_to(self.root).as_posix()
+                                rel_cand = self.roots.logical(md_cand)
                                 if rel_cand.startswith(".lantern"):
                                     continue
                                 cand_id = self._compute_identifier(rel_cand)
@@ -854,12 +876,14 @@ class LiveMarkdownStore:
         is_initial: bool = False,
         coalesce_window_sec: float = VERSION_COALESCE_WINDOW_SEC,
     ) -> dict[str, Any] | None:
-        """Record a version snapshot with 1-minute (60s) save-window coalescing:
+        """Record a version of the file on disk with a 90-second idle timer:
         - If content hash equals the latest version, no duplicate is created.
-        - If restoring an older version B and pressing Save, promotes B to the latest entry.
-        - For user saves within `coalesce_window_sec` (60s) of the current save window's `windowStart`,
-          updates the most recent non-initial version entry in-place instead of creating a new entry.
-        - Once `>= 60s` have elapsed since `windowStart`, creates a new version entry and starts a new window.
+        - The same historical content may recur in distinct time windows; keep old entries.
+        - A change less than `coalesce_window_sec` (90s) after the previous change (the latest
+          entry's `timestamp`, which every change refreshes) updates that entry in place: newest
+          content, last-updated time, same id. Nobody's authorship matters.
+        - After 90s without a change the next change creates a new entry. The first
+          (initial) entry is never overwritten, so the starting text stays recoverable.
         """
         ver_hash = hashlib.sha256(raw).hexdigest()
         vdir = self._version_dir_for(identifier)
@@ -872,9 +896,6 @@ class LiveMarkdownStore:
         if entries:
             last_ver = str(entries[-1].get("version") or "")
             if last_ver == ver_hash:
-                deduped = [e for e in entries[:-1] if str(e.get("version") or "") != ver_hash] + [entries[-1]]
-                if len(deduped) != len(entries):
-                    self._save_version_index(identifier, deduped)
                 return None
             # Also check normalized text diff so CRLF/LF or no-diff saves never create a redundant version
             last_blob = vdir / f"{last_ver}.md"
@@ -887,33 +908,16 @@ class LiveMarkdownStore:
                 except Exception:
                     pass
 
-        # Check if ver_hash already existed as an older version (e.g. user restored an older version B and pressed Save)
-        existed_previously = any(str(e.get("version") or "") == ver_hash for e in entries)
-        if existed_previously:
-            entries = [e for e in entries if str(e.get("version") or "") != ver_hash]
-            entry = {
-                "id": f"v-{int(now_ts * 1000)}-{uuid4().hex[:6]}",
-                "version": ver_hash,
-                "timestamp": now_ts,
-                "windowStart": now_ts,
-                "bytes": len(raw),
-                "isInitial": False,
-            }
-            entries.append(entry)
-            self._save_version_index(identifier, entries)
-            return entry
-
-        # Coalesce consecutive user saves within the 60-second window
+        # Coalesce consecutive automatic content changes within the sliding window.
         if not is_initial and entries and coalesce_window_sec > 0:
             last = entries[-1]
-            last_is_initial = bool(last.get("isInitial", len(entries) == 1))
-            window_start = float(last.get("windowStart") or last.get("timestamp") or 0.0)
-            if not last_is_initial and window_start > 0 and 0.0 <= (now_ts - window_start) < coalesce_window_sec:
+            last_is_initial = bool(last.get("isInitial", len(entries) == 1) or last.get("isCheckpoint"))
+            last_change = float(last.get("timestamp") or 0.0)
+            if not last_is_initial and last_change > 0 and 0.0 <= (now_ts - last_change) < coalesce_window_sec:
                 old_hash = str(last.get("version") or "")
                 last["version"] = ver_hash
                 last["timestamp"] = now_ts
                 last["bytes"] = len(raw)
-                last["windowStart"] = window_start
                 last["isInitial"] = False
                 self._save_version_index(identifier, entries)
                 # Remove superseded blob if no other entry references it
@@ -928,13 +932,25 @@ class LiveMarkdownStore:
             "id": f"v-{int(now_ts * 1000)}-{uuid4().hex[:6]}",
             "version": ver_hash,
             "timestamp": now_ts,
-            "windowStart": now_ts,
             "bytes": len(raw),
             "isInitial": bool(is_initial or not entries),
         }
         entries.append(entry)
         self._save_version_index(identifier, entries)
         return entry
+
+    def _observe_real(self, identifier: str, real: Path) -> None:
+        """Record the file on disk as a version when it changed behind our back.
+
+        Whoever wrote it (Lantern bot, VS Code, Notepad) is irrelevant; the
+        file's own mtime is the change time that drives the 90-second timer.
+        """
+        try:
+            self._record_version_snapshot(
+                identifier, real.read_bytes(),
+                ts=real.stat().st_mtime, is_initial=False)
+        except OSError:
+            pass
 
     def record_version_if_changed(self, rel: str, raw: bytes) -> dict[str, Any] | None:
         _logical, _real, identifier, _temp = self._resolve(rel)
@@ -948,7 +964,7 @@ class LiveMarkdownStore:
         try:
             cand = Path(norm)
             if cand.is_absolute():
-                rel_posix = cand.resolve().relative_to(self.root).as_posix()
+                rel_posix = self.roots.logical(cand.resolve())
             else:
                 rel_posix = norm.lstrip("/")
         except ValueError as exc:
@@ -982,10 +998,109 @@ class LiveMarkdownStore:
                 "created": not already_existed,
             }
 
+    def cache_folder(self, rel_dir: str, *, snapshot: bool, now: float | None = None) -> dict[str, Any]:
+        """Give the .md files directly inside a folder an accepted baseline (T).
+
+        Not recursive and never above the folder.  Automatic caching (opening a
+        file) only takes files changed in the last 72 hours; a manual Snapshot
+        has no age limit.  At most 50 files per action, newest first.  An
+        existing baseline is never overwritten, even when the file differs.
+        """
+        folder = self._real(rel_dir or "")
+        try:
+            self.roots.logical(folder)
+        except ValueError as exc:
+            raise WorkingCopyError(403, "Folder escapes project root") from exc
+        if not folder.is_dir():
+            raise WorkingCopyError(404, "Folder not found")
+        cutoff = None if snapshot else float(now if now is not None else time.time()) - AUTO_CACHE_MAX_AGE_SEC
+        found: list[tuple[float, str, Path]] = []
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    if Path(entry.name).suffix.lower() not in self.suffixes:
+                        continue
+                    try:
+                        mtime = entry.stat(follow_symlinks=False).st_mtime
+                    except OSError:
+                        continue
+                    if cutoff is not None and mtime < cutoff:
+                        continue
+                    found.append((mtime, entry.name, Path(entry.path)))
+        except OSError as exc:
+            raise WorkingCopyError(403, "Folder cannot be read") from exc
+        found.sort(key=lambda item: (-item[0], item[1]))
+        counts = {"created": 0, "existing": 0, "failed": 0, "considered": len(found[:CACHE_MAX_FILES]),
+                  "skippedOverLimit": max(0, len(found) - CACHE_MAX_FILES)}
+        for _mtime, _name, path in found[:CACHE_MAX_FILES]:
+            try:
+                logical, real, identifier, temp = self._resolve(self.roots.logical(path))
+                with self.lock:
+                    if temp.is_file():
+                        counts["existing"] += 1
+                        continue
+                    self._baseline(real, identifier, temp, logical=logical)
+                counts["created"] += 1
+            except (WorkingCopyError, OSError, ValueError):
+                counts["failed"] += 1
+        return counts
+
+    def _auto_cache_neighbours(self, logical: str) -> None:
+        """Opening a file caches its folder-mates in the background, at most every 30 s per folder."""
+        folder = Path(logical).parent.as_posix()
+        folder = "" if folder == "." else folder
+        now = time.monotonic()
+        with self.lock:
+            if now - self._auto_cache_seen.get(folder, -1e9) < AUTO_CACHE_REPEAT_SEC:
+                return
+            self._auto_cache_seen[folder] = now
+        def work() -> None:
+            try:
+                self.cache_folder(folder, snapshot=False)
+            except (WorkingCopyError, OSError):
+                pass
+        threading.Thread(target=work, name="md-auto-cache", daemon=True).start()
+
+    def status_of(self, rels: Iterable[str]) -> dict[str, str]:
+        """``diff`` (red), ``new`` (green: no baseline yet) or ``clean`` per file; never creates a baseline.
+
+        Results are cached by the size and mtime of both files, so listing a
+        folder twice reads nothing again.
+        """
+        out: dict[str, str] = {}
+        for rel in list(rels)[:500]:
+            try:
+                logical, real, identifier, temp = self._resolve(rel)
+                st_real = real.stat()
+            except (WorkingCopyError, OSError):
+                continue
+            try:
+                st_temp = temp.stat()
+            except OSError:
+                out[logical] = "new"
+                continue
+            key = (st_real.st_mtime_ns, st_real.st_size, st_temp.st_mtime_ns, st_temp.st_size)
+            hit = self._status_cache.get(logical)
+            if hit and hit[0] == key:
+                out[logical] = hit[1]
+                continue
+            try:
+                same = st_real.st_size == st_temp.st_size and real.read_bytes() == temp.read_bytes()
+            except OSError:
+                continue                                  # unreadable is not "clean"
+            state = "clean" if same else "diff"
+            if len(self._status_cache) > 5000:
+                self._status_cache.clear()
+            self._status_cache[logical] = (key, state)
+            out[logical] = state
+        return out
+
     def _baseline(self, real: Path, identifier: str, temp: Path, *, logical: str = "") -> dict[str, Any]:
         if not logical:
             try:
-                logical = real.resolve().relative_to(self.root).as_posix()
+                logical = self.roots.logical(real.resolve())
             except Exception:
                 logical = real.name
         if not temp.is_file():
@@ -1026,384 +1141,56 @@ class LiveMarkdownStore:
             self._update_meta(identifier, logical, real, temp)
         return self._read_real(temp)
 
-    def get(self, rel: str, *, pane_instance_id: str | None = None) -> dict[str, Any]:
+    def get(self, rel: str, *, pane_instance_id: str) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
-            if pane_instance_id is not None:
-                return self._pane_get(logical, real, identifier, temp, pane_instance_id)
-            real_snap = self._read_real(real)
-            baseline = self._baseline(real, identifier, temp, logical=logical)
-            user_temp = self._user_draft_path(identifier)
-            user_snap: dict[str, Any] | None = None
-            if user_temp.is_file():
-                try:
-                    user_snap = self._read_real(user_temp)
-                except Exception:
-                    user_snap = None
-            turn_ctx = self._turn_contexts.get(identifier)
-            if user_snap is None and turn_ctx and turn_ctx.get("userDraftContent") is not None:
-                user_content = str(turn_ctx["userDraftContent"])
-                user_hash = str(turn_ctx.get("userDraftHash") or hashlib.sha256(user_content.encode("utf-8")).hexdigest())
-                user_snap = {
-                    **real_snap,
-                    "content": user_content,
-                    "version": user_hash,
-                }
-            if user_snap is not None:
-                ubase_path = self._user_base_real_path(identifier)
-                ubase_snap = None
-                if ubase_path.is_file():
-                    try:
-                        ubase_snap = self._read_real(ubase_path)
-                    except Exception:
-                        ubase_snap = None
-                merge_base_content = ubase_snap["content"] if ubase_snap is not None else baseline["content"]
-                if ubase_snap is not None and ubase_snap["version"] == real_snap["version"]:
-                    merged_text, has_conflict = user_snap["content"], False
-                else:
-                    merged_text, has_conflict = _merge3_text(
-                        merge_base_content, user_snap["content"], real_snap["content"]
-                    )
-                merged_hash = hashlib.sha256(merged_text.encode("utf-8")).hexdigest()
-                changed = (
-                    merged_hash != baseline["version"]
-                    or real_snap["version"] != baseline["version"]
-                    or user_snap["version"] != baseline["version"]
-                )
-                current_version = hashlib.sha256(
-                    f"{real_snap['version']}:{user_snap['version']}:{merged_hash}".encode("utf-8")
-                ).hexdigest()
-                work_obj = {
-                    "content": merged_text,
-                    "hash": user_snap["version"],
-                    "mergedHash": merged_hash,
-                    "baseVersion": baseline["version"],
-                    "realContent": real_snap["content"],
-                    "realHash": real_snap["version"],
-                    "userContent": user_snap["content"],
-                    "userHash": user_snap["version"],
-                    "hasConflict": has_conflict,
-                    "updatedAt": (user_temp.stat().st_mtime if user_temp.is_file() else time.time()),
-                } if changed else None
-            else:
-                changed = real_snap["version"] != baseline["version"]
-                current_version = real_snap["version"]
-                work_obj = {
-                    "content": real_snap["content"],
-                    "hash": real_snap["version"],
-                    "mergedHash": real_snap["version"],
-                    "baseVersion": baseline["version"],
-                    "realContent": real_snap["content"],
-                    "realHash": real_snap["version"],
-                    "userContent": None,
-                    "userHash": None,
-                    "hasConflict": False,
-                    "updatedAt": real.stat().st_mtime,
-                } if changed else None
-
-            conflict_info = self._bot_conflicts.get(identifier)
-            res: dict[str, Any] = {
-                "path": logical, "live": True,
-                "realPath": str(real), "tempPath": str(temp),
-                "currentVersion": current_version,
-                "turnActive": identifier in self.turns,
-                "state": "pending" if changed else "clean",
-                "saved": baseline,
-                "work": work_obj,
-            }
-            if changed or user_snap is not None:
-                res["realVersion"] = real_snap["version"]
-                res["realContent"] = real_snap["content"]
-                res["userDraft"] = ({
-                    "content": user_snap["content"],
-                    "version": user_snap["version"],
-                    "hash": user_snap["version"],
-                } if user_snap is not None else None)
-            if conflict_info:
-                res["botConflict"] = conflict_info
-            return res
+            state = self._pane_get(logical, real, identifier, temp, self._need_pane(pane_instance_id))
+            self._auto_cache_neighbours(logical)
+            return state
 
     def write(self, rel: str, content: str, *, expect_hash: str | None,
               base_version: str, allow_concurrent: bool = False,
-              user_draft: bool = False, pane_instance_id: str | None = None) -> dict[str, Any]:
+              user_draft: bool = False, pane_instance_id: str,
+              lock: bool = False) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
-            if pane_instance_id is not None:
-                return self._pane_stage(
-                    logical, real, identifier, temp, pane_instance_id,
-                    content=content, expect_hash=expect_hash, base_version=base_version,
-                    user_draft=user_draft,
-                )
-            if user_draft:
-                baseline = self._baseline(real, identifier, temp, logical=logical)
-                real_snap = self._read_real(real)
-                user_temp = self._user_draft_path(identifier)
-                ubase_path = self._user_base_real_path(identifier)
-                if not user_temp.is_file():
-                    self._atomic_copy_bytes(user_temp, real.read_bytes())
-                if not ubase_path.is_file() or identifier not in self.turns:
-                    self._atomic_copy_bytes(ubase_path, real.read_bytes())
-                u_before = self._read_real(user_temp)
-                try:
-                    save_text_cas(user_temp, content, u_before["version"], self.max_bytes)
-                except Exception:
-                    raw_u = content.encode("utf-8")
-                    self._atomic_copy_bytes(user_temp, raw_u)
-                u_after = self._read_real(user_temp)
-                user_hash = u_after["version"]
-                user_content_norm = u_after["content"]
-                ubase_snap = self._read_real(ubase_path) if ubase_path.is_file() else baseline
-                if ubase_snap["version"] == real_snap["version"]:
-                    merged_text, has_conflict = user_content_norm, False
-                else:
-                    merged_text, has_conflict = _merge3_text(
-                        ubase_snap["content"], user_content_norm, real_snap["content"]
-                    )
-                merged_hash = hashlib.sha256(merged_text.encode("utf-8")).hexdigest()
-                changed = (
-                    user_hash != baseline["version"]
-                    or real_snap["version"] != baseline["version"]
-                    or merged_hash != baseline["version"]
-                )
-                if not changed and user_hash == real_snap["version"]:
-                    user_temp.unlink(missing_ok=True)
-                    composite_ver = real_snap["version"]
-                else:
-                    composite_ver = hashlib.sha256(
-                        f"{real_snap['version']}:{user_hash}:{merged_hash}".encode("utf-8")
-                    ).hexdigest()
-                return {
-                    "state": "pending" if changed else "clean",
-                    "hash": user_hash if changed else None,
-                    "currentVersion": composite_ver,
-                    "realVersion": real_snap["version"],
-                    "mergedHash": merged_hash,
-                    "mergedContent": merged_text,
-                    "hasConflict": has_conflict,
-                    "userDraft": True,
-                    "concurrentStaged": identifier in self.turns,
-                    "updatedAt": time.time(),
-                }
-
-            if identifier in self.turns:
-                if not allow_concurrent:
-                    self._check_not_in_bot_turn(identifier)
-                # Concurrent user edit during an active bot turn: stage into _turn_contexts
-                # so Pi Coding Agent can still edit the untouched real file on disk without retry loops!
-                baseline = self._baseline(real, identifier, temp, logical=logical)
-                turn_ctx = self._turn_contexts.setdefault(identifier, {})
-                turn_ctx["userDraftContent"] = content
-                user_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                turn_ctx["userDraftHash"] = user_hash
-                changed = user_hash != baseline["version"]
-                return {
-                    "state": "pending" if changed else "clean",
-                    "hash": user_hash if changed else None,
-                    "currentVersion": user_hash,
-                    "concurrentStaged": True,
-                    "updatedAt": time.time(),
-                }
-            baseline = self._baseline(real, identifier, temp, logical=logical)
-            if baseline["version"] != base_version:
-                raise WorkingCopyError(409, "Accepted Markdown baseline changed",
-                                       reason="baseline_changed",
-                                       currentVersion=baseline["version"])
-            before = self._read_real(real)
-            expected = expect_hash or base_version
-            if before["version"] != expected:
-                raise WorkingCopyError(409, "Project file changed in another editor",
-                                       reason="stale",
-                                       currentHash=(before["version"] if
-                                                    before["version"] != base_version else None),
-                                       currentVersion=before["version"])
-            try:
-                result = save_text_cas(real, content, expected, self.max_bytes)
-            except TextFileError as exc:
-                raise WorkingCopyError(exc.status, str(exc), reason="stale",
-                                       **exc.details) from exc
-            self._update_meta(identifier, logical, real, temp, real_sha=result["version"], temp_sha=baseline["version"])
-            changed = result["version"] != baseline["version"]
-            return {"state": "pending" if changed else "clean",
-                    "hash": result["version"] if changed else None,
-                    "currentVersion": result["version"], "updatedAt": time.time()}
+            return self._pane_stage(
+                logical, real, identifier, temp, self._need_pane(pane_instance_id),
+                content=content, expect_hash=expect_hash, base_version=base_version,
+                user_draft=user_draft, lock=lock,
+            )
 
     def patch(self, rel: str, patches: list[dict[str, Any]], *,
               expect_hash: str | None, base_version: str,
               allow_concurrent: bool = False,
-              user_draft: bool = False, pane_instance_id: str | None = None) -> dict[str, Any]:
+              user_draft: bool = False, pane_instance_id: str,
+              lock: bool = False) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
-            if pane_instance_id is not None:
-                return self._pane_stage(
-                    logical, real, identifier, temp, pane_instance_id,
-                    patches=patches, expect_hash=expect_hash, base_version=base_version,
-                    user_draft=user_draft,
-                )
-            if user_draft:
-                baseline = self._baseline(real, identifier, temp, logical=logical)
-                real_snap = self._read_real(real)
-                user_temp = self._user_draft_path(identifier)
-                if not user_temp.is_file():
-                    self._atomic_copy_bytes(user_temp, real.read_bytes())
-                u_before = self._read_real(user_temp)
-                try:
-                    result = patch_text_cas(user_temp, patches, u_before["version"], self.max_bytes)
-                except TextFileError as exc:
-                    reason = "stale" if exc.status == 409 else "invalid_patch"
-                    raise WorkingCopyError(exc.status, str(exc), reason=reason,
-                                           **exc.details) from exc
-                u_after = self._read_real(user_temp)
-                if identifier in self.turns:
-                    turn_ctx = self._turn_contexts.setdefault(identifier, {})
-                    turn_ctx["userDraftContent"] = u_after["content"]
-                    turn_ctx["userDraftHash"] = result["version"]
-                ubase_path = self._user_base_real_path(identifier)
-                if not ubase_path.is_file() or identifier not in self.turns:
-                    self._atomic_copy_bytes(ubase_path, real.read_bytes())
-                ubase_snap = self._read_real(ubase_path) if ubase_path.is_file() else baseline
-                if ubase_snap["version"] == real_snap["version"]:
-                    merged_text, has_conflict = u_after["content"], False
-                else:
-                    merged_text, has_conflict = _merge3_text(
-                        ubase_snap["content"], u_after["content"], real_snap["content"]
-                    )
-                merged_hash = hashlib.sha256(merged_text.encode("utf-8")).hexdigest()
-                changed = (
-                    result["version"] != baseline["version"]
-                    or real_snap["version"] != baseline["version"]
-                    or merged_hash != baseline["version"]
-                )
-                if not changed and result["version"] == real_snap["version"]:
-                    user_temp.unlink(missing_ok=True)
-                    composite_ver = real_snap["version"]
-                else:
-                    composite_ver = hashlib.sha256(
-                        f"{real_snap['version']}:{result['version']}:{merged_hash}".encode("utf-8")
-                    ).hexdigest()
-                return {
-                    "path": logical,
-                    "state": "pending" if changed else "clean",
-                    "hash": result["version"] if changed else None,
-                    "currentVersion": composite_ver,
-                    "realVersion": real_snap["version"],
-                    "mergedHash": merged_hash,
-                    "mergedContent": merged_text,
-                    "hasConflict": has_conflict,
-                    "userDraft": True,
-                    "updatedAt": time.time(),
-                }
-
-            if not allow_concurrent:
-                self._check_not_in_bot_turn(identifier)
-            baseline = self._baseline(real, identifier, temp, logical=logical)
-            if baseline["version"] != base_version:
-                raise WorkingCopyError(
-                    409,
-                    "Accepted Markdown baseline changed",
-                    reason="baseline_changed",
-                    currentVersion=baseline["version"],
-                )
-            before = self._read_real(real)
-            expected = expect_hash or base_version
-            if before["version"] != expected:
-                raise WorkingCopyError(
-                    409,
-                    "Project file changed in another editor",
-                    reason="stale",
-                    currentHash=(before["version"]
-                                 if before["version"] != base_version else None),
-                    currentVersion=before["version"],
-                )
-            try:
-                result = patch_text_cas(real, patches, expected, self.max_bytes)
-            except TextFileError as exc:
-                reason = "stale" if exc.status == 409 else "invalid_patch"
-                raise WorkingCopyError(exc.status, str(exc), reason=reason,
-                                       **exc.details) from exc
-            self._update_meta(identifier, logical, real, temp, real_sha=result["version"], temp_sha=baseline["version"])
-            changed = result["version"] != baseline["version"]
-            return {
-                "path": logical,
-                "state": "pending" if changed else "clean",
-                "hash": result["version"] if changed else None,
-                "currentVersion": result["version"],
-                "updatedAt": time.time(),
-            }
+            return self._pane_stage(
+                logical, real, identifier, temp, self._need_pane(pane_instance_id),
+                patches=patches, expect_hash=expect_hash, base_version=base_version,
+                user_draft=user_draft, lock=lock,
+            )
 
     def save(self, rel: str, *, expect_hash: str | None,
              expect_saved_version: str, now_ts: float | None = None,
-             pane_instance_id: str | None = None) -> dict[str, Any]:
+             pane_instance_id: str, scope=None, choices=None) -> dict[str, Any]:
+        """The one save: Ctrl+S, the Save button and a per-chunk Save all end here."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
-            if pane_instance_id is not None:
-                return self._pane_save(
-                    logical, real, identifier, temp, pane_instance_id,
-                    expect_hash=expect_hash, expect_saved_version=expect_saved_version, now_ts=now_ts,
-                )
-            # Allow Save (Ctrl+S) even while Lanbot is running so the user is never blocked!
-            baseline = self._baseline(real, identifier, temp, logical=logical)
-            if expect_saved_version and baseline["version"] != expect_saved_version:
-                raise WorkingCopyError(409, "Baseline changed in another browser",
-                                       reason="baseline_changed",
-                                       currentVersion=baseline["version"])
-            user_temp = self._user_draft_path(identifier)
-            turn_ctx = self._turn_contexts.get(identifier)
-            if user_temp.is_file() or (turn_ctx and turn_ctx.get("userDraftContent") is not None):
-                real_snap = self._read_real(real)
-                if user_temp.is_file():
-                    user_text = self._read_real(user_temp)["content"]
-                else:
-                    user_text = str(turn_ctx["userDraftContent"])
-                ubase_path = self._user_base_real_path(identifier)
-                ubase_snap = self._read_real(ubase_path) if ubase_path.is_file() else baseline
-                if ubase_snap["version"] == real_snap["version"]:
-                    merged_text = user_text
-                else:
-                    merged_text, _ = _merge3_text(ubase_snap["content"], user_text, real_snap["content"])
-                try:
-                    save_text_cas(real, merged_text, real_snap["version"], self.max_bytes)
-                except Exception:
-                    self._atomic_copy_bytes(real, merged_text.encode("utf-8"))
-                raw = real.read_bytes()
-                ver = hashlib.sha256(raw).hexdigest()
-                self._atomic_copy_bytes(temp, raw)
-                user_temp.unlink(missing_ok=True)
-                self._user_base_real_path(identifier).unlink(missing_ok=True)
-                if turn_ctx:
-                    turn_ctx.pop("userDraftContent", None)
-                    turn_ctx.pop("userDraftHash", None)
-                self._record_version_snapshot(identifier, raw, ts=now_ts, is_initial=False)
-                self._bot_conflicts.pop(identifier, None)
-                self._update_meta(identifier, logical, real, temp, real_sha=ver, temp_sha=ver)
-                return {
-                    "state": "clean",
-                    "version": ver,
-                    "bytes": len(raw),
-                    "tempPath": str(temp),
-                    "mergedContent": merged_text,
-                }
-
-            current = self._read_real(real)
-            expected = expect_hash or baseline["version"]
-            if current["version"] != expected:
-                raise WorkingCopyError(409, "Project file changed before Accept",
-                                       reason="stale", currentVersion=current["version"])
-            raw = real.read_bytes()
-            if hashlib.sha256(raw).hexdigest() != current["version"]:
-                raise WorkingCopyError(409, "Project file changed during snapshot",
-                                       reason="stale")
-            self._atomic_copy_bytes(temp, raw)
-            self._record_version_snapshot(identifier, raw, ts=now_ts, is_initial=False)
-            self._bot_conflicts.pop(identifier, None)
-            self._update_meta(identifier, logical, real, temp, real_sha=current["version"], temp_sha=current["version"])
-            return {"state": "clean", "version": current["version"],
-                    "bytes": len(raw), "tempPath": str(temp)}
+            return self._pane_save(
+                logical, real, identifier, temp, self._need_pane(pane_instance_id),
+                expect_hash=expect_hash, expect_saved_version=expect_saved_version, now_ts=now_ts,
+                scope=scope, choices=choices,
+            )
 
     def list_versions(self, rel: str) -> dict[str, Any]:
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
             current = self._read_real(real)
             baseline = self._baseline(real, identifier, temp, logical=logical)
+            self._observe_real(identifier, real)
             entries = self._load_version_index(identifier)
             today_date = datetime.date.today()
             yesterday_date = today_date - datetime.timedelta(days=1)
@@ -1433,7 +1220,6 @@ class LiveMarkdownStore:
                     "id": str(item.get("id") or ver_hash[:10]),
                     "version": ver_hash,
                     "timestamp": ts,
-                    "windowStart": float(item.get("windowStart") or ts),
                     "dateKey": d_key,
                     "dateLabel": date_label,
                     "dateSub": date_sub,
@@ -1461,7 +1247,7 @@ class LiveMarkdownStore:
             }
 
     def restore_version(self, rel: str, *, version_id: str = "", version_hash: str = "",
-                        pane_instance_id: str | None = None) -> dict[str, Any]:
+                        pane_instance_id: str) -> dict[str, Any]:
         """Put a saved version on disk. The replaced text stays in the version list."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
@@ -1486,12 +1272,11 @@ class LiveMarkdownStore:
             snap = snapshot_from_bytes(raw_bytes)
             current = self._read_real(real)
             pane_files = None
-            if pane_instance_id is not None:
-                draft_path, meta_path, pane_id = self._pane_paths(identifier, pane_instance_id)
-                meta, _ = self._pane_open(draft_path, meta_path, pane_id, current["version"])
-                if meta is not None:
-                    pane_files = (draft_path, meta_path)
-                    self._checkpoint_version(identifier, draft_path.read_bytes())
+            draft_path, meta_path, pane_id = self._pane_paths(identifier, self._need_pane(pane_instance_id))
+            meta, _ = self._pane_open(draft_path, meta_path, pane_id, current["version"])
+            if meta is not None:
+                pane_files = (draft_path, meta_path)
+                self._checkpoint_version(identifier, draft_path.read_bytes())
             self._checkpoint_version(identifier, real.read_bytes())
             try:
                 save_text_cas(real, snap["content"], current["version"], self.max_bytes)
@@ -1507,114 +1292,18 @@ class LiveMarkdownStore:
                 **state,
             }
 
-    def accept_partial(self, rel: str, content: str, *,
-                       expect_saved_version: str,
-                       expect_current_version: str,
-                       next_real_content: str | None = None,
-                       next_user_content: str | None = None,
-                       pane_instance_id: str | None = None,
-                       expect_hash: str | None = None) -> dict[str, Any]:
-        logical, real, identifier, temp = self._resolve(rel)
-        with self.lock:
-            if pane_instance_id is not None:
-                return self._pane_accept_partial(
-                    logical, real, identifier, temp, pane_instance_id,
-                    content=content, expect_hash=expect_hash,
-                    expect_saved_version=expect_saved_version,
-                    expect_current_version=expect_current_version,
-                    next_real_content=next_real_content, next_user_content=next_user_content,
-                )
-            baseline = self._baseline(real, identifier, temp, logical=logical)
-            current = self._read_real(real)
-            user_temp = self._user_draft_path(identifier)
-            if next_real_content is not None or next_user_content is not None:
-                if next_real_content is not None:
-                    try:
-                        save_text_cas(real, next_real_content, current["version"], self.max_bytes)
-                        current = self._read_real(real)
-                    except TextFileError as exc:
-                        raise WorkingCopyError(exc.status, str(exc), **exc.details) from exc
-                if content is not None:
-                    try:
-                        b_res = save_text_cas(temp, content, baseline["version"], self.max_bytes)
-                    except TextFileError as exc:
-                        raise WorkingCopyError(exc.status, str(exc), **exc.details) from exc
-                    if b_res["version"] != baseline["version"]:
-                        self._record_version_snapshot(identifier, temp.read_bytes(), is_initial=False)
-                else:
-                    b_res = baseline
-                ubase_path = self._user_base_real_path(identifier)
-                if next_user_content is not None:
-                    if self._normalized_text(next_user_content) == self._normalized_text(current["content"]):
-                        user_temp.unlink(missing_ok=True)
-                        ubase_path.unlink(missing_ok=True)
-                    else:
-                        if not user_temp.is_file():
-                            self._atomic_copy_bytes(user_temp, real.read_bytes())
-                        u_cur = self._read_real(user_temp)
-                        save_text_cas(user_temp, next_user_content, u_cur["version"], self.max_bytes)
-                        self._atomic_copy_bytes(ubase_path, real.read_bytes())
-                else:
-                    user_temp.unlink(missing_ok=True)
-                    ubase_path.unlink(missing_ok=True)
-                self._update_meta(identifier, logical, real, temp, real_sha=current["version"], temp_sha=b_res["version"])
-                st = self.get(rel)
-                return {
-                    **st,
-                    "state": st["state"],
-                    "version": b_res["version"],
-                    "currentVersion": st["currentVersion"],
-                    "realVersion": current["version"],
-                }
-
-            if baseline["version"] != expect_saved_version or (
-                current["version"] != expect_current_version and not user_temp.is_file()
-            ):
-                raise WorkingCopyError(409, "Project file/baseline changed before accepting hunk",
-                                       reason="stale")
-            try:
-                result = save_text_cas(temp, content, expect_saved_version, self.max_bytes)
-            except TextFileError as exc:
-                raise WorkingCopyError(exc.status, str(exc), **exc.details) from exc
-            self._update_meta(identifier, logical, real, temp, real_sha=current["version"], temp_sha=result["version"])
-            return {"state": "clean" if current["version"] == result["version"]
-                    else "pending", "version": result["version"],
-                    "currentVersion": current["version"]}
-
     def discard(self, rel: str, *, expect_hash: str | None,
-                pane_instance_id: str | None = None) -> dict[str, Any]:
+                pane_instance_id: str) -> dict[str, Any]:
         """Restore All resets disk; a pane with its own draft drops only that draft."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
-            if pane_instance_id is not None:
-                return self._pane_discard(
-                    logical, real, identifier, temp, pane_instance_id, expect_hash=expect_hash,
-                )
-            baseline = self._baseline(real, identifier, temp, logical=logical)
-            user_temp = self._user_draft_path(identifier)
-            had_user_temp = user_temp.is_file()
-            u_hash = self._read_real(user_temp)["version"] if had_user_temp else None
-            user_temp.unlink(missing_ok=True)
-            self._user_base_real_path(identifier).unlink(missing_ok=True)
-            turn_ctx = self._turn_contexts.get(identifier)
-            if turn_ctx and turn_ctx.get("userDraftContent") is not None:
-                turn_ctx.pop("userDraftContent", None)
-                turn_ctx.pop("userDraftHash", None)
-            self._bot_conflicts.pop(identifier, None)
-            current = self._read_real(real)
-            if expect_hash and current["version"] != expect_hash and current["version"] != baseline["version"] and expect_hash != u_hash:
-                raise WorkingCopyError(409, "Cannot undo newer external file changes",
-                                       reason="stale", currentVersion=current["version"])
-            try:
-                result = save_text_cas(real, baseline["content"],
-                                       current["version"], self.max_bytes)
-            except TextFileError as exc:
-                raise WorkingCopyError(exc.status, str(exc), **exc.details) from exc
-            self._update_meta(identifier, logical, real, temp, real_sha=result["version"], temp_sha=baseline["version"])
-            return {"ok": True, "path": logical, "state": "clean",
-                    "version": result["version"]}
+            return self._pane_discard(
+                logical, real, identifier, temp, self._need_pane(pane_instance_id),
+                expect_hash=expect_hash,
+            )
 
     def begin_turn(self, rel: str, expect_hash: str | None) -> dict[str, Any]:
+        """LanternBot starts writing this file: saves from panes wait until end_turn."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
             if identifier in self.turns:
@@ -1622,18 +1311,7 @@ class LiveMarkdownStore:
                                        reason="pi_turn")
             baseline = self._baseline(real, identifier, temp, logical=logical)
             current = self._read_real(real)
-            user_temp = self._user_draft_path(identifier)
-            u_hash = self._read_real(user_temp)["version"] if user_temp.is_file() else None
-            if expect_hash and current["version"] != expect_hash and expect_hash != u_hash and expect_hash != baseline["version"]:
-                # Allow bot turn to proceed on latest real disk version without blocking
-                pass
             self.turns[identifier] = current["version"]
-            self._turn_contexts[identifier] = {
-                "baseVersion": current["version"],
-                "baseContent": current["content"],
-                "userDraftContent": None,
-                "userDraftHash": None,
-            }
             self._write_guard()
             return {"path": logical, "workingPath": str(real),
                     "hash": current["version"] if
@@ -1645,43 +1323,26 @@ class LiveMarkdownStore:
         return self._read_real(real)["version"]
 
     def end_turn(self, rel: str) -> dict[str, Any]:
+        """The bot is done: panes' deferred saves run against the file as the bot left it."""
         logical, real, identifier, temp = self._resolve(rel)
         with self.lock:
             before = self.turns.pop(identifier, "")
-            turn_ctx = self._turn_contexts.pop(identifier, None) or {}
-            after_snap = self._read_real(real)
-            after = after_snap["version"]
-            bot_touched = bool(before and after != before)
-            user_draft = turn_ctx.get("userDraftContent")
-            merged_conflict = False
-            if user_draft is not None:
-                base_text = str(turn_ctx.get("baseContent") or "")
-                bot_text = after_snap["content"]
-                merged_text, has_conflict = _merge3_text(base_text, str(user_draft), bot_text)
-                merged_conflict = has_conflict
-                try:
-                    res = save_text_cas(real, merged_text, after, self.max_bytes)
-                    after = res["version"]
-                except Exception:
-                    pass
-                if has_conflict:
-                    self._bot_conflicts[identifier] = {
-                        "botContent": bot_text,
-                        "botVersion": after_snap["version"],
-                        "userContent": str(user_draft),
-                        "baseContent": base_text,
-                        "timestamp": time.time(),
-                    }
-                else:
-                    self._bot_conflicts.pop(identifier, None)
+            after = self._read_real(real)["version"]
             self._update_meta(identifier, logical, real, temp, real_sha=after)
             self._write_guard()
-            return {
-                "path": logical,
-                "hash": after,
-                "realTouched": bot_touched or (user_draft is not None),
-                "conflict": merged_conflict,
-            }
+            self._flush_deferred(logical, real, identifier, temp)
+            return {"path": logical, "hash": after,
+                    "realTouched": bool(before and after != before), "conflict": False}
+
+    def turn_active(self, rel: str) -> bool:
+        _logical, _real, identifier, _temp = self._resolve(rel)
+        return identifier in self.turns
+
+    @staticmethod
+    def _need_pane(pane_instance_id: "str | None") -> str:
+        if not pane_instance_id:
+            raise WorkingCopyError(400, "paneInstanceId is required", reason="pane_required")
+        return pane_instance_id
 
     def working_path(self, rel: str) -> Path | None:
         _logical, real, _id, _temp = self._resolve(rel)
@@ -1706,6 +1367,7 @@ class LiveMarkdownStore:
             "activeScope": self.active_scope,
             "allowedTools": list(self.active_tools),
             "rootDir": str(self.root),
+            "rootDirs": [str(r) for r in self.roots.roots],
             "tempDir": str(self.temp_dir),
             "markdownSuffixes": sorted(self.suffixes),
         }

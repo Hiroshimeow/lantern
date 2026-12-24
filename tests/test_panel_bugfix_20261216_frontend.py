@@ -16,10 +16,12 @@ class PanelBugfix20261216Tests(unittest.TestCase):
     def test_panel_a_nav_row_mirrors_panel_b(self):
         # AGENTS.md: both panes have identical Back/Forward/Up + address +
         # Parent folder, same labels (no 'Pane A'/'Pane B' wording).
-        for token in ['paneANav', 'paneABackBtn', 'paneAForwardBtn', 'paneAUpBtn',
+        for token in ['paneANav', 'paneAForwardBtn', 'paneAUpBtn',
                       'paneAAddress', 'paneASort', 'Parent folder',
-                      'title="Back"', 'title="Forward"', 'bindPaneANav', 'syncPaneANav']:
+                      'title="Forward"', 'bindPaneANav', 'syncPaneANav']:
             assert token in PANES, token
+        # Owner 2026-12-20: Back is the first tile of the grid, not a toolbar button.
+        assert 'paneABackBtn' not in PANES and 'paneAHeadBackBtn' not in PANES
         for stale in ['Pane A back', 'Pane A forward']:
             assert stale not in PANES, stale
         # split-only compact row: no wasted row in single mode

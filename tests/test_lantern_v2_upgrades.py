@@ -12,7 +12,7 @@ from lantern.pi_chat import (
     extract_message_text,
 )
 from lantern.system_telemetry import get_system_telemetry
-from lantern.working_copy import WorkingCopyStore
+from lantern.live_markdown import LiveMarkdownStore
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -114,7 +114,7 @@ class LanternV2UpgradesTests(unittest.TestCase):
     def test_favorite_models_toggle_and_persistence(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            work = WorkingCopyStore(root, root / ".lantern" / "work", {".md"})
+            work = LiveMarkdownStore(root, root / ".lantern" / "work", {".md"})
             mgr = LanternBotManager(root, lambda _: None, work_store=work, session_dir=root / ".lantern" / "sessions")
             res1 = mgr.toggle_favorite_model("openai", "gpt-5")
             self.assertIn("openai/gpt-5", res1["favorites"])

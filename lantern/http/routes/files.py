@@ -17,7 +17,6 @@ from typing import List, Optional, Tuple
 
 from lantern.config import (CHUNK_SIZE, MAX_TEXT_PREVIEW, MAX_ZIP_PAYLOAD, normalize_conflict, normalize_recursive_depth, normalize_sort)
 from lantern.filesystem import BadRequest
-from lantern.md_editor import MarkdownEditorError, read_document as read_markdown_document
 from lantern.text_file import TextFileError
 
 
@@ -361,6 +360,7 @@ class FilesRoutes:
         # Query fields are already decoded by parse_qs. Encode as URL path
         # before safe_join so folders containing #, ? or % survive intact.
         base = self.app.files.safe_join("/" + self.app.files.quote_path(base_rel))
+        self.app.files.refuse_root_page(base)
         if base.exists() and not base.is_dir():
             raise BadRequest("upload path is not a folder")
         parts: List[str] = []
@@ -1094,7 +1094,7 @@ class FilesRoutes:
         archive = self.app.files.resolve_existing(str(data.get("path", "")))
         if not archive.is_file():
             raise BadRequest("archive path must be a file")
-        dest = self.app.files.resolve_destination_dir(data, archive.parent.resolve().relative_to(self.app.config.root.resolve()).as_posix())
+        dest = self.app.files.resolve_destination_dir(data, self.app.files.roots.logical(archive.parent.resolve()))
         conflict = normalize_conflict(data.get("conflict", "rename"))
         result = self.app.files.extract_archive(archive, dest, conflict)
         result["dest"] = self.app.files.rel_url_for_path(dest).lstrip("/")
@@ -1276,9 +1276,8 @@ class FilesRoutes:
                     zf.write(target, target.name)
 
     def serve_directory(self, path: Path) -> None:
-        rel = path.resolve().relative_to(self.app.config.root.resolve()).as_posix()
-        if rel == ".": rel = ""
-        esc_root = self.app.files.html_escape(str(self.app.config.root))
+        rel = self.app.files.roots.logical(path.resolve())
+        esc_root = self.app.files.html_escape("Roots" if self.app.files.roots.multi else str(self.app.config.root))
         esc_rel = self.app.files.html_escape(rel)
         build_stamp = _build_stamp()
         body = f"""
@@ -1290,7 +1289,6 @@ class FilesRoutes:
         <div class="brand-meta"><div class="brand-sub" title="{esc_root}">{esc_root}</div></div>
       </div>
       <div class="nav-cluster" role="group" aria-label="Folder history">
-        <button id="navBackBtn" class="btn icon-only" onclick="navHistoryBack()" title="Back (Alt+Left)" aria-label="Back" disabled>←</button>
         <button id="navFwdBtn" class="btn icon-only" onclick="navHistoryForward()" title="Forward (Alt+Right)" aria-label="Forward" disabled>→</button>
         <button id="navUpBtn" class="btn icon-only" onclick="navParentFolder()" title="Parent folder (Alt+Up)" aria-label="Up">↑</button>
       </div>
@@ -1440,7 +1438,6 @@ class FilesRoutes:
       <section id="splitPaneB" class="split-pane split-pane-secondary hidden" aria-label="Split pane">
         <div class="split-pane-head">
           <div class="split-pane-nav" role="group" aria-label="Folder history">
-            <button id="splitPaneBackBtn" class="btn small icon-only" type="button" title="Back" aria-label="Back">&#8592;</button>
             <button id="splitPaneForwardBtn" class="btn small icon-only" type="button" title="Forward" aria-label="Forward">&#8594;</button>
             <button id="splitPaneUpBtn" class="btn small icon-only" type="button" title="Parent folder" aria-label="Parent folder">&#8593;</button>
           </div>
@@ -1603,6 +1600,7 @@ class FilesRoutes:
   <button role="menuitem" tabindex="-1" data-act="extract" onclick="contextAction('extract')">📦 <span data-i18n="extract">Extract</span></button>
   <button role="menuitem" tabindex="-1" data-act="share" onclick="contextAction('share')">🔗 Copy Link</button>
   <button role="menuitem" tabindex="-1" data-act="favorite" onclick="contextAction('favorite')">Favorite / Unfavorite</button>
+  <button role="menuitem" tabindex="-1" data-act="snapshot" onclick="contextAction('snapshot')">📸 Snapshot Markdown</button>
   <button role="menuitem" tabindex="-1" data-act="properties" onclick="contextAction('properties')">ℹ️ Properties</button>
   <button role="menuitem" tabindex="-1" data-act="delete" class="danger" onclick="contextAction('delete')">🗑 <span data-i18n="delete">Delete</span> (Del)</button>
 </div>
@@ -1615,20 +1613,18 @@ class FilesRoutes:
             self.send_error(404, "file not found"); return
         if self.app.files.classify(path) != "text":
             self.send_error(400, "not editable text"); return
-        st = path.stat()
-        if st.st_size > MAX_TEXT_PREVIEW:
+        rel = self.app.files.roots.logical(path.resolve())
+        if path.suffix.lower() in {".md", ".markdown"}:
+            # A direct ?edit=1 link opens the normal Markdown pane in Source mode.
+            # The generic textarea must never publish a second Markdown save.
+            return self.api_plugin_preview(urllib.parse.urlencode({"p": rel}))
+        if path.stat().st_size > MAX_TEXT_PREVIEW:
             self.send_error(413, "text file too large to edit safely"); return
-        rel = path.resolve().relative_to(self.app.config.root.resolve()).as_posix()
-        is_markdown = path.suffix.lower() in {".md", ".markdown"}
         try:
-            document = (
-                read_markdown_document(path)
-                if is_markdown
-                else self.app.files.read_text_snapshot(path)
-            )
+            document = self.app.files.read_text_snapshot(path)
             content = document["content"]
             version = document["version"]
-        except (MarkdownEditorError, TextFileError) as e:
+        except TextFileError as e:
             self.send_error(e.status, str(e)); return
         except Exception as e:
             self.send_error(500, f"cannot read file: {e}"); return
@@ -1638,7 +1634,6 @@ class FilesRoutes:
 <div class="editor">
   <div class="editorbar">
     <a class="btn" href="{back}">↩ Back</a>
-    {f'<a class="btn" href="/api/plugin/preview?p={urllib.parse.quote(rel)}">Preview</a>' if is_markdown else ''}
     <div class="title">📝 {self.app.files.html_escape(rel)}</div>
     <div class="grow"></div>
     <span id="saveStatus" class="sub"></span>
@@ -1650,16 +1645,15 @@ class FilesRoutes:
 <div id="termDrawer" class="term-drawer" style="height:{int(self.app.config.terminal_start_height_px)}px" role="region" aria-label="Terminal and source control"></div>
 <div id="toast" class="toast"></div>
 <script>
-const markdownSource = {self.app.files.json_dumps(is_markdown)};
 let sourceVersion = {self.app.files.json_dumps(version)};
-document.body.dataset.lanternChatKind = markdownSource ? "markdown" : "file";
+document.body.dataset.lanternChatKind = "file";
 document.body.dataset.lanternChatPath = {self.app.files.json_dumps(rel)};
 if (window.APP) window.APP.currentPath = {self.app.files.json_dumps("" if parent == "." else parent)};
 async function saveEdit(){{
   const st=document.getElementById('saveStatus'); st.textContent='Saving...';
   try{{
     const data={{path:{self.app.files.json_dumps(rel)},content:document.getElementById('editarea').value,version:sourceVersion}};
-    const r=await fetch(markdownSource?'/api/md/save':'/api/save',{{
+    const r=await fetch('/api/save',{{
       method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(data)
     }});
     const j=await r.json();

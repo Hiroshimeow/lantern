@@ -12,7 +12,12 @@
     el.addEventListener('click', fn);
     return el;
   };
-  const api = async (url, options = {}) => {
+  const api = async (url, options = {}, paneInstanceId = '') => {
+    // Every work-state call names its pane: one save function for all editors.
+    if (paneInstanceId && url.startsWith('/api/work?')) url += '&paneInstanceId=' + encodeURIComponent(paneInstanceId);
+    else if (paneInstanceId && url.startsWith('/api/work/')) {
+      options = {...options, body: JSON.stringify({...JSON.parse(options.body), paneInstanceId})};
+    }
     const response = await fetch(url, {cache:'no-store',credentials:'same-origin',...options});
     let result;
     try { result = await response.json(); } catch { throw Error('Invalid response from Lantern server'); }
@@ -44,7 +49,7 @@
         else this.shell.prepend(panel);
       }
       try {
-        const state = await api('/api/work?p=' + encodeURIComponent(this.path));
+        const state = await api('/api/work?p=' + encodeURIComponent(this.path),{},this.paneInstanceId);
         const baseText = state?.saved?.content ?? this.source;
         const currentText = this.currentFullMarkdown ? this.currentFullMarkdown() : this.source;
         const diff = globalThis.LanternMarkdownDiff;
@@ -93,8 +98,10 @@
       } catch (_) {}
     }
 
-    constructor({doc, path, trigger, preview, loadBundle, nonce, onClosed}) {
-      this.path=path; this.trigger=trigger; this.preview=preview;
+    constructor({doc, path, trigger, preview, loadBundle, nonce, onClosed, paneInstanceId, baseVersion}) {
+      this.path=path; this.paneInstanceId=paneInstanceId||'';
+      // One revision of the file this pane's draft is based on, and the hash of the draft itself.
+      this.baseVersion=baseVersion||doc.version; this.draftHash=null; this.trigger=trigger; this.preview=preview;
       this.loadBundle=loadBundle; this.nonce=nonce; this.onClosed=onClosed;
       this.savedSincePreview=false;
       this.source=doc.content; this.version=doc.version; this.bytes=doc.bytes;
@@ -553,6 +560,21 @@
       dlg.showModal();
       return answer;
     }
+    // The one save function: the text just written to this pane's draft is saved now.
+    async acceptDraft(expectedText) {
+      const saved=await api('/api/work/save',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({path:this.path,expectHash:this.draftHash,expectSavedVersion:''}),
+      },this.paneInstanceId);
+      this.draftHash=null; this.baseVersion=saved.version||this.baseVersion;
+      const fail=message=>{const err=Error(message);err.status=409;throw err;};
+      if(saved.conflicts?.length)
+        fail('Another program changed the same lines. Your text is kept in the draft; nothing was overwritten.');
+      if(typeof expectedText==='string'&&typeof saved.realContent==='string'&&
+          saved.realContent.replace(/\r\n/g,'\n')!==expectedText.replace(/\r\n/g,'\n'))
+        fail('The file also changed outside Lantern; reload to see the merged text.');
+      return saved;
+    }
     async flushReal() {
       if(!this.active||!this.page||this.conflict||this.botTurnActive)return false;
       if(this.saving)return this.savePromise || false;
@@ -572,13 +594,17 @@
           const patch=boundaries(this.pageOriginal,current);
           const newSource=this.source.slice(0,this.page.start)+patch+
             this.source.slice(this.page.end);
-          // v9.0 Unified 3-Way Harness: migrated from /api/md/save to /api/work/write (userDraft: true)
+          // Stage the section in this pane's draft before the shared merge/save.
           const result=await api('/api/work/write',{
             method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({path:this.path,baseVersion:this.version,content:newSource,allowConcurrent:true,userDraft:true}),
-          });
+            body:JSON.stringify({path:this.path,baseVersion:this.baseVersion,expectHash:this.draftHash,
+              content:newSource,userDraft:true}),
+          },this.paneInstanceId);
+          this.draftHash=result.hash||result.currentVersion||null;
+          this.baseVersion=result.baseVersion||this.baseVersion;
+          const accepted=await this.acceptDraft(newSource);
           const change=patch.length-(this.page.end-this.page.start);
-          this.version=result.currentVersion||result.version;this.source=newSource;
+          this.version=accepted.currentVersion||accepted.version;this.source=newSource;
           this.savedSincePreview=true;
           this.page.end+=change;
           for(let i=this.pageNumber+1;i<this.index.pages.length;i++){
@@ -618,16 +644,13 @@
       if(this.saving&&!(await this.savePromise))return false;
       if(this.hasUnsaved()&&!(await this.flushReal()))return false;
       try{
-        const state=await api('/api/work?p='+encodeURIComponent(this.path));
+        const state=await api('/api/work?p='+encodeURIComponent(this.path),{},this.paneInstanceId);
         if(!state.saved||state.currentVersion!==this.version){
           this.status('Project .md changed externally. Review before accepting diff.','warn');
           return false;
         }
-        await api('/api/work/save',{
-          method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({path:this.path,expectHash:state.work?.hash||null,
-            expectSavedVersion:state.saved.version}),
-        });
+        const saved=await this.acceptDraft(this.source);
+        this.version=saved.currentVersion||saved.version||this.version;
         if(manual)this.status('Saved.');
         return true;
       }catch(error){
@@ -642,7 +665,7 @@
         throw Error('Cannot finish the current Markdown write.');
       if(this.hasUnsaved()&&!(await this.flushReal()))
         throw Error('Cannot synchronize this section with the real .md.');
-      const state=await api('/api/work?p='+encodeURIComponent(this.path));
+      const state=await api('/api/work?p='+encodeURIComponent(this.path),{},this.paneInstanceId);
       if(state.currentVersion!==this.version)
         throw Error('Project .md changed outside Lantern. Refresh this section before editing.');
       clearTimeout(this.changedTimer);clearTimeout(this.draftTimer);
@@ -674,7 +697,7 @@
     async onBotWorkChanged(final) {
       if(!this.botTurnActive||!final)return;
       try {
-        const state=await api('/api/work?p='+encodeURIComponent(this.path));
+        const state=await api('/api/work?p='+encodeURIComponent(this.path),{},this.paneInstanceId);
         if(!state.saved)throw Error('Project Markdown is missing.');
         if(this.hasUnsaved()){
           this.conflict=true;
@@ -684,7 +707,7 @@
         }
         const next=state.work?.content??state.saved.content;
         if(next===this.source) {
-          this.version=state.currentVersion;
+          this.version=state.currentVersion;this.baseVersion=state.realVersion||this.baseVersion;this.draftHash=null;
           this.status('Lanbot completed; real .md is unchanged.');
           return;
         }
@@ -698,7 +721,7 @@
           target=indexed.pages.findIndex(item=>item.start===oldPage.start);
         const unmapped=target<0;
         if(unmapped)target=0;
-        this.source=next;this.version=state.currentVersion;
+        this.source=next;this.version=state.currentVersion;this.baseVersion=state.realVersion||this.baseVersion;this.draftHash=null;
         this.index=indexed;this.reindex=null;
         this.botTurnActive=false;
         this.host.inert=false;

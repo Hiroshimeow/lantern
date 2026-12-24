@@ -15,10 +15,19 @@ class GalleryExplorerTabsContracts(unittest.TestCase):
         views = (ROOT / "lantern" / "views.py").read_text(encoding="utf-8")
         routes = (ROOT / "lantern" / "http" / "routes" / "files.py").read_text(encoding="utf-8")
         app = (ROOT / "static" / "gallery_app.js").read_text(encoding="utf-8")
+        identity = (ROOT / "static" / "markdown_draft_diff.js").read_text(encoding="utf-8")
+        self.assertIn("window.crypto?.getRandomValues", identity)
+        for client in ("chatbot.js", "markdown_visual_shell.js"):
+            js = (ROOT / "static" / client).read_text(encoding="utf-8")
+            self.assertIn("LanternPaneIdentity.forSession(", js)
+            self.assertNotIn("crypto.randomUUID()", js)
         tabs = (ROOT / "static" / "gallery_tabs.js").read_text(encoding="utf-8")
         css = (ROOT / "static" / "gallery.css").read_text(encoding="utf-8")
 
         self.assertIn('asset_url("gallery_tabs.js")', views)
+        self.assertIn('asset_url("markdown_draft_diff.js")', views)
+        self.assertLess(views.index('src="{markdown_draft_diff_js}"'),
+                        views.index('src="{gallery_tabs_js}"'))
         self.assertLess(
             views.index('src="{gallery_tabs_js}"'),
             views.index('src="{gallery_app_js}"'),
@@ -60,7 +69,7 @@ class GalleryExplorerTabsContracts(unittest.TestCase):
 const fs = require('fs');
 const vm = require('vm');
 const ROOT = process.env.LANTERN_ROOT;
-const source = fs.readFileSync(ROOT + '/static/gallery_tabs.js', 'utf8');
+const source = ['markdown_draft_diff.js','gallery_tabs.js'].map(f => fs.readFileSync(ROOT + '/static/' + f,'utf8')).join('\n');
 const backing = new Map();
 
 function makeContext(currentRef, restores, failPaths = new Set()) {
@@ -99,6 +108,14 @@ function makeContext(currentRef, restores, failPaths = new Set()) {
   sandbox.globalThis = window;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: 'gallery_tabs.js' });
+  const originalCrypto = window.crypto;
+  window.crypto = {getRandomValues: a => require('crypto').randomFillSync(a)};
+  const pane = window.LanternPaneIdentity.forSession('test-http-lan-pane');
+  if (!window.LanternPaneIdentity.UUID_V4.test(pane) ||
+      pane !== window.LanternPaneIdentity.forSession('test-http-lan-pane') ||
+      pane === window.LanternPaneIdentity.forSession('test-other-pane'))
+    throw Error('HTTP LAN pane identity must be stable per key and distinct across keys');
+  window.crypto = originalCrypto;
   const adapter = {
     captureState() { return JSON.parse(JSON.stringify(currentRef.value)); },
     async restoreState(snapshot, meta) {

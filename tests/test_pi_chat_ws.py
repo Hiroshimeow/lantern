@@ -175,7 +175,7 @@ class PiChatWebSocketTests(unittest.TestCase):
         from pathlib import Path
         from lantern.bot_config import LanternBotConfig
         from lantern.pi_chat import LanternBotManager
-        from lantern.working_copy import WorkingCopyStore
+        from lantern.live_markdown import LiveMarkdownStore
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "files"
@@ -198,7 +198,7 @@ class PiChatWebSocketTests(unittest.TestCase):
             })
             manager = LanternBotManager(
                 root, lambda _event: None,
-                work_store=WorkingCopyStore(root, Path(tmp) / "work", {".md"}),
+                work_store=LiveMarkdownStore(root, Path(tmp) / "work", {".md"}),
                 session_dir=Path(tmp) / "sessions",
                 argv_override=[sys.executable, "-u", str(fake)],
                 request_timeout=3,

@@ -113,16 +113,20 @@ class MarkdownPanesHTTPTests(unittest.TestCase):
         code, body = self.request("/api/work/save", {
             "path": doc, "expectHash": draft_b["hash"],
             "expectSavedVersion": base["saved"]["version"], "paneInstanceId": B})
-        self.assertEqual(code, 409, body)
-        self.assertEqual(body["reason"], "stale")
+        # Owner decision (Dec 2026): Save merges instead of refusing.  Owner 2026-12-20: it never
+        # overwrites newer accepted text, so B's edit of the line A already saved is a conflict:
+        # the file keeps A's text and B's text stays in its draft.
+        self.assertEqual(code, 200, body)
+        self.assertEqual(len(body["conflicts"]), 1)
         self.assertEqual((self.root / doc).read_text(encoding="utf-8"), "# Editor A\n")
         self.assertEqual(self.state(doc, B)["userDraft"]["content"].replace("\r\n","\n"), "# Editor B\n")
+        # A typed nothing since its own save, so its draft holds exactly the file.
         self.assertEqual(self.state(doc, A)["userDraft"]["content"].replace("\r\n","\n"), "# Editor A\n")
         code, body = self.request("/api/work/discard", {
-            "path": doc, "expectHash": draft_b["hash"], "paneInstanceId": B})
+            "path": doc, "expectHash": self.state(doc, B)["userDraft"]["hash"], "paneInstanceId": B})
         self.assertEqual(code, 200, body)
-        self.assertIsNone(self.state(doc, B)["userDraft"])
-        self.assertEqual(self.state(doc, A)["userDraft"]["content"].replace("\r\n","\n"), "# Editor A\n")
+        # Discard drops B's text only; the file is not touched.
+        self.assertEqual((self.root / doc).read_text(encoding="utf-8"), "# Editor A\n")
 
     def test_patch_and_invalid_identity_cannot_write_disk(self):
         doc = "patch.md"
@@ -141,39 +145,40 @@ class MarkdownPanesHTTPTests(unittest.TestCase):
             "baseVersion":base["realVersion"],"content":"hacked"})
         self.assertEqual(code, 400, error)
         self.assertEqual((self.root / doc).read_bytes(), before)
-        self.assertIsNone(self.state(doc).get("userDraft"))
+        self.assertIsNone(self.state(doc, B).get("userDraft"))   # the rejected identity left no draft anywhere
 
 
     def test_pane_hunk_accept_cas_and_other_pane_survival(self):
+        # Per-chunk save goes through /api/work/save with a scope (accept-hunk is removed).
         doc = "hunk.md"
-        (self.root / doc).write_bytes(b"# Initial\n")
+        (self.root / doc).write_bytes(b"one\ntwo\nthree\nfour\n")
         state = self.state(doc, A)
         drafts = {}
-        for pane, title in ((A, "A"), (B, "B")):
+        for pane, text in ((A, "ONE\ntwo\nthree\nFOUR\n"), (B, "one\nTWO\nthree\nfour\n")):
             code, staged = self.request("/api/work/write", {
-                "path": doc, "content": f"# Draft {title}\n", "userDraft": True,
+                "path": doc, "content": text, "userDraft": True,
                 "paneInstanceId": pane, "baseVersion": state["realVersion"], "expectHash": None})
             self.assertEqual(code, 200, staged)
             drafts[pane] = staged
-        code, result = self.request("/api/work/accept-hunk", {
-            "path": doc, "paneInstanceId": A, "expectHash": drafts[A]["hash"],
-            "content": "# Accepted A\n", "nextRealContent": "# Accepted A\n",
-            "nextUserContent": "# Remaining A\n",
-            "expectSavedVersion": state["saved"]["version"],
-            "expectCurrentVersion": state["realVersion"]})
+        ids = [c["id"] for c in self.state(doc, A)["merge"]]
+        code, result = self.request("/api/work/save", {
+            "path": doc, "paneInstanceId": A, "expectHash": drafts[A]["hash"], "scope": [ids[0]]})
         self.assertEqual(code, 200, result)
-        self.assertEqual((self.root / doc).read_bytes(), b"# Accepted A\n")
-        self.assertEqual(self.state(doc, A)["userDraft"]["content"], "# Remaining A\n")
-        self.assertEqual(self.state(doc, B)["userDraft"]["content"], "# Draft B\n")
-        code, refused = self.request("/api/work/accept-hunk", {
-            "path": doc, "paneInstanceId": B, "expectHash": drafts[B]["hash"],
-            "content": "# Stale B\n", "nextRealContent": "# Stale B\n",
-            "nextUserContent": None,
-            "expectSavedVersion": state["saved"]["version"],
-            "expectCurrentVersion": state["realVersion"]})
-        self.assertEqual(code, 409, refused)
-        self.assertEqual((self.root / doc).read_bytes(), b"# Accepted A\n")
-        self.assertEqual(self.state(doc, B)["userDraft"]["content"], "# Draft B\n")
+        self.assertEqual((self.root / doc).read_bytes(), b"ONE\ntwo\nthree\nfour\n")
+        self.assertEqual(self.state(doc, A)["userDraft"]["content"], "ONE\ntwo\nthree\nFOUR\n")
+        self.assertEqual(self.state(doc, B)["userDraft"]["content"], "one\nTWO\nthree\nfour\n")
+        code, refused = self.request("/api/work/save", {
+            "path": doc, "paneInstanceId": A, "scope": "not-a-list"})
+        self.assertEqual(code, 400, refused)
+        code, refused = self.request("/api/work/save", {
+            "path": doc, "paneInstanceId": A, "choices": {"x": "Z"}})
+        self.assertEqual(code, 400, refused)
+        self.assertEqual((self.root / doc).read_bytes(), b"ONE\ntwo\nthree\nfour\n")
+        req = urllib.request.Request(self.host + "/api/work/accept-hunk", data=b"{}",
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as gone:
+            urllib.request.urlopen(req)
+        self.assertEqual(gone.exception.code, 404)
 
 
 if __name__ == "__main__":

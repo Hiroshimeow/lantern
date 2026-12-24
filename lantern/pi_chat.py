@@ -25,7 +25,8 @@ from .agent.session import (
     extract_message_structured,
     parse_task_notifications,
 )
-from .working_copy import WorkingCopyError, WorkingCopyStore
+from .working_copy import WorkingCopyError
+from .live_markdown import LiveMarkdownStore
 from .bot_config import LanternBotConfig
 from .bot_usage import LanternBotUsage
 
@@ -102,7 +103,7 @@ class LanternBotManager:
         root: Path,
         emit: Callable[[dict[str, Any]], None],
         *,
-        work_store: WorkingCopyStore,
+        work_store: LiveMarkdownStore,
         session_dir: Optional[Path] = None,
         argv_override: Optional[list[str]] = None,
         request_timeout: float = 15.0,

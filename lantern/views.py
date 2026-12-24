@@ -14,13 +14,6 @@ def breadcrumb(rel_path: str, files: FileService) -> str:
     rel_path = rel_path.strip("/")
     parts = [] if not rel_path else rel_path.split("/")
     out = []
-    if parts:
-        parent_rel = "/".join(parts[:-1])
-        parent_href = "/" if not parent_rel else f"/{files.quote_path(parent_rel)}/"
-        out.append(
-            f'<a class="crumb-back" data-action="back" data-rel="{files.html_escape(parent_rel)}" '
-            f'href="{parent_href}">↩ Back</a>'
-        )
     out.append('<a data-rel="" href="/">Root</a>')
     acc = []
     for p in parts:
@@ -64,10 +57,12 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     gallery_quicklook_js = asset_url("gallery_quicklook.js")
     gallery_selection_js = asset_url("gallery_selection.js")
     gallery_operations_js = asset_url("gallery_operations.js")
+    markdown_draft_diff_js = asset_url("markdown_draft_diff.js")
     gallery_tabs_js = asset_url("gallery_tabs.js")
     gallery_split_js = asset_url("gallery_split.js")
     gallery_panes_js = asset_url("gallery_panes.js")
     gallery_favorites_js = asset_url("gallery_favorites.js")
+    gallery_md_status_js = asset_url("gallery_md_status.js")
     gallery_settings_js = asset_url("gallery_settings.js")
     machine_base_js = asset_url("machine_base.js")
     gallery_update_js = asset_url("gallery_update.js")
@@ -84,8 +79,8 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
     app = {
         "currentPath": current_path.strip("/"),
         "title": config.title,
-        "rootName": config.root.name or str(config.root),
-        "rootId": hashlib.sha256((str(config.root.resolve()).casefold() if os.name == "nt" else str(config.root.resolve())).encode("utf-8")).hexdigest()[:24],
+        "rootName": "Roots" if files.roots.multi else (config.root.name or str(config.root)),
+        "rootId": hashlib.sha256("\0".join((str(r).casefold() if os.name == "nt" else str(r)) for r in files.roots.roots).encode("utf-8")).hexdigest()[:24],
         "plugin": {"enabled": files.plugin_enabled()},
         "defaults": {
             "default_sort": config.default_sort,
@@ -118,7 +113,7 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#0b0e14">
 <meta name="mobile-web-app-capable" content="yes">
@@ -152,10 +147,12 @@ def page_shell(title: str, body: str, current_path: str, *, config: AppConfig, f
 <script src="{gallery_quicklook_js}"></script>
 <script src="{gallery_selection_js}"></script>
 <script src="{gallery_operations_js}"></script>
+<script src="{markdown_draft_diff_js}"></script>
 <script src="{gallery_tabs_js}"></script>
 <script src="{gallery_split_js}"></script>
 <script src="{gallery_panes_js}"></script>
 <script src="{gallery_favorites_js}"></script>
+<script src="{gallery_md_status_js}"></script>
 <script src="{gallery_settings_js}"></script>
 <script src="{gallery_update_js}"></script>
 <script src="{gallery_workspace_js}"></script>

@@ -282,8 +282,12 @@ class Handler(
         TCP peer is the proxy, not the user.  The header can only *demote*
         (a forged one costs the sender access, never grants it), so it needs
         no signature.  Admin actions on this machine require going direct.
+
+        A configured tunnel hostname (``relay.tunnel.hosts``) is *not* demoted:
+        the owner puts access control in front of it (Cloudflare Zero Trust),
+        so it behaves exactly like localhost on this machine.
         """
-        return bool(self.headers.get("X-Lantern-Via")) or self._tunnel_host()
+        return bool(self.headers.get("X-Lantern-Via"))
 
     def _access_session_info(self) -> dict:
         ctrl = getattr(self.app, "access", None)
@@ -455,6 +459,8 @@ class Handler(
                 return self.api_md_document(parsed.query)
             if parsed.path == "/api/md/versions":
                 return self.api_md_versions(parsed.query)
+            if parsed.path == "/api/md/status":
+                return self.api_md_status(parsed.query)
             if parsed.path == "/api/md/image-audit":
                 return self.api_md_image_audit(parsed.query)
             if parsed.path == "/api/plugin/info":
@@ -526,11 +532,10 @@ class Handler(
             if route == "/api/work/write": return self.api_work_write()
             if route == "/api/work/patch": return self.api_work_patch()
             if route == "/api/work/save": return self.api_work_save()
-            if route == "/api/work/accept-hunk": return self.api_work_accept_hunk()
             if route == "/api/work/discard": return self.api_work_discard()
             if route == "/api/md/render": return self.api_md_render()
-            if route == "/api/md/save": return self.api_md_save()
             if route == "/api/md/versions/restore": return self.api_md_version_restore()
+            if route == "/api/md/cache": return self.api_md_cache()
             if route == "/api/md/image-audit/move-to-old": return self.api_md_image_move_to_old()
             if route == "/api/mkdir": return self.api_mkdir()
             if route == "/api/newfile": return self.api_newfile()

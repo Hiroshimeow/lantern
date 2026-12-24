@@ -1,3 +1,8 @@
+"""The working-copy rules of the Markdown store, through the one pane path.
+
+Typing goes to a pane draft; the file changes only on Save (or Lock); outside changes
+are merged, never overwritten; the bot's turn defers saves.
+"""
 from __future__ import annotations
 
 import json
@@ -5,8 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lantern.text_file import read_text_snapshot
-from lantern.working_copy import WorkingCopyError, WorkingCopyStore
+from lantern.live_markdown import LiveMarkdownStore
+from lantern.working_copy import WorkingCopyError
+
+PANE = "11111111-1111-4111-8111-111111111111"
 
 
 class WorkingCopyStoreTests(unittest.TestCase):
@@ -15,7 +22,7 @@ class WorkingCopyStoreTests(unittest.TestCase):
         self.root = Path(self.tmp.name) / "root"
         self.root.mkdir()
         self.work = Path(self.tmp.name) / "work"
-        self.store = WorkingCopyStore(
+        self.store = LiveMarkdownStore(
             self.root,
             self.work,
             {".md", ".markdown", ".txt", ".py", ".json"},
@@ -24,114 +31,101 @@ class WorkingCopyStoreTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def get(self, rel="doc.md"):
+        return self.store.get(rel, pane_instance_id=PANE)
+
+    def stage(self, text, *, base, expect_hash=None, rel="doc.md"):
+        return self.store.write(rel, text, expect_hash=expect_hash, base_version=base,
+                                user_draft=True, pane_instance_id=PANE)
+
     def test_write_save_preserves_real_file_until_explicit_save(self):
         path = self.root / "doc.md"
         path.write_bytes(b"\xef\xbb\xbf# Saved\r\n\r\nold\r\n")
-        clean = self.store.get("doc.md")
+        clean = self.get()
         self.assertEqual(clean["state"], "clean")
         base = clean["saved"]["version"]
 
-        written = self.store.write(
-            "doc.md",
-            "# Saved\n\nnew\n",
-            expect_hash=None,
-            base_version=base,
-        )
+        written = self.stage("# Saved\n\nnew\n", base=base)
         self.assertEqual(written["state"], "pending")
         self.assertEqual(path.read_bytes(), b"\xef\xbb\xbf# Saved\r\n\r\nold\r\n")
 
-        pending = self.store.get("doc.md")
-        self.assertEqual(pending["work"]["content"], "# Saved\n\nnew\n")
-        saved = self.store.save(
-            "doc.md",
-            expect_hash=pending["work"]["hash"],
-            expect_saved_version=base,
-        )
+        pending = self.get()
+        self.assertEqual(pending["work"]["content"].replace("\r\n", "\n"), "# Saved\n\nnew\n")
+        saved = self.store.save("doc.md", expect_hash=pending["work"]["hash"],
+                                expect_saved_version=base, pane_instance_id=PANE)
         self.assertEqual(saved["state"], "clean")
         self.assertEqual(path.read_bytes(), b"\xef\xbb\xbf# Saved\r\n\r\nnew\r\n")
-        self.assertIsNone(self.store.get("doc.md")["work"])
+        self.assertIsNone(self.get()["work"])
 
     def test_stale_write_and_discard_are_cas_guarded(self):
         path = self.root / "doc.md"
         path.write_text("saved\n", encoding="utf-8")
-        base = self.store.get("doc.md")["saved"]["version"]
-        first = self.store.write("doc.md", "draft 1\n", expect_hash=None, base_version=base)
+        base = self.get()["saved"]["version"]
+        first = self.stage("draft 1\n", base=base)
 
         with self.assertRaises(WorkingCopyError) as caught:
-            self.store.write("doc.md", "draft 2\n", expect_hash="0" * 64, base_version=base)
+            self.stage("draft 2\n", base=base, expect_hash="0" * 64)
         self.assertEqual(caught.exception.status, 409)
         self.assertEqual(caught.exception.details["reason"], "stale")
 
         with self.assertRaises(WorkingCopyError):
-            self.store.discard("doc.md", expect_hash="0" * 64)
+            self.store.discard("doc.md", expect_hash="0" * 64, pane_instance_id=PANE)
         self.assertEqual(path.read_text(encoding="utf-8"), "saved\n")
 
-        self.store.discard("doc.md", expect_hash=first["hash"])
-        self.assertEqual(self.store.get("doc.md")["state"], "clean")
+        self.store.discard("doc.md", expect_hash=first["hash"], pane_instance_id=PANE)
+        self.assertEqual(self.get()["state"], "clean")
         self.assertEqual(path.read_text(encoding="utf-8"), "saved\n")
 
-    def test_external_real_change_blocks_save_but_keeps_work(self):
+    def test_external_change_on_the_same_line_is_not_overwritten_and_the_draft_is_kept(self):
         path = self.root / "doc.md"
         path.write_text("saved\n", encoding="utf-8")
-        clean = self.store.get("doc.md")
-        base = clean["saved"]["version"]
-        written = self.store.write("doc.md", "draft\n", expect_hash=None, base_version=base)
+        base = self.get()["saved"]["version"]
+        written = self.stage("draft\n", base=base)
         path.write_text("external\n", encoding="utf-8")
 
-        state = self.store.get("doc.md")
-        self.assertEqual(state["state"], "external")
-        with self.assertRaises(WorkingCopyError) as caught:
-            self.store.save(
-                "doc.md",
-                expect_hash=written["hash"],
-                expect_saved_version=base,
-            )
-        self.assertEqual(caught.exception.status, 409)
-        self.assertEqual(caught.exception.details["reason"], "external")
+        out = self.store.save("doc.md", expect_hash=written["hash"], expect_saved_version=base,
+                              pane_instance_id=PANE)
+        self.assertEqual(len(out["conflicts"]), 1)
         self.assertEqual(path.read_text(encoding="utf-8"), "external\n")
-        self.assertEqual(self.store.get("doc.md")["work"]["content"], "draft\n")
+        self.assertEqual(self.get()["work"]["content"].replace("\r\n", "\n"), "draft\n")
 
-    def test_turn_lock_makes_pi_only_writer_and_guard_tracks_target(self):
+    def test_bot_turn_defers_saves_and_they_run_after_it_ended(self):
         path = self.root / "doc.md"
-        path.write_text("saved\n", encoding="utf-8")
-        clean = self.store.get("doc.md")
-        base = clean["saved"]["version"]
-        draft = self.store.write("doc.md", "human draft\n", expect_hash=None, base_version=base)
+        path.write_text("one\ntwo\n", encoding="utf-8")
+        base = self.get()["saved"]["version"]
+        draft = self.stage("ONE\ntwo\n", base=base)
 
         turn = self.store.begin_turn("doc.md", draft["hash"])
-        working = Path(turn["workingPath"])
-        guard = json.loads(self.store.guard_path.read_text(encoding="utf-8"))
-        self.assertIn(str(working.resolve()).lower(), [p.lower() for p in guard["turnWritable"]])
+        self.assertTrue(Path(turn["workingPath"]).samefile(path))
+        self.assertTrue(self.get()["turnActive"])
+        with self.assertRaises(WorkingCopyError) as caught:
+            self.store.begin_turn("doc.md", None)                      # one bot turn per file
+        self.assertEqual(caught.exception.details["reason"], "pi_turn")
+        out = self.store.save("doc.md", expect_hash=draft["hash"], expect_saved_version=base,
+                              pane_instance_id=PANE)
+        self.assertEqual(out["state"], "deferred")
+        self.assertEqual(path.read_text(encoding="utf-8"), "one\ntwo\n")
 
-        for action in (
-            lambda: self.store.write("doc.md", "late human\n", expect_hash=draft["hash"], base_version=base),
-            lambda: self.store.save("doc.md", expect_hash=draft["hash"], expect_saved_version=base),
-            lambda: self.store.discard("doc.md", expect_hash=draft["hash"]),
-        ):
-            with self.assertRaises(WorkingCopyError) as caught:
-                action()
-            self.assertEqual(caught.exception.details["reason"], "pi_turn")
-
-        working.write_text("pi edit\n", encoding="utf-8")
+        path.write_text("one\nTWO\n", encoding="utf-8")                 # the bot edits the file itself
         ended = self.store.end_turn("doc.md")
-        self.assertFalse(ended["realTouched"])
-        self.assertNotEqual(ended["hash"], draft["hash"])
-        self.assertEqual(path.read_text(encoding="utf-8"), "saved\n")
-        self.assertEqual(self.store.get("doc.md")["work"]["content"], "pi edit\n")
+        self.assertTrue(ended["realTouched"])
+        self.assertEqual(path.read_text(encoding="utf-8"), "ONE\nTWO\n")  # the saved draft joins the bot's edit
 
-    def test_clean_document_can_be_materialized_for_pi_turn(self):
+    def test_guard_file_tracks_the_roots_and_scope(self):
+        self.store.set_runtime_scope("lan", ["read", "grep"])
+        guard = json.loads(self.store.guard_path.read_text(encoding="utf-8"))
+        self.assertEqual(guard["activeScope"], "lan")
+        self.assertEqual(guard["allowedTools"], ["read", "grep"])
+        self.assertEqual(guard["rootDir"], str(self.store.root))
+
+    def test_clean_document_can_have_a_bot_turn_without_a_private_copy(self):
         path = self.root / "doc.md"
         path.write_text("saved\n", encoding="utf-8")
         turn = self.store.begin_turn("doc.md", None)
-        working = Path(turn["workingPath"])
-        self.assertTrue(working.is_file())
-        self.assertEqual(working.read_text(encoding="utf-8"), "saved\n")
-        during = self.store.get("doc.md")
-        self.assertTrue(during["turnActive"])
-        self.assertIsNotNone(during["work"])
+        self.assertTrue(Path(turn["workingPath"]).samefile(path))
+        self.assertTrue(self.get()["turnActive"])
         self.store.end_turn("doc.md")
-        # Once Pi made no change, a normal GET collapses the redundant work copy.
-        self.assertEqual(self.store.get("doc.md")["state"], "clean")
+        self.assertEqual(self.get()["state"], "clean")                  # the bot changed nothing
 
     def test_generic_store_accepts_text_suffixes_and_rejects_unconfigured_binary(self):
         text = self.root / "notes.txt"
@@ -142,17 +136,13 @@ class WorkingCopyStoreTests(unittest.TestCase):
         png.write_bytes(b"PNG")
 
         for rel in ("notes.txt", "app.py"):
-            state = self.store.get(rel)
-            result = self.store.write(
-                rel,
-                state["saved"]["content"] + "changed\n",
-                expect_hash=None,
-                base_version=state["saved"]["version"],
-            )
+            state = self.get(rel)
+            result = self.stage(state["saved"]["content"] + "changed\n",
+                                base=state["saved"]["version"], rel=rel)
             self.assertIsNotNone(result["hash"])
 
         with self.assertRaises(WorkingCopyError) as caught:
-            self.store.get("image.png")
+            self.get("image.png")
         self.assertEqual(caught.exception.status, 415)
 
 

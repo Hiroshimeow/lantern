@@ -17,7 +17,7 @@ class MarkdownPaneLifecycleTests(unittest.TestCase):
             self.skipTest("node unavailable")
         code = r"""
 const fs=require('fs'),vm=require('vm');
-const source=fs.readFileSync(process.env.LANTERN_ROOT+'/static/gallery_tabs.js','utf8');
+const source=['markdown_draft_diff.js','gallery_tabs.js'].map(f=>fs.readFileSync(process.env.LANTERN_ROOT+'/static/'+f,'utf8')).join('\n');
 const records=new Map();let n=0;
 const storage={getItem:k=>records.get(k)||null,setItem:(k,v)=>records.set(k,v)};
 const document={getElementById(){return null},addEventListener(){}};

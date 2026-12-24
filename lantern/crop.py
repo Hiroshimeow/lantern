@@ -17,9 +17,8 @@ class CropService:
                       '.jpeg': 'image/jpeg', '.webp': 'image/webp'}
 
     def _backup_path(self, target: Path) -> Path:
-        root = self.files.cfg.root.resolve()
         try:
-            rel = target.resolve().relative_to(root).as_posix()
+            rel = self.files.roots.logical(target.resolve())
         except ValueError:
             rel = target.name
         key = hashlib.sha256(os.path.normcase(rel).encode("utf-8")).hexdigest()[:24]
@@ -125,9 +124,9 @@ class CropService:
         parts = rel.replace("\\", "/").split("/")
         if not rel or rel.startswith(("/", "\\")) or any(part in {".", ".."} for part in parts):
             raise BadRequest("invalid image path")
-        root = self.files.cfg.root.resolve()
+        root, rest = self.files.roots.root_for_parts([p for p in parts if p])
         candidate = root
-        for part in parts:
+        for part in rest:
             if part:
                 candidate = candidate / part
                 if candidate.is_symlink():

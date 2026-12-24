@@ -23,6 +23,9 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+PANE = "11111111-1111-4111-8111-111111111111"
+
+
 class WorkingCopyHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -84,11 +87,13 @@ class WorkingCopyHttpTests(unittest.TestCase):
                     time.sleep(0.25)
 
     def get_work(self, path: str):
-        url = self.base + "/api/work?p=" + urllib.parse.quote(path)
+        url = self.base + "/api/work?p=" + urllib.parse.quote(path) + "&paneInstanceId=" + PANE
         with urllib.request.urlopen(url, timeout=4) as response:
             return json.load(response)
 
     def post(self, route: str, payload: dict):
+        if route.startswith("/api/work/"):
+            payload = {"paneInstanceId": PANE, **payload}
         request = urllib.request.Request(
             self.base + route,
             data=json.dumps(payload).encode("utf-8"),
@@ -99,6 +104,8 @@ class WorkingCopyHttpTests(unittest.TestCase):
             return json.load(response)
 
     def error(self, route: str, payload: dict):
+        if route.startswith("/api/work/"):
+            payload = {"paneInstanceId": PANE, **payload}
         request = urllib.request.Request(
             self.base + route,
             data=json.dumps(payload).encode("utf-8"),
@@ -128,9 +135,10 @@ class WorkingCopyHttpTests(unittest.TestCase):
                 "content": "# Saved\n\nfirst draft\n",
                 "expectHash": None,
                 "baseVersion": clean["saved"]["version"],
+                "userDraft": True,
             },
         )
-        self.assertEqual(real.read_text(encoding="utf-8"), "# Saved\n\nfirst draft\n")
+        self.assertEqual(real.read_text(encoding="utf-8"), original)      # a draft never touches the file
         pending = self.get_work("doc.md")
         self.assertEqual(pending["state"], "pending")
         self.assertEqual(pending["work"]["hash"], write["hash"])
@@ -142,6 +150,7 @@ class WorkingCopyHttpTests(unittest.TestCase):
                 "content": "# Saved\n\nstale\n",
                 "expectHash": "0" * 64,
                 "baseVersion": clean["saved"]["version"],
+                "userDraft": True,
             },
         )
         self.assertEqual(code, 409)
@@ -167,9 +176,10 @@ class WorkingCopyHttpTests(unittest.TestCase):
                 "content": "# Saved\n\nsecond draft\n",
                 "expectHash": None,
                 "baseVersion": base,
+                "userDraft": True,
             },
         )
-        self.assertEqual(real.read_text(encoding="utf-8"), "# Saved\n\nsecond draft\n")
+        self.assertEqual(real.read_text(encoding="utf-8"), "# Saved\n\nfirst draft\n")
         self.post(
             "/api/work/discard",
             {"path": "doc.md", "expectHash": second["hash"]},
@@ -188,29 +198,30 @@ class WorkingCopyHttpTests(unittest.TestCase):
                 "content": "# Paged\n\npending\n",
                 "expectHash": None,
                 "baseVersion": clean["saved"]["version"],
+                "userDraft": True,
             },
         )
-        code, payload = self.error(
-            "/api/md/save",
-            {
-                "path": "paged.md",
-                "content": "# Paged\n\nsection editor overwrite\n",
-                "version": clean["saved"]["version"],
-            },
-        )
-        self.assertEqual(code, 409)
-        # The outdated version is rejected by CAS, not by the pending diff.
-        self.assertNotEqual(payload.get("reason"), "working_copy_pending")
-        self.assertEqual(real.read_text(encoding="utf-8"), "# Paged\n\npending\n")
-        current = self.get_work("paged.md")
-        self.assertEqual(current["state"], "pending")
-        updated = self.post("/api/md/save", {
-            "path": "paged.md", "content": "# Paged\n\nsection editor overwrite\n",
-            "version": current["currentVersion"],
+        other = "22222222-2222-4222-8222-222222222222"
+        content = "# Paged\n\nsection editor overwrite\n"
+        code, payload = self.error("/api/work/write", {
+            "path":"paged.md", "content":content, "baseVersion":"0"*64,
+            "userDraft":True, "paneInstanceId":other,
         })
-        self.assertTrue(updated["ok"])
-        self.assertIn("section editor overwrite", real.read_text(encoding="utf-8"))
-        self.assertEqual(self.get_work("paged.md")["state"], "pending")
+        self.assertEqual(code, 409)
+        self.assertEqual(payload.get("reason"), "stale")
+        self.assertEqual(real.read_text(encoding="utf-8"), original)
+        prior_draft = self.get_work("paged.md")
+        self.assertEqual(prior_draft["state"], "pending")
+        staged = self.post("/api/work/write", {
+            "path":"paged.md", "content":content, "baseVersion":clean["realVersion"],
+            "userDraft":True, "paneInstanceId":other,
+        })
+        self.assertEqual(real.read_text(encoding="utf-8"), original)
+        saved = self.post("/api/work/save", {"path":"paged.md", "paneInstanceId":other,
+                                             "expectHash":staged["hash"]})
+        self.assertTrue(saved["ok"])
+        self.assertEqual(real.read_text(encoding="utf-8"), content)
+        self.assertEqual(self.get_work("paged.md")["userDraft"], prior_draft["userDraft"])
 
     def test_runtime_allowlist_is_markdown_only_for_now(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -232,6 +243,7 @@ class WorkingCopyHttpTests(unittest.TestCase):
             "path": "patch.md",
             "expectHash": clean["currentVersion"],
             "baseVersion": clean["saved"]["version"],
+            "userDraft": True,
             "patches": [
                 {
                     "from": {"line": 2, "column": 6},
@@ -251,10 +263,14 @@ class WorkingCopyHttpTests(unittest.TestCase):
             "日本語🏮 HERE\n新行\n".encode("utf-8") +
             b"Tail"
         )
+        self.assertEqual(real.read_bytes(), original)                      # the patch is a draft until Save
+        self.post("/api/work/save", {"path": "patch.md", "expectHash": result["hash"],
+                                     "expectSavedVersion": ""})
         self.assertEqual(real.read_bytes(), expected)
 
         stale = dict(payload)
         stale["expectHash"] = "0" * 64
+        stale["baseVersion"] = self.get_work("patch.md")["realVersion"]
         code, body = self.error("/api/work/patch", stale)
         self.assertEqual(code, 409)
         self.assertEqual(body["reason"], "stale")

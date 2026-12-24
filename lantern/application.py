@@ -12,6 +12,7 @@ from typing import Any
 
 from .config import AppConfig, APP_NAME, parse_args, build_config, write_config_file
 from .filesystem import FileService
+from .roots import RootSet
 from .media import MediaService, HAS_PIL, FFMPEG
 from .views import ViewService
 from .crop import CropService
@@ -76,6 +77,9 @@ class Application:
 
 def make_application(config: AppConfig, *, no_password: bool = False,
                      plugin = LAN_PLUGIN) -> Application:
+    for extra in config.roots:
+        if not extra.exists():
+            raise ValueError(f"Root does not exist: {extra}")
     if not config.root.exists():
         raise ValueError(f"Root does not exist: {config.root}")
     ws = WebSocketHub()
@@ -86,7 +90,8 @@ def make_application(config: AppConfig, *, no_password: bool = False,
                                max_live=config.terminal_max_sessions,
                                max_output=config.terminal_max_buffer_chars)
     work_dir = Path(os.environ.get("LANTERN_WORK_DIR") or (Path.home() / ".lantern" / "work"))
-    work = LiveMarkdownStore(config.root, work_dir, {".md", ".markdown"})
+    roots = RootSet.from_config(config)
+    work = LiveMarkdownStore(roots, work_dir, {".md", ".markdown"})
     bot = LanternBotManager(config.root, ws.broadcast, work_store=work,
                             bot_config=config.lantern_bot)
     scm = ScmService(config.root, ws.broadcast)
@@ -152,7 +157,7 @@ def main():
             print(f"Warning: cannot write config {config.config_path}: {exc}", file=sys.stderr)
     app = make_application(config, no_password=args.no_password)
     print(f"\n{APP_NAME}")
-    print(f"Root      : {config.root}")
+    print("Root      : " + " | ".join(str(r) for r in (config.roots or (config.root,))))
     print(f"Config    : {config.config_path}")
     print(f"Sort/View : {config.default_sort} / {config.default_view} / {config.page_limit} per page")
     print(f"Cache     : {config.cache_dir}")

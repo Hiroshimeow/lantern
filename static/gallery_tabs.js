@@ -84,24 +84,7 @@
   const PANE_MODES = new Set(['preview', 'visual', 'source']);
   const PANE_LIMIT = 3;
 
-  const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-  function makePaneId() {
-    const native = window.crypto?.randomUUID?.();
-    if (UUID_V4.test(native)) return native.toLowerCase();
-    const bytes = new Uint8Array(16);
-    if (window.crypto?.getRandomValues) {
-      window.crypto.getRandomValues(bytes);
-    } else {
-      // Pane ids are local UI identity, not security tokens. crypto is
-      // unavailable in insecure contexts (e.g. Lantern over LAN http), and
-      // tabs must still initialize there.
-      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-    }
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
-    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
-  }
+  const { UUID_V4, makePaneId } = window.LanternPaneIdentity;
 
   function normalizePane(raw = {}, fallback = {}) {
     const path = normalizePath(raw.path, fallback.path || '');

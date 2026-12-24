@@ -220,7 +220,7 @@ class MarkdownRoundtripCorpusE2E(unittest.TestCase):
 
     def _state(self, page, rel: str) -> dict[str, object]:
         return page.evaluate(
-            """rel => fetch('/api/work?p=' + encodeURIComponent(rel))
+            """rel => fetch('/api/work?p=' + encodeURIComponent(rel) + '&paneInstanceId=11111111-1111-4111-8111-111111111111')
                .then(response => response.json())""",
             rel,
         )

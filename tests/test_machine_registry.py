@@ -16,6 +16,17 @@ class NormalizeUrlTests(unittest.TestCase):
         self.assertEqual(normalize_url("https://Lantern.Example.com:443"), "https://lantern.example.com")
         self.assertEqual(normalize_url("http://192.168.1.5:80"), "http://192.168.1.5")
 
+    def test_reg_public_name_without_scheme_is_https(self):
+        # Owner 2026-12-24: adding "lantern.hcu-lab.me" must just work; over http
+        # Cloudflare answers 301, which the proxy never follows.
+        self.assertEqual(normalize_url("lantern.hcu-lab.me"), "https://lantern.hcu-lab.me")
+        self.assertEqual(normalize_url("Lantern.HCU-lab.me/"), "https://lantern.hcu-lab.me")
+        self.assertEqual(normalize_url("http://lantern.hcu-lab.me"), "http://lantern.hcu-lab.me")  # typed scheme wins
+        for local in ("g6:9999", "nas", "100.64.1.2", "192.168.1.5:9999", "g6.local", "box.lan",
+                      "b.tailnet.ts.net:9999", "[fd7a::1]:9999"):
+            with self.subTest(local=local):
+                self.assertTrue(normalize_url(local).startswith("http://"), normalize_url(local))
+
     def test_rejects_unsafe_targets(self):
         for bad in (
             "", "ftp://b:9999", "http://user:pw@b:9999", "http://b:9999/api", "http://b:9999?x=1",

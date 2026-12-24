@@ -1013,20 +1013,17 @@ class CopyOperationExecutor:
         self.published_callback = published_callback
 
     def _lexical_path(self, logical: str) -> Path:
-        parts = self.path_policy.logical_parts(logical)
-        candidate = self.root.joinpath(*parts)
+        root, rest = self.path_policy.roots.root_for_parts(self.path_policy.logical_parts(logical))
+        candidate = root.joinpath(*rest)
         # Entry semantics: a symlink leaf is validated by its parent only.
         self.path_policy.ensure_entry_under_root(candidate)
         return candidate
 
     def _logical(self, path: Path) -> str:
-        absolute = Path(path).absolute()
         try:
-            relative = absolute.relative_to(self.root)
+            return self.path_policy.roots.logical(Path(path).absolute())
         except ValueError as exc:
             raise PermissionError("path is outside operation root") from exc
-        value = relative.as_posix()
-        return "" if value == "." else value
 
     @staticmethod
     def _remove_path(path: Path) -> None:
